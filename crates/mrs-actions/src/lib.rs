@@ -14,6 +14,7 @@ mod control;
 mod extruding;
 mod generators;
 pub mod graph;
+mod initial;
 mod joining;
 mod matout;
 mod mesh;
@@ -58,6 +59,12 @@ pub struct Options {
     pub error_on_deprecated: bool,
     /// Lists what can be controlled, and what the controls change.
     pub show_controls: bool,
+    /// Continue from a checkpoint; the newest one of this input if none is named.
+    pub recover: Option<Option<PathBuf>>,
+    /// Stop half way and leave a checkpoint, to test recovery.
+    pub half_transient: bool,
+    /// Seconds between checkpoints.
+    pub wall_interval: Option<f64>,
 }
 
 /// Access to the input tree with the context that parameters need.
@@ -569,6 +576,25 @@ pub fn build(
         ..Env::default()
     };
     let outputs = run::outputs(&r, file, options)?;
+    let origin = run::origin(&r, file, options, &outputs)?;
+    let recover = origin.as_ref().is_some_and(|o| o.recover);
+    let given = match recover {
+        true => Vec::new(),
+        false => initial::from_file(&r, &mesh, &env, [&solution, &aux])?,
+    };
+    if origin.is_some() && !given.is_empty() {
+        return Err(Error::input(
+            "Checkpoint recovery and restart and exodus restart are all mutually exclusive.",
+        ));
+    }
+    if recover && r.steered {
+        return Err(Error::not_ported(
+            "recovering a run with controls is not ported yet",
+        ));
+    }
+    if !recover {
+        initial::check(&r, &objects.ics, origin.is_some(), &given)?;
+    }
     let (everything, print) = run::material_output(&r)?;
     let kinds: Vec<_> = (outputs.iter())
         .map(|o| (o.name.clone(), o.format))
@@ -684,6 +710,14 @@ pub fn build(
     problem.check_aux_state = run.check_aux_state;
     problem.error_on_warning = options.error_on_warning;
     problem.outputs = outputs;
+    problem.origin = origin;
+    problem.given = given.into_iter().map(|g| (g.var, g.values)).collect();
+    problem.remembered = (env.remembered.iter())
+        .map(|&o| {
+            let name = env.props.slots.iter().find(|s| s.1.0 == o);
+            name.map_or_else(|| o.to_string(), |s| s.0.clone())
+        })
+        .collect();
     // a vector or array variable is shown or hidden with all its components
     let names = |list: &mut Vec<String>| {
         for (n, (_, v)) in &env.fields {

@@ -6,7 +6,7 @@
 use crate::netcdf::{Data, File, Layout};
 use mrs_core::{Error, Result};
 use mrs_mesh::{ElemType, Mesh};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Longest name stored.
@@ -615,6 +615,33 @@ impl Writer {
         let mut file = std::fs::File::create(path).map_err(io)?;
         file.write_all(&l.encode()).map_err(io)?;
         Ok(Self { file, steps: 0 })
+    }
+
+    /// Steps written so far, and the length of the file.
+    pub fn extent(&self) -> Result<(u32, u64)> {
+        Ok((self.steps, self.file.metadata()?.len()))
+    }
+
+    /// Goes on with a file as it was when it had this extent. `None` if it is not there any
+    /// more, or shorter.
+    pub fn reopen(path: &Path, (steps, length): (u32, u64)) -> Result<Option<Self>> {
+        let io = |e: std::io::Error| Error::io(format!("cannot write '{}': {e}", path.display()));
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let mut open = std::fs::OpenOptions::new();
+        let mut file = open.read(true).write(true).open(path).map_err(io)?;
+        let mut magic = [0; 3];
+        if file.metadata()?.len() < length || file.read_exact(&mut magic).is_err() {
+            return Ok(None);
+        }
+        if magic != *b"CDF" {
+            return Ok(None);
+        }
+        file.set_len(length).map_err(io)?;
+        file.seek(SeekFrom::Start(4))?;
+        file.write_all(&steps.to_be_bytes()).map_err(io)?;
+        Ok(Some(Self { file, steps }))
     }
 
     /// Appends one time step: nodal values by variable, element values by variable and block

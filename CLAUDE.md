@@ -42,6 +42,7 @@ scripts/sweep.sh [kernels bcs ...]       # upstream specs unchanged → docs/PAR
 cargo run --release -p mrs-cli -- -i examples/heat_block.i
 cargo run --release -p mrs-cli -- test --spec test/tests/kernels --root vendors/moose
 cargo run --release -p mrs-cli -- --json # declared parameters of the ported classes
+cargo run --release -p mrs-cli -- test --recover --spec test/tests/kernels  # interrupt every run and recover it
 cargo xtask corpus index                 # count specs, cases and testers
 cargo xtask corpus roundtrip             # parse and write back every upstream input
 cargo xtask plan --top 10                # next port units from the dependency graph
@@ -49,7 +50,7 @@ cargo xtask parity schema UP... OURS     # compare --json dumps of MOOSE and its
 cargo xtask parity system kernels bcs    # first residual and Jacobian against MOOSE, after a sweep
 cargo xtask bench 3                      # speed against ./oracle, macOS; about an hour
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours
-cargo +nightly fuzz run hit              # also: expr, exodus
+cargo +nightly fuzz run hit              # also: expr, exodus, checkpoint
 ```
 
 Not written yet: Miri runs in CI, `cargo vet`.

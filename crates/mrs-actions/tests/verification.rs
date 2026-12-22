@@ -599,3 +599,59 @@ fn reporters_tell_the_truth() {
     }
     assert!(near(&of("top", "result"), 11.0));
 }
+
+/// A run that stops half way and goes on from its checkpoint ends with the same bits as one
+/// without a break.
+#[test]
+fn a_recovered_run_is_the_same_to_the_last_bit() {
+    let dir = std::env::temp_dir().join(format!("mrs-recover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    for (k, scheme) in ["implicit-euler", "bdf2", "crank-nicolson"]
+        .iter()
+        .enumerate()
+    {
+        let text = format!(
+            "[Mesh]\ntype=GeneratedMesh\ndim=2\nnx=5\nny=4\nelem_type=QUAD9\n[]
+            [Variables]\n[u]\norder=SECOND\ninitial_condition=0.3\n[]\n[]
+            [AuxVariables]\n[a]\norder=CONSTANT\nfamily=MONOMIAL\n[]\n[]
+            [Kernels]\n[t]\ntype=TimeDerivative\nvariable=u\n[]\n[d]\ntype=MatDiffusion\nvariable=u\ndiffusivity=diffusivity\n[]\n[]
+            [AuxKernels]\n[a]\ntype=ParsedAux\nvariable=a\ncoupled_variables=u\nexpression='u^2'\n[]\n[]
+            [Materials]\n[s]\ntype=StatefulTest\nprop_names=diffusivity\nprop_values=0.1\n[]\n[]
+            [Functions]\n[side]\ntype=ParsedFunction\nexpression='1+sin(9*t)*y'\n[]\n[]
+            [BCs]\n[l]\ntype=FunctionDirichletBC\nvariable=u\nboundary=left\nfunction=side\n[]\n[]
+            [Postprocessors]\n[mean]\ntype=ElementAverageValue\nvariable=u\n[]\n[most]\ntype=TimeExtremeValue\npostprocessor=mean\n[]\n[]
+            [Executioner]\ntype=Transient\nscheme={scheme}\nnum_steps=9\n[TimeStepper]\ntype=IterationAdaptiveDT\ndt=0.01\ngrowth_factor=1.3\n[]\n[]
+            [Outputs]\nfile_base={}\n[]",
+            dir.join(format!("run{k}")).display()
+        );
+        let run = |options: &Options| {
+            let mut root = mrs_hit::parse("test.i", &text).expect("valid syntax");
+            let used = mrs_hit::expand(&mut root).expect("valid syntax").used;
+            let (mut p, e) =
+                mrs_actions::build(&root, Path::new("test.i"), options, &used).expect("valid");
+            p.console = false;
+            p.run(&e).expect("runs");
+            p
+        };
+        let whole = run(&Options::default());
+        let half = run(&Options {
+            half_transient: true,
+            ..Options::default()
+        });
+        assert_ne!(half.fields.u, whole.fields.u);
+        let rest = run(&Options {
+            recover: Some(None),
+            ..Options::default()
+        });
+        let state = |p: &Problem| {
+            let f = &p.fields;
+            let all = [&f.u, &f.u_old, &f.u_older, &f.aux, &f.pps, &f.remembered];
+            let bits = |v: &Vec<f64>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            (all.map(bits), f.t.to_bits(), f.dt.to_bits(), f.step)
+        };
+        assert!(!whole.fields.remembered.is_empty(), "no stateful property");
+        assert!(state(&rest) == state(&whole), "{scheme}");
+        assert!(half.fields.step < whole.fields.step);
+    }
+    std::fs::remove_dir_all(&dir).expect("removed");
+}

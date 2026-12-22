@@ -73,6 +73,17 @@ pub(crate) fn variable() -> InputParameters {
             Ty::Reals,
             "A constant initial condition for this variable",
         )
+        .opt(
+            "initial_from_file_var",
+            Ty::Str,
+            "Gives the name of a variable for which to read an initial condition from a mesh file",
+        )
+        .def(
+            "initial_from_file_timestep",
+            Ty::Str,
+            "LATEST",
+            "Gives the time step number (or \"LATEST\") for which to read the Exodus solution",
+        )
         .def(
             "components",
             Ty::Uint,
@@ -110,8 +121,6 @@ pub(crate) fn variable() -> InputParameters {
             "control_tags",
         ])
         .unported(&[
-            "initial_from_file_var",
-            "initial_from_file_timestep",
             "solver_sys",
             "disable_p_refinement",
         ])

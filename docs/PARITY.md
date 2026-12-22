@@ -13,22 +13,23 @@ MPI, optional libraries, or a test that did not pass.
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
 | dirackernels | 15 | 0 | 18 | 2 | 35 |
 | functions | 37 | 0 | 43 | 26 | 106 |
-| ics | 29 | 0 | 25 | 7 | 61 |
+| ics | 32 | 0 | 23 | 6 | 61 |
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
-| kernels | 152 | 1 | 91 | 18 | 262 |
-| materials | 111 | 0 | 136 | 19 | 266 |
+| kernels | 154 | 1 | 89 | 18 | 262 |
+| materials | 112 | 0 | 135 | 19 | 266 |
 | mesh | 33 | 0 | 76 | 33 | 142 |
-| meshgenerators | 301 | 0 | 501 | 79 | 881 |
+| meshgenerators | 303 | 0 | 500 | 78 | 881 |
 | misc | 114 | 3 | 143 | 70 | 330 |
 | modules/heat_transfer | 101 | 3 | 159 | 48 | 311 |
-| outputs | 77 | 0 | 154 | 63 | 294 |
+| outputs | 100 | 2 | 140 | 52 | 294 |
 | postprocessors | 101 | 14 | 116 | 10 | 241 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
+| restart | 23 | 0 | 14 | 26 | 63 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
-| time_steppers | 34 | 1 | 26 | 11 | 72 |
+| time_steppers | 45 | 2 | 20 | 5 | 72 |
 | userobjects | 66 | 0 | 134 | 21 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1524** | **23** | **1916** | **509** | **3972** |
+| **Total** | **1589** | **26** | **1904** | **516** | **4035** |
 
 ## Known failures
 
@@ -39,6 +40,8 @@ MPI, optional libraries, or a test that did not pass.
 * `modules/heat_transfer/gap_heat_transfer_radiation.cylinder`: the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/gap_heat_transfer_radiation.sphere`: the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/joule_heating.ad_joule_heating_jacobian`: the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
+* `outputs/checkpoint.block/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
+* `outputs/checkpoint.default/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/bdf2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
@@ -54,4 +57,5 @@ MPI, optional libraries, or a test that did not pass.
 * `postprocessors/num_iterations.time_integrators/l_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/ralston`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `time_integrators/scalar.group/scalar`: the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
+* `time_steppers/iteration_adaptive.shrink_init_dt`: the step sizes follow the iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `time_steppers/postprocessor_dt.test`: the specification gives '1-e8' as a tolerance, which is not a number

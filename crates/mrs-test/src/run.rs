@@ -33,6 +33,8 @@ pub struct Config {
     pub filter: Option<String>,
     /// Factor on the time limit of each test.
     pub time_factor: f64,
+    /// Interrupts every run half way and recovers it, as `run_tests --recover` of MOOSE.
+    pub recover: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,12 +473,28 @@ fn capable(expr: &str) -> bool {
     ok
 }
 
+/// The message of a run that needs a feature that is not ported.
+fn not_ported(text: &str) -> Option<Outcome> {
+    let rest = &text[text.find(NOT_PORTED)? + NOT_PORTED.len()..];
+    let line = rest.lines().map(str::trim).find(|l| !l.is_empty());
+    Some(Outcome::NotPorted(line.unwrap_or_default().to_string()))
+}
+
 fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
     if let Some(r) = skip(c) {
         return (Outcome::Skipped(r), None);
     }
     if let Some(r) = malformed(c) {
         return (Outcome::Failed(r), None);
+    }
+    // like upstream, which also leaves out what looks at the text of the run
+    let whole = ["RunException", "PetscJacobianTester"].contains(&c.tester())
+        || ["expect_out", "absent_out"]
+            .iter()
+            .any(|k| c.get(k).is_some())
+        || c.num("expect_exit_code", 0.0) != 0.0;
+    if cfg.recover && (whole || !c.flag("recover", true)) {
+        return (Outcome::Skipped("not a test of recovery".into()), None);
     }
     if let Err(e) = remove_outputs(c, dir) {
         return (Outcome::Failed(e.to_string()), None);
@@ -519,20 +537,29 @@ fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
         args.push("--allow-unused".into());
     }
     let limit = Duration::from_secs_f64((c.num("max_time", 300.0) * cfg.time_factor).min(1e6));
+    if cfg.recover {
+        args.push("--test-checkpoint-half-transient".into());
+        match execute(cfg, dir, &args, limit) {
+            Ok((0, _)) => {}
+            Ok((code, text)) => {
+                if let Some(o) = not_ported(&text) {
+                    return (o, None);
+                }
+                let m = format!("first half: exit code {code}: {}", tail(&text));
+                return (Outcome::Failed(m), None);
+            }
+            Err(e) => return (Outcome::Failed(e.to_string()), None),
+        }
+        args.pop();
+        args.push("--recover".into());
+    }
     let (code, text) = match execute(cfg, dir, &args, limit) {
         Ok(v) => v,
         Err(e) => return (Outcome::Failed(e.to_string()), None),
     };
     // checked first: an unported feature must never satisfy an expected error
-    if let Some(at) = text.find(NOT_PORTED) {
-        let line = text[at + NOT_PORTED.len()..]
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty());
-        return (
-            Outcome::NotPorted(line.unwrap_or_default().to_string()),
-            None,
-        );
+    if let Some(o) = not_ported(&text) {
+        return (o, None);
     }
     match judge(c, dir, code, &text) {
         Ok(rep) if rep.messages.is_empty() => (Outcome::Passed, Some(rep.max_rel)),

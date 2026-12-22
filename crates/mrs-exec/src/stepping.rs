@@ -54,6 +54,21 @@ pub enum Rule {
     Smallest(Box<Smallest>),
 }
 
+impl Rule {
+    /// Tells the rules apart in a checkpoint.
+    fn kind(&self) -> f64 {
+        match self {
+            Self::Constant { .. } => 0.0,
+            Self::Function { .. } => 1.0,
+            Self::Logarithmic { .. } => 2.0,
+            Self::Postprocessor { .. } => 3.0,
+            Self::Sequence(_) => 4.0,
+            Self::Adaptive(_) => 5.0,
+            Self::Smallest(_) => 6.0,
+        }
+    }
+}
+
 /// `TimeSequenceStepper` and those that read the times from a file.
 #[derive(Clone)]
 pub struct Sequence {
@@ -126,15 +141,127 @@ impl Stepper {
     }
 
     /// Prepares the run; may change its end.
-    pub(crate) fn init(&mut self, start: f64, end: &mut f64, tolerance: f64) -> Result<()> {
+    /// `start` is that of the input, `time` where this run begins.
+    pub(crate) fn init(
+        &mut self,
+        start: f64,
+        time: f64,
+        end: &mut f64,
+        tolerance: f64,
+    ) -> Result<()> {
         match &mut self.rule {
             Rule::Sequence(s) => s.init(start, end),
-            Rule::Adaptive(a) => a.init(start, tolerance),
+            Rule::Adaptive(a) => a.init(time, tolerance),
             Rule::Smallest(m) => {
-                (m.of.iter_mut()).try_for_each(|(s, _)| s.init(start, end, tolerance))
+                (m.of.iter_mut()).try_for_each(|(s, _)| s.init(start, time, end, tolerance))
             }
             _ => Ok(()),
         }
+    }
+
+    /// End of a run that stops half way, for tests of checkpoints.
+    pub(crate) fn half(&self, start: f64, end: f64) -> f64 {
+        match &self.rule {
+            Rule::Sequence(s) if !s.times.is_empty() => s.times[(s.times.len() - 1) / 2],
+            _ => (start + end) / 2.0,
+        }
+    }
+
+    /// What the rule remembers between steps, for a checkpoint.
+    pub(crate) fn memory(&self, out: &mut Vec<f64>) {
+        out.extend([self.rule.kind(), self.current]);
+        match &self.rule {
+            Rule::Sequence(s) => {
+                out.push(s.times.len() as f64);
+                out.extend(&s.times);
+            }
+            Rule::Adaptive(a) => {
+                let s = &a.state;
+                let flags = [s.at_table, s.at_sync, s.at_point, s.cut];
+                out.push(s.dt_old);
+                out.extend(flags.map(|b| f64::from(u8::from(b))));
+                out.extend([s.its.0 as f64, s.its.1 as f64]);
+                out.push(s.rejected.unwrap_or(f64::NAN));
+                out.push(s.ahead.len() as f64);
+                out.extend(&s.ahead);
+            }
+            Rule::Smallest(m) => {
+                out.push(m.used.map_or(-1.0, |u| u as f64));
+                m.of.iter().for_each(|(s, _)| s.memory(out));
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes back what [`Self::memory`] gave. A run that starts from the `time` of a checkpoint
+    /// may use another rule, which then starts afresh; one that recovers may not.
+    pub(crate) fn recall(
+        &mut self,
+        from: &[f64],
+        restart: Option<f64>,
+        tolerance: f64,
+    ) -> Result<()> {
+        match self.take_back(&mut from.iter(), restart, tolerance)? {
+            None if restart.is_none() => Err(Error::input(
+                "The time stepper is another one than in the checkpoint",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn take_back(
+        &mut self,
+        from: &mut std::slice::Iter<f64>,
+        restart: Option<f64>,
+        tolerance: f64,
+    ) -> Result<Option<()>> {
+        if from.next() != Some(&self.rule.kind()) {
+            return Ok(None);
+        }
+        macro_rules! next {
+            () => {
+                match from.next() {
+                    Some(x) => *x,
+                    None => return Ok(None),
+                }
+            };
+        }
+        self.current = next!();
+        match &mut self.rule {
+            Rule::Sequence(s) => {
+                let n = next!() as usize;
+                let then: Vec<f64> = from.by_ref().take(n).copied().collect();
+                if let Some(time) = restart {
+                    s.check_past(&then, time, tolerance)?;
+                }
+            }
+            Rule::Adaptive(a) => {
+                let s = &mut a.state;
+                s.dt_old = next!();
+                for b in [&mut s.at_table, &mut s.at_sync, &mut s.at_point, &mut s.cut] {
+                    *b = next!() != 0.0;
+                }
+                s.its = (next!() as usize, next!() as usize);
+                s.rejected = Some(next!()).filter(|r| !r.is_nan());
+                let n = next!() as usize;
+                let ahead: Vec<f64> = from.by_ref().take(n).copied().collect();
+                // the table of a restarted run may be another
+                if restart.is_none() {
+                    s.ahead = ahead;
+                }
+            }
+            Rule::Smallest(m) => {
+                let used = next!();
+                m.used = Some(used as usize).filter(|&u| used >= 0.0 && u < m.of.len());
+                for (s, _) in &mut m.of {
+                    if s.take_back(from, restart, tolerance)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(Some(()))
     }
 
     /// The next size, before limits.
@@ -246,6 +373,35 @@ impl Sequence {
             self.times.push(stop);
         }
         Ok(())
+    }
+    /// The times up to `time` must be those of the run that wrote the checkpoint.
+    fn check_past(&self, then: &[f64], time: f64, tolerance: f64) -> Result<()> {
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12;
+        let (Some(&a), Some(&b)) = (self.times.first(), then.first()) else {
+            return Ok(());
+        };
+        if !same(a, b) {
+            return Err(Error::input(
+                "Timesequencestepper does not allow the start time to be modified.",
+            ));
+        }
+        let past = |v: &[f64]| v.iter().take_while(|&&t| t - time <= tolerance).count();
+        let (n, m) = (past(&self.times), past(then));
+        let must = "The timesequence provided in the restart file must be identical to the one in the old file through the restart time, but";
+        if n != m {
+            return Err(Error::input(format!(
+                "{must} it contains {n} completed value(s) instead of {m}."
+            )));
+        }
+        match (0..n).find(|&i| !same(self.times[i], then[i])) {
+            Some(i) => Err(Error::input(format!(
+                "{must} entry {} is {} in the restart input and {} in the restarted input.",
+                i + 1,
+                self.times[i],
+                then[i]
+            ))),
+            None => Ok(()),
+        }
     }
     /// First time later than `time`.
     fn next(&self, time: f64, tolerance: f64) -> Option<usize> {

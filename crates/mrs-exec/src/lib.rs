@@ -6,6 +6,7 @@
 //! and output.
 #![forbid(unsafe_code)]
 
+mod checkpoint;
 mod evaluate;
 mod initial;
 mod output;
@@ -15,6 +16,7 @@ mod stepping;
 mod transient;
 mod world;
 
+pub use checkpoint::{Keep, Origin, latest, read_mesh, resolve};
 pub use output::{Format, Output};
 pub use solve::{JacobianTest, Linear, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};
@@ -53,6 +55,15 @@ impl Exec {
                 },
             ))
         })
+    }
+    /// Names of the flags of the set.
+    pub fn names(self) -> Vec<&'static str> {
+        let one = |k: u8| Self(self.0 & (1 << k));
+        (0..6)
+            .map(one)
+            .filter(|f| f.0 != 0)
+            .map(Self::first_name)
+            .collect()
     }
     /// Name of the first flag of the set.
     pub fn first_name(self) -> &'static str {
@@ -180,6 +191,13 @@ pub struct Problem {
     /// Runs auxiliary kernels and user objects twice to find those that depend on their past.
     pub check_aux_state: bool,
     pub steer: Option<Box<dyn Steer>>,
+    /// The checkpoint to go on from.
+    pub origin: Option<Origin>,
+    /// Values with which variables start, by node or by element.
+    pub given: Vec<(Coupled, Vec<f64>)>,
+    /// Names of the remembered material properties.
+    pub remembered: Vec<String>,
+    pub(crate) clock: checkpoint::Clock,
     /// A user object asked to end the run, or to repeat the step.
     pub(crate) end_run: bool,
     pub(crate) fail_step: bool,
@@ -247,6 +265,10 @@ impl Problem {
             error_on_warning: false,
             check_aux_state: false,
             steer: None,
+            origin: None,
+            given: Vec::new(),
+            remembered: Vec::new(),
+            clock: checkpoint::Clock::default(),
             end_run: false,
             fail_step: false,
             nonlinear_its: 0,

@@ -25,6 +25,7 @@ options of a run:
   --mesh-only [FILE]       write the mesh (default: input name with _in.e) and stop
   -w, --allow-unused       accept unused parameters
   --dump-system FILE       write the first residual and Jacobian with their rounding scales
+  --recover [BASE]         continue from a checkpoint (default: the newest of this input)
   --n-threads=N            threads used for assembly (default: all cores)
   -snes_*, -ksp_*, -pc_*   PETSc options; those that change results are honoured
 
@@ -34,6 +35,7 @@ options of `test`:
   --executable FILE        program under test (default: this one)
   -j N                     tests at a time (default: 2)
   --filter TEXT            only tests whose name contains TEXT
+  --recover                interrupt every run half way and recover it
   --report FILE            write the results as JSON
   -v                       list every test, not only the failures";
 
@@ -96,6 +98,18 @@ fn solve(args: &[String]) -> Result<()> {
             "--mesh-only" => {
                 let file = it.next_if(|f| !f.starts_with('-') && !f.contains('='));
                 mesh_only = Some(file.cloned());
+            }
+            "--recover" => {
+                let base = it.next_if(|f| !f.starts_with('-') && !f.contains('='));
+                options.recover = Some(base.map(PathBuf::from));
+            }
+            "--test-checkpoint-half-transient" => options.half_transient = true,
+            "--output-wall-time-interval" => {
+                let v = value(&mut it)?;
+                let seconds = v.parse().ok().filter(|&s: &f64| s > 0.0);
+                options.wall_interval = Some(seconds.ok_or_else(|| {
+                    Error::input("output-wall-time-interval must be greater than zero.")
+                })?);
             }
             "--dump-system" => dump = Some(PathBuf::from(value(&mut it)?)),
             "--repeat-assembly" => {
@@ -225,6 +239,7 @@ fn test(args: &[String]) -> Result<bool> {
         jobs: 2,
         filter: None,
         time_factor: 1.0,
+        recover: false,
     };
     let (mut paths, mut report, mut verbose) = (Vec::new(), None, false);
     let mut it = args.iter().peekable();
@@ -250,6 +265,7 @@ fn test(args: &[String]) -> Result<bool> {
                     .map_err(|_| Error::input("invalid number of jobs"))?
             }
             "--filter" => cfg.filter = Some(value()?),
+            "--recover" => cfg.recover = true,
             "--report" => report = Some(value()?),
             "-v" => verbose = true,
             _ => return Err(Error::input(format!("unexpected argument '{a}'"))),

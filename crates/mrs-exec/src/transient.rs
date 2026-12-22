@@ -5,6 +5,7 @@
 //! Steady and transient executioners, following `Steady.C`, `TransientBase.C` and
 //! `TimeStepper.C`.
 
+use crate::checkpoint::{Clock, Saved};
 use crate::solve::System;
 use crate::stepping::Now;
 use crate::{Exec, Explicit, Problem, Stepper, Tableau};
@@ -38,6 +39,10 @@ pub struct Transient {
     pub scheme: Scheme,
     pub stepper: Stepper,
     pub start: f64,
+    /// The start holds even if the solution comes from a checkpoint with another time.
+    pub start_given: bool,
+    /// Stops half way and leaves out what follows the last step, for tests of checkpoints.
+    pub interrupted: bool,
     pub end: f64,
     pub num_steps: usize,
     pub dtmin: f64,
@@ -105,14 +110,26 @@ impl Problem {
         }
     }
 
-    fn initial(&mut self) -> Result<()> {
-        self.start()?;
-        self.output(Exec::INITIAL)
-    }
-
-    /// Initial conditions and the objects that run on `INITIAL`.
-    fn start(&mut self) -> Result<()> {
+    /// Initial conditions and the objects that run on `INITIAL`. A run that recovers takes
+    /// its state from the checkpoint instead.
+    fn start(&mut self, saved: Option<&Saved>) -> Result<()> {
         self.fields.history = self.asm.history(&self.physics);
+        if let Some(s) = saved {
+            self.load_variables(s)?;
+            if s.recover {
+                self.load_time(s)?;
+                self.load_properties(s)?;
+            }
+            self.load_objects(s)?;
+            for o in self.outputs.iter_mut().filter(|o| !s.recover && o.append) {
+                o.load_tables(&s.state)?;
+            }
+            if s.recover {
+                return Ok(());
+            }
+        } else {
+            self.load_given();
+        }
         self.apply_ics()?;
         if self.fields.history.is_some() {
             let set = |f: &mut crate::Fields, on| {
@@ -125,6 +142,9 @@ impl Problem {
             set(&mut self.fields, false);
             self.fields.keep_past_properties();
             self.fields.keep_past_properties();
+            if let Some(s) = saved {
+                self.load_properties(s)?;
+            }
         }
         self.execute(Exec::INITIAL)?;
         self.fields.pps_initial = self.fields.pps.clone();
@@ -165,8 +185,13 @@ impl Problem {
                 )));
             }
         }
+        let saved = self.saved()?;
+        if saved.as_ref().is_some_and(|s| s.recover) {
+            self.say("\nCannot recover steady-state solves of type: Steady!\nExiting...\n");
+            return Ok(());
+        }
         self.fields.t = s.time;
-        self.start()?;
+        self.start(saved.as_ref())?;
         self.fields.t = 0.0;
         self.output(Exec::INITIAL)?;
         self.fields.t = s.time;
@@ -220,10 +245,33 @@ impl Problem {
     }
 
     fn transient(&mut self, x: &Transient) -> Result<()> {
-        self.fields.t = x.start;
+        let saved = self.saved()?;
+        let recover = saved.as_ref().is_some_and(|s| s.recover);
+        let start = match &saved {
+            Some(s) if s.recover => s.start()?,
+            Some(s) if !x.start_given => s.time()?,
+            _ => x.start,
+        };
+        self.fields.t = start;
         let (mut stepper, mut end) = (x.stepper.clone(), x.end);
-        stepper.init(x.start, &mut end, x.tolerance)?;
-        self.initial()?;
+        stepper.init(x.start, start, &mut end, x.tolerance)?;
+        if x.interrupted {
+            end = stepper.half(start, end);
+        }
+        self.start(saved.as_ref())?;
+        if let Some(s) = &saved {
+            let from = (!s.recover).then(|| s.time()).transpose()?;
+            stepper.recall(s.state.reals("stepper")?, from, x.tolerance)?;
+        }
+        if !recover {
+            self.clock = Clock {
+                start,
+                time: start,
+                ..Clock::default()
+            };
+            self.output(Exec::INITIAL)?;
+        }
+        drop(saved);
         let mut old = match x.scheme {
             Scheme::CrankNicolson => Some(self.static_residual()?),
             _ => None,
@@ -232,12 +280,13 @@ impl Problem {
             .sync_times
             .iter()
             .copied()
-            .filter(|&s| s > x.start + x.tolerance)
+            .filter(|&s| s > self.clock.time + x.tolerance)
             .collect();
-        let (mut time, mut dt, mut dt_old) = (x.start, 0.0, 0.0);
-        let (mut current, mut at_sync) = (0.0, false);
+        let c = &self.clock;
+        let (mut time, mut dt, mut dt_old) = (c.time, c.dt, c.dt_old);
+        let (mut current, mut at_sync) = (c.asked, c.at_sync);
         let mut converged = true;
-        let mut steady = false;
+        let mut steady = c.steady;
         loop {
             // keepGoing
             if converged {
@@ -289,7 +338,7 @@ impl Problem {
                 dt_old = dt;
             }
             dt = current.min(x.dtmax).max(x.dtmin);
-            if time + dt > end {
+            if time + dt > end && !x.interrupted {
                 dt = end - time;
             }
             at_sync = false;
@@ -390,11 +439,25 @@ impl Problem {
                     steady = true;
                 }
             }
+            let mut memory = Vec::new();
+            stepper.memory(&mut memory);
+            self.clock = Clock {
+                start,
+                time,
+                dt,
+                dt_old,
+                asked: current,
+                at_sync,
+                steady,
+                stepper: memory,
+            };
             self.output(Exec::TIMESTEP_END)?;
         }
         // upstream advances its counter once more
         self.fields.step += usize::from(converged);
-        self.finish()?;
+        if !x.interrupted {
+            self.finish()?;
+        }
         if converged {
             Ok(())
         } else {

@@ -145,7 +145,7 @@ fn file() -> InputParameters {
     InputParameters::new()
         .req("file", Ty::Str, "The name of the mesh file to read")
         .ignored(&["skip_partitioning", "clear_spline_nodes"])
-        .unported(&["use_for_exodus_restart", "exodus_extra_element_integers"])
+        .unported(&["exodus_extra_element_integers"])
 }
 
 pub(crate) fn input() -> InputParameters {
@@ -201,7 +201,14 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             )
             .ignored(&["show_info", "save_with_name"])
             .unported(&["extra_element_integers", "output", "boundary_names"]),
-        "FileMeshGenerator" => file().ignored(&["show_info"]).unported(&[
+        "FileMeshGenerator" => file()
+            .def(
+                "use_for_exodus_restart",
+                Ty::Bool,
+                false,
+                "True to indicate that the mesh file this generator is reading can be used for restarting variables",
+            )
+            .ignored(&["show_info"]).unported(&[
             "output",
             "discontinuous_spline_extraction",
             "constraint_matrix",
@@ -555,6 +562,13 @@ fn box_mesh(p: &InputParameters) -> Result<Mesh> {
 
 fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
     let name = p.str("file")?;
+    let path = r.dir.join(&name);
+    if name.ends_with("-mesh.cpa.gz") || path.file_name().is_some_and(|n| n == "LATEST") {
+        let base = name.strip_suffix("-mesh.cpa.gz").unwrap_or(&name);
+        return mrs_exec::resolve(&r.dir.join(base), "mesh")
+            .and_then(|b| mrs_exec::read_mesh(&b))
+            .map_err(|e| e.at(p.loc_of("file")));
+    }
     if !name.ends_with(".e") && !name.ends_with(".exo") && !name.contains(".e-s") {
         return Err(Error::not_ported(format!(
             "mesh files other than Exodus ('{name}') are not ported yet"

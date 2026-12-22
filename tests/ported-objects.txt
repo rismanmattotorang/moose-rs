@@ -149,6 +149,7 @@ CSVReaderVectorPostprocessor
 CachingPointSource
 CartesianMeshGenerator
 ChangeOverTimePostprocessor
+Checkpoint
 CoefDiffusion
 CoefReaction
 CoefTimeDerivative

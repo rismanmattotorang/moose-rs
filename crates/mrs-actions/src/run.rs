@@ -7,15 +7,15 @@
 use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
-    Exec, Executioner, Format, JacobianTest, Linear, Output, Rule, Scheme, SolverOptions, Steady,
-    SteadyState, Stepper, Transient,
+    Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, Rule, Scheme,
+    SolverOptions, Steady, SteadyState, Stepper, Transient, latest, resolve,
 };
 use mrs_hit::Node;
 use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 26] = [
+pub(crate) const CLASSES: [&str; 27] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -37,6 +37,7 @@ pub(crate) const CLASSES: [&str; 26] = [
     "FDP",
     "FEProblem",
     "ControlOutput",
+    "Checkpoint",
     "JSON",
     "Exodus",
     "CSV",
@@ -220,6 +221,17 @@ fn problem() -> InputParameters {
             false,
             "True to turn on a check that no state presents during the evaluation of user objects and aux kernels",
         )
+        .opt(
+            "restart_file_base",
+            Ty::Str,
+            "File base name used for restart (e.g. <path>/<filebase> or <path>/LATEST to grab the latest file available)",
+        )
+        .def(
+            "allow_initial_conditions_with_restart",
+            Ty::Bool,
+            false,
+            "True to allow the user to specify initial conditions when restarting. Initial conditions can override any restarted field",
+        )
         .def(
             "skip_nl_system_check",
             Ty::Bool,
@@ -232,7 +244,6 @@ fn problem() -> InputParameters {
             "previous_nl_solution_required",
             "ignore_zeros_in_jacobian",
             "material_dependency_check",
-            "allow_initial_conditions_with_restart",
             "fv_bcs_integrity_check",
             "verbose_setup",
             "verbose_multiapps",
@@ -243,7 +254,6 @@ fn problem() -> InputParameters {
             "extra_tag_vectors",
             "extra_tag_matrices",
             "extra_tag_solutions",
-            "restart_file_base",
             "coord_type",
             "rz_coord_axis",
             "block",
@@ -273,7 +283,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         "SMP" => smp(),
         "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
-        "Exodus" | "CSV" | "Console" | "ControlOutput" | "JSON" => object_params(class),
+        "Exodus" | "CSV" | "Console" | "ControlOutput" | "JSON" | "Checkpoint" => {
+            object_params(class)
+        }
         "MooseVariable" => crate::schema::variable(),
         _ => return None,
     })
@@ -546,8 +558,13 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             scheme,
             stepper: stepper.unwrap_or_else(|| Stepper::new(Rule::Constant { dt, growth: 2.0 })),
             start,
+            start_given: p.is_set("start_time"),
+            interrupted: options.half_transient,
             end,
-            num_steps: p.uint("num_steps")?,
+            num_steps: match p.uint("num_steps")? {
+                n if options.half_transient => (n / 2).max(1),
+                n => n,
+            },
             dtmin: p.real("dtmin")?,
             dtmax: p.real("dtmax")?,
             abort_on_solve_fail: p.bool("abort_on_solve_fail")?,
@@ -772,6 +789,12 @@ fn outputs_params() -> InputParameters {
             false,
             "Output Reporter values to a *.json file",
         )
+        .def(
+            "checkpoint",
+            Ty::Bool,
+            false,
+            "Create checkpoint files using the default options.",
+        )
         .opt(
             "file_base",
             Ty::Str,
@@ -845,7 +868,6 @@ fn outputs_params() -> InputParameters {
             "tecplot",
             "gnuplot",
             "solution_history",
-            "checkpoint",
             "dofmap",
             "output_if_base_contains",
             "append_date",
@@ -960,6 +982,7 @@ fn object_params(class: &str) -> InputParameters {
         ]);
     match class {
         "CSV" => p
+            .def("append_restart", Ty::Bool, false, "Append existing file on restart")
             .def("precision", Ty::Uint, 14, "Set the output precision")
             .def("delimiter", Ty::Str, ",", "Assign the delimiter (default is ','")
             .def("scientific_notation", Ty::Bool, false, "Output floating point values in scientific notation.")
@@ -993,6 +1016,11 @@ fn object_params(class: &str) -> InputParameters {
             .ignored(&["distributed"])
             .unported(&["execute_reporters_on"])
             .only(&[("use_legacy_reporter_output", "false")]),
+        "Checkpoint" => p
+            .set_default("execute_on", "TIMESTEP_END")
+            .def("num_files", Ty::Uint, 2, "Number of the restart files to save")
+            .def("suffix", Ty::Str, "cp", "This will be appended to the file_base to create the directory name for checkpoint files.")
+            .def("wall_time_interval", Ty::Real, 3600.0, "The target wall time interval (in seconds) at which to output"),
         "ControlOutput" => p
             .set_default("execute_on", "INITIAL TIMESTEP_BEGIN")
             .def("clear_after_output", Ty::Bool, true, "Clear the active control display after each output.")
@@ -1004,6 +1032,7 @@ fn object_params(class: &str) -> InputParameters {
                 15,
                 "The maximum number of postprocessor/scalar values displayed on screen during a timestep (set to 0 for unlimited)",
             )
+            .def("append_restart", Ty::Bool, false, "Append existing file on restart")
             .def("fit_mode", Ty::Str, "ENVIRONMENT", "Specifies the wrapping mode for post-processor tables that are printed to the screen")
             .def("output_screen", Ty::Bool, true, "Output to the screen")
             .def("output_file", Ty::Bool, false, "Output to the file.")
@@ -1055,6 +1084,109 @@ fn all_sync_times(r: &Reader) -> Result<Vec<f64>> {
     all.sort_by(f64::total_cmp);
     all.dedup();
     Ok(all)
+}
+
+/// `Checkpoint::validateExecuteOn`
+fn checkpoint_flags(on: Exec) -> Result<()> {
+    let allowed = [Exec::INITIAL, Exec::TIMESTEP_END, Exec::FINAL];
+    let other = Exec(allowed.iter().fold(on.0, |rest, f| rest & !f.0));
+    if other == Exec(0) {
+        return Ok(());
+    }
+    Err(Error::input(format!(
+        "The exec flag {} is not allowed. Allowed flags are INITIAL, TIMESTEP_END, and FINAL.",
+        other.first_name()
+    )))
+}
+
+/// The checkpoints that are written without an object in `[Outputs]`, once per hour or, with
+/// `checkpoint = true`, at every step (`AutoCheckpointAction`).
+fn automatic_checkpoint(
+    r: &Reader,
+    common: &InputParameters,
+    options: &Options,
+    new: &dyn Fn(&str) -> Result<Output>,
+) -> Result<Option<Output>> {
+    let mut own = 0;
+    if let Some(b) = r.root.find("Outputs") {
+        let active = r.active(b)?;
+        let is = |s: &&&Node| s.str("type").as_deref() == Some("Checkpoint");
+        own = active.iter().filter(is).count();
+    }
+    let asked = common.bool("checkpoint")?;
+    if own > 1 {
+        return Err(Error::input(
+            "Multiple Checkpoint objects are not allowed and there is more than one Checkpoint defined in the 'Outputs' block.",
+        ));
+    }
+    if own == 1 && asked {
+        return Err(Error::input(
+            "Shortcut checkpoint syntax cannot be used with another Checkpoint object in the 'Outputs' block",
+        ));
+    }
+    if own == 1 || common.is_set("checkpoint") && !asked {
+        return Ok(None);
+    }
+    let mut o = new("checkpoint")?;
+    if !common.is_set("execute_on") {
+        o.on = Exec::TIMESTEP_END;
+    }
+    checkpoint_flags(o.on).map_err(|e| e.at(common.loc_of("execute_on")))?;
+    let timed = !asked || options.wall_interval.is_some();
+    if timed && !common.is_set("time_step_interval") {
+        o.interval = usize::MAX;
+    }
+    if options.half_transient {
+        o.interval = 1;
+    }
+    o.keep = Some(Keep::new(
+        2,
+        "cp".into(),
+        options.wall_interval.unwrap_or(3600.0),
+    ));
+    Ok(Some(o))
+}
+
+/// The checkpoint from which the run recovers or restarts.
+pub(crate) fn origin(
+    r: &Reader,
+    file: &Path,
+    options: &Options,
+    outputs: &[Output],
+) -> Result<Option<Origin>> {
+    if let Some(base) = &options.recover {
+        let base = match base {
+            Some(b) => resolve(b, "recovery")?,
+            None => {
+                let own = outputs.iter().find_map(|o| Some((o, o.keep.as_ref()?)));
+                let dir = match own {
+                    Some((o, k)) => format!("{}_{}", o.base.display(), k.suffix),
+                    None => match outputs_block(r)?
+                        .and_then(|p| Some(p.get("file_base")?.to_string()))
+                    {
+                        Some(b) => format!("{}_cp", r.dir.join(b).display()),
+                        None => format!("{}_out_cp", file.with_extension("").display()),
+                    },
+                };
+                latest(Path::new(&dir)).ok_or_else(|| Error::input("No checkpoint file found!"))?
+            }
+        };
+        println!("Using {} for recovery.\n", base.display());
+        return Ok(Some(Origin {
+            base,
+            recover: true,
+        }));
+    }
+    let base = r.root.str("Problem/restart_file_base").unwrap_or_default();
+    if base.is_empty() {
+        return Ok(None);
+    }
+    let base = resolve(&r.dir.join(base), "restart")?;
+    println!("Using {} for restart.\n", base.display());
+    Ok(Some(Origin {
+        base,
+        recover: false,
+    }))
 }
 
 /// Properties that the outputs ask of all materials, and what to print about their output.
@@ -1152,6 +1284,16 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
             out.push(o);
         }
     }
+    out.extend(automatic_checkpoint(r, &common, options, &|name| {
+        let base = given.clone();
+        let mut o = Output::new(
+            name,
+            Format::Checkpoint,
+            base.unwrap_or_else(|| format!("{text}_out").into()),
+        );
+        set(&mut o, &common)?;
+        Ok(o)
+    })?);
     let debug = r.root.find("Debug");
     let common_controls = common.bool("controls")?;
     let name = ["show_controls", "controls"][usize::from(common_controls)];
@@ -1204,6 +1346,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 "Console" => Format::Console,
                 "ControlOutput" => Format::Controls,
                 "JSON" => Format::Json,
+                "Checkpoint" => Format::Checkpoint,
                 c => return Err(unknown_object(c, "Outputs", &s.loc)),
             };
             let p = r.block(object_params(&class), s, &path)?;
@@ -1258,6 +1401,27 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                     p.bool("vectorpostprocessors_as_reporters")?,
                 ];
             }
+            if format == Format::Checkpoint {
+                if !p.is_set("execute_on") && !common.is_set("execute_on") {
+                    o.on = Exec::TIMESTEP_END;
+                }
+                checkpoint_flags(o.on).map_err(|e| e.at(p.loc_of("execute_on")))?;
+                let wall = options.wall_interval;
+                o.keep = Some(Keep::new(
+                    p.uint("num_files")?,
+                    p.str("suffix")?,
+                    wall.map_or_else(|| p.real("wall_time_interval"), Ok)?,
+                ));
+                // files are written at some wall time only, unless an interval is given
+                let timed = wall.is_some() || p.is_set("wall_time_interval");
+                if timed && !p.is_set("time_step_interval") && !common.is_set("time_step_interval")
+                {
+                    o.interval = usize::MAX;
+                }
+                if options.half_transient {
+                    o.interval = 1;
+                }
+            }
             if format == Format::Controls {
                 if !p.is_set("execute_on") {
                     o.on = exec_flags(&p)?;
@@ -1268,6 +1432,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 ];
             }
             if format == Format::Console {
+                o.append = p.bool("append_restart")?;
                 o.max_rows = p.uint("max_rows")?;
                 o.width = table_width(&p)?;
                 o.screen = p.bool("output_screen")?;
@@ -1284,6 +1449,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 }
             }
             if format == Format::Csv {
+                o.append = p.bool("append_restart")?;
                 o.precision = p.uint("precision")?;
                 o.scientific = p.bool("scientific_notation")?;
                 o.delimiter = p.get("delimiter").unwrap_or(",").to_string();

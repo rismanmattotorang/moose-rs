@@ -4,10 +4,10 @@
 
 //! Exodus, CSV and console output.
 
-use crate::{Exec, PpTerm, Problem};
+use crate::{Exec, Keep, PpTerm, Problem};
 use mrs_core::{Error, Result};
 use mrs_dof::DofMap;
-use mrs_io::{Exodus, Writer, csv};
+use mrs_io::{Exodus, Store, Writer, csv};
 use mrs_objects::{Held, Postprocessor, Reported};
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
@@ -23,6 +23,8 @@ pub enum Format {
     Json,
     /// What can be controlled and what the controls changed, on the terminal.
     Controls,
+    /// State from which a run can go on.
+    Checkpoint,
 }
 
 /// One output object.
@@ -77,9 +79,15 @@ pub struct Output {
     pub(crate) log: Option<std::fs::File>,
     /// CSV: every number with an exponent.
     pub scientific: bool,
+    /// Tables of a restarted run go on with the rows of the checkpoint.
+    pub append: bool,
     /// Writes postprocessors, scalar variables and reporters.
     pub kinds: [bool; 3],
+    /// Checkpoint: how many to keep, and how often to write.
+    pub keep: Option<Keep>,
     file: Option<ExodusFile>,
+    /// Exodus: steps and length of the file to go on with.
+    resume: Option<(u32, u64)>,
     rows: Vec<(f64, Vec<f64>)>,
     /// CSV: the rows so far.
     table: Vec<(f64, Vec<Cell>)>,
@@ -137,8 +145,11 @@ impl Output {
             outlier: 2.0,
             log: None,
             scientific: false,
+            append: false,
             kinds: [true; 3],
+            keep: None,
             file: None,
+            resume: None,
             rows: Vec::new(),
             table: Vec::new(),
             scalar_rows: Vec::new(),
@@ -187,13 +198,148 @@ impl Output {
     }
 }
 
+type Row<T> = (f64, Vec<T>);
+fn put_rows(s: &mut Store, key: &str, rows: &[Row<f64>]) {
+    s.put_reals(
+        format!("{key}/times"),
+        rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+    );
+    s.put_ints(
+        format!("{key}/sizes"),
+        rows.iter().map(|r| r.1.len() as i64),
+    );
+    let all: Vec<f64> = rows.iter().flat_map(|r| r.1.iter().copied()).collect();
+    s.put_reals(format!("{key}/values"), all);
+}
+fn rows_of(s: &Store, key: &str) -> Result<Vec<Row<f64>>> {
+    let times = s.reals(&format!("{key}/times"))?;
+    let sizes = s.ints(&format!("{key}/sizes"))?;
+    let mut rest = s.reals(&format!("{key}/values"))?;
+    let mut rows = Vec::new();
+    for (&t, &n) in times.iter().zip(sizes) {
+        let cut = usize::try_from(n)
+            .ok()
+            .and_then(|n| rest.split_at_checked(n));
+        let (row, after) = cut.ok_or_else(|| Error::io("the checkpoint has incomplete tables"))?;
+        rows.push((t, row.to_vec()));
+        rest = after;
+    }
+    Ok(rows)
+}
+
+/// The part of a checkpoint that lets an output go on.
+impl Output {
+    pub(crate) fn store(&self, s: &mut Store) -> Result<()> {
+        let key = format!("output/{}", self.name);
+        let last = self.last.map(|(e, t)| vec![f64::from(e.0), t]);
+        s.put_reals(format!("{key}/last"), last.unwrap_or_default());
+        put_rows(s, &format!("{key}/rows"), &self.rows);
+        put_rows(s, &format!("{key}/scalars"), &self.scalar_rows);
+        // texts have their own list, in which their numbers are the places
+        let mut texts: Vec<Value> = Vec::new();
+        let mut kinds = Vec::new();
+        let table: Vec<Row<f64>> = (self.table.iter())
+            .map(|(t, row)| {
+                let cell = |c: &Cell| {
+                    kinds.push(i64::from(matches!(c, Cell::Text(_))));
+                    match c {
+                        Cell::Number(x) => *x,
+                        Cell::Text(t) => {
+                            texts.push(t.clone().into());
+                            (texts.len() - 1) as f64
+                        }
+                    }
+                };
+                (*t, row.iter().map(cell).collect())
+            })
+            .collect();
+        put_rows(s, &format!("{key}/table"), &table);
+        s.put_ints(format!("{key}/table/kinds"), kinds);
+        s.put_text(format!("{key}/table/texts"), Value::from(texts).to_string());
+        let times = self.vector_times.iter().map(|v| v.0).collect::<Vec<_>>();
+        s.put_reals(format!("{key}/vectors"), times);
+        let steps = self.vector_times.iter().map(|v| v.1 as i64);
+        s.put_ints(format!("{key}/vectors/steps"), steps);
+        s.put_text(
+            format!("{key}/json"),
+            json!([self.json, self.json_steps]).to_string(),
+        );
+        if let Some(f) = &self.file {
+            let (steps, length) = f.writer.extent()?;
+            s.put_ints(format!("{key}/file"), [steps.into(), length as i64]);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load(&mut self, s: &Store) -> Result<()> {
+        let key = format!("output/{}", self.name);
+        if !s.has(&format!("{key}/last")) {
+            return Ok(());
+        }
+        let short = || {
+            Error::io(format!(
+                "the checkpoint has too little about output '{key}'"
+            ))
+        };
+        if let &[e, t] = s.reals(&format!("{key}/last"))? {
+            self.last = Some((Exec(e as u8), t));
+        }
+        self.load_tables(s)?;
+        let times = s.reals(&format!("{key}/vectors"))?.iter().copied();
+        let steps = s.ints(&format!("{key}/vectors/steps"))?.iter();
+        self.vector_times = times.zip(steps.map(|&k| k.max(0) as usize)).collect();
+        (self.json, self.json_steps) =
+            serde_json::from_str(s.text(&format!("{key}/json"))?).map_err(|_| short())?;
+        if s.has(&format!("{key}/file")) {
+            let &[steps, length] = s.ints(&format!("{key}/file"))? else {
+                return Err(short());
+            };
+            let steps = u32::try_from(steps).map_err(|_| short())?;
+            self.resume = Some((steps, length.max(0) as u64));
+        }
+        Ok(())
+    }
+
+    /// The rows of earlier steps.
+    pub(crate) fn load_tables(&mut self, s: &Store) -> Result<()> {
+        let key = format!("output/{}", self.name);
+        if !s.has(&format!("{key}/last")) {
+            return Ok(());
+        }
+        let short = || {
+            Error::io(format!(
+                "the checkpoint has too little about output '{key}'"
+            ))
+        };
+        self.rows = rows_of(s, &format!("{key}/rows"))?;
+        self.scalar_rows = rows_of(s, &format!("{key}/scalars"))?;
+        let texts: Vec<String> =
+            serde_json::from_str(s.text(&format!("{key}/table/texts"))?).map_err(|_| short())?;
+        let mut kinds = s.ints(&format!("{key}/table/kinds"))?.iter();
+        self.table.clear();
+        for (t, row) in rows_of(s, &format!("{key}/table"))? {
+            let cell = |x: f64| match kinds.next()? {
+                0 => Some(Cell::Number(x)),
+                _ => texts.get(x as usize).cloned().map(Cell::Text),
+            };
+            let row = row.into_iter().map(cell).collect::<Option<_>>();
+            self.table.push((t, row.ok_or_else(short)?));
+        }
+        Ok(())
+    }
+}
+
 impl Problem {
     /// Writes to the outputs scheduled on `flag`.
     pub(crate) fn output(&mut self, flag: Exec) -> Result<()> {
         let mut outs = std::mem::take(&mut self.outputs);
         let mut result = Ok(());
-        for o in &mut outs {
-            let due = flag == Exec::FINAL || o.due(self.fields.t, self.fields.step);
+        // checkpoints come last, since they hold the state of the other outputs
+        let mut checkpoints = Vec::new();
+        for (k, o) in outs.iter_mut().enumerate() {
+            let due = flag == Exec::FINAL
+                || o.due(self.fields.t, self.fields.step)
+                || o.keep.as_ref().is_some_and(Keep::is_time);
             // a final output at a time already written would repeat it
             let again = o.last.is_some_and(|(_, t)| t == self.fields.t) && flag == Exec::FINAL;
             if again && result.is_ok() {
@@ -212,6 +358,10 @@ impl Problem {
                         Ok(())
                     }
                     Format::Json => self.write_json(o),
+                    Format::Checkpoint => {
+                        checkpoints.push(k);
+                        Ok(())
+                    }
                     Format::Controls => {
                         if let Some(s) = &mut self.steer {
                             println!("{}", s.report(flag, o.controls[0], o.controls[1]));
@@ -220,6 +370,9 @@ impl Problem {
                     }
                 };
             }
+        }
+        for k in checkpoints {
+            result = result.and_then(|()| self.write_checkpoint(&mut outs, k));
         }
         self.outputs = outs;
         result
@@ -525,7 +678,13 @@ impl Problem {
     pub(crate) fn announce(&mut self) -> Result<()> {
         for o in self.outputs.iter_mut().filter(|o| o.to_file) {
             let file = o.path();
-            let new = std::fs::File::create(&file)
+            let recover = self.origin.as_ref().is_some_and(|o| o.recover);
+            let new = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(recover)
+                .truncate(!recover)
+                .open(&file)
                 .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))?;
             o.log = Some(new);
         }
@@ -551,6 +710,12 @@ impl Problem {
         ] {
             if map.n_dofs > 0 {
                 s += &format!("\n{name} System:\n  {:<25}{}\n", "Num DOFs:", map.n_dofs);
+            }
+        }
+        for o in &self.outputs {
+            if let Some(k) = &o.keep {
+                s += "\n";
+                s += &o.describe(k);
             }
         }
         s
@@ -768,7 +933,14 @@ impl Problem {
                     .collect()
             })
             .collect();
-        let writer = Writer::create(&o.path(), &x, &truth)?;
+        let resumed = match o.resume.filter(|_| !o.overwrite) {
+            Some(at) => Writer::reopen(&o.path(), at)?,
+            None => None,
+        };
+        let writer = match resumed {
+            Some(w) => w,
+            None => Writer::create(&o.path(), &x, &truth)?,
+        };
         Ok(ExodusFile {
             writer,
             nodal,

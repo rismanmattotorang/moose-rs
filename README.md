@@ -81,15 +81,16 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **1,524 tests pass unchanged** in twenty framework directories and the heat transfer module, 23 fail for listed reasons, 1,916 stop with "not ported" and 509 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **1,589 tests pass unchanged** in twenty-one framework directories and the heat transfer module, 26 fail for listed reasons, 1,904 stop with "not ported" and 516 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Builds the same equations | 262 of 267 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 5 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |
-| Knows MOOSE's parameters | 538 ported classes, 8,710 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 539 ported classes, 8,737 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |
-| Survives bad input | The parsers for inputs, expressions and Exodus files are fuzzed. `unsafe` code exists in one file, the assembly scatter |
+| Goes on after an interruption | A run stopped half way and recovered from its checkpoint ends with the same bits as one without a break, for three time integrators. `cargo test --release -p mrs-actions recovered` |
+| Survives bad input | The parsers for inputs, expressions, Exodus files and checkpoints are fuzzed. `unsafe` code exists in one file, the assembly scatter |
 
 **What we do not claim.** The speed comparison covers one equation on small meshes with one thread of one
 machine. moose-rs runs on one machine, on CPUs, and covers a small
@@ -102,8 +103,8 @@ vector, array and scalar variables; constraints with multipliers; periodic bound
 Lagrange elements of first and second order; lines and surfaces inside a 3D mesh; fifteen implicit and explicit
 time integrators; adaptive time steps; materials with memory; heat conduction, convection,
 radiation to the surroundings and Joule heating; generated
-and Exodus meshes; parsed functions and materials; auxiliary variables; postprocessors; Exodus and
-CSV output. `moose-rs --json` prints every ported class with its parameters.
+and Exodus meshes; parsed functions and materials; auxiliary variables; postprocessors; Exodus,
+CSV and JSON output; checkpoints, recovery and restart. `moose-rs --json` prints every ported class with its parameters.
 
 ## How it works
 
@@ -133,7 +134,7 @@ The design and its reasons are in [SPECS.md](SPECS.md).
 |---|---|---|
 | 0–1 | Input language, test runner, CPU solver | **Done** |
 | 2 | Most framework features on one machine, PETSc solvers, heat transfer module | In progress |
-| 3 | Coupled multi-app simulations, adaptivity, restart, web panel | Planned |
+| 3 | Coupled multi-app simulations, adaptivity, web panel | Planned |
 | 4 | GPUs from the same source | Planned |
 | 5 | Solid mechanics, phase field, electromagnetics; tissue heating and skin transport models | Planned |
 | 6–7 | FEniCSx forms, openCFS coupling, learned materials with error bars, agent server | Planned |

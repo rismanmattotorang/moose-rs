@@ -38,7 +38,7 @@ pub(crate) fn add(
     let mut all: BTreeSet<String> = BTreeSet::new();
     let mut unsupported: BTreeSet<&str> = BTreeSet::new();
     let able: Vec<&str> = (outputs.iter())
-        .filter(|o| o.1 == Format::Exodus)
+        .filter(|o| [Format::Exodus, Format::Checkpoint].contains(&o.1))
         .map(|o| &*o.0)
         .collect();
     let mut parts = Vec::new();

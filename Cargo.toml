@@ -32,7 +32,7 @@ mrs-test = { path = "crates/mrs-test" }
 rayon = "1.10"
 fancy-regex = "0.17"
 regex = "1.11"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 proptest = "1.6"
 
 [workspace.lints.rust]
