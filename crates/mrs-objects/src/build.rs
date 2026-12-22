@@ -37,6 +37,7 @@ pub enum Base {
     InterfaceKernel,
     InterfaceMaterial,
     DiracKernel,
+    Reporter,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -58,6 +59,7 @@ impl Base {
             Self::InterfaceKernel => "InterfaceKernel",
             Self::InterfaceMaterial => "InterfaceMaterial",
             Self::DiracKernel => "DiracKernel",
+            Self::Reporter => "Reporter",
         }
     }
 }
@@ -676,7 +678,7 @@ impl<'a> Build<'a> {
             )
         })
     }
-    fn user_slot(&mut self, name: &str) -> Option<(usize, bool)> {
+    pub(crate) fn user_slot(&mut self, name: &str) -> Option<(usize, bool)> {
         let i = self.env.users.iter().position(|u| u.0 == name)?;
         let slot = self.env.postprocessors.len() + i;
         self.pps.push(slot);
@@ -965,7 +967,7 @@ pub fn common_params(base: Base) -> InputParameters {
             .def("check_boundary_restricted", Bool, true, "Whether to check for multiple element sides on the boundary in the case of a boundary restricted, element aux variable.")
             .ignored(&["seed"])
             .only(&[("implicit", "true")]),
-        Base::Postprocessor | Base::UserObject | Base::VectorPostprocessor => {
+        Base::Postprocessor | Base::UserObject | Base::VectorPostprocessor | Base::Reporter => {
             let p = boundary(block(displaced(p)))
             .def(
                 "execute_on",
@@ -986,7 +988,7 @@ pub fn common_params(base: Base) -> InputParameters {
                 Strs,
                 "Vector of output names where you would like to restrict the output",
             );
-            if base == Base::Postprocessor {
+            if base != Base::VectorPostprocessor {
                 return p;
             }
             p.def("contains_complete_history", Bool, false, "Set this flag to indicate that the values in all vectors declared by this VPP represent a time history.")
@@ -1018,6 +1020,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::scalars::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,
+        crate::reporters::CLASSES,
         crate::testapp::CLASSES,
     ]
     .into_iter()

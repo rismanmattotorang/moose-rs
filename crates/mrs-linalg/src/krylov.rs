@@ -7,11 +7,13 @@ use crate::{Csr, dot, norm};
 use mrs_core::{Error, Result};
 
 /// Outcome of a Krylov solve.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct KrylovStats {
     pub iterations: usize,
     pub residual: f64,
     pub converged: bool,
+    /// Residual norm at the start and after each iteration.
+    pub history: Vec<f64>,
 }
 
 /// ILU(0) factors on the pattern of the matrix.
@@ -109,6 +111,9 @@ pub fn gmres_with(
         w.iter_mut().zip(b).for_each(|(w, b)| *w = b - *w);
         let beta = norm(&w);
         st.residual = beta;
+        if st.history.is_empty() {
+            st.history.push(beta);
+        }
         if beta <= tol || !beta.is_finite() || st.iterations >= max_it {
             st.converged = beta <= tol;
             return st;
@@ -154,6 +159,7 @@ pub fn gmres_with(
             g[k] *= c;
             h.push(hk);
             st.iterations += 1;
+            st.history.push(g[k + 1].abs());
             if g[k + 1].abs() <= tol || breakdown {
                 break;
             }

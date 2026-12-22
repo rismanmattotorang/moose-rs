@@ -39,6 +39,8 @@ pub struct Held {
     /// Step and flag of the last run, and what it added to a history.
     pub last: Option<(usize, u8)>,
     pub added: Vec<usize>,
+    /// Values of a reporter.
+    pub reported: Vec<crate::Reported>,
 }
 impl std::fmt::Debug for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +89,9 @@ pub trait World {
     fn boundaries(&self) -> &[i32];
     /// The execution flag of this run.
     fn flag(&self) -> u8;
+    /// Unknowns of the nonlinear and of the auxiliary system, and the nonlinear and linear
+    /// iterations of the last solve.
+    fn counts(&self) -> [usize; 4];
     /// Quadrature points of the elements, in element order.
     fn volumes(&self, visit: Visit) -> Result<()>;
     /// Quadrature points of the sides on the boundaries.

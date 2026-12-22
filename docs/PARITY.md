@@ -18,16 +18,17 @@ MPI, optional libraries, or a test that did not pass.
 | kernels | 152 | 1 | 91 | 18 | 262 |
 | materials | 111 | 0 | 136 | 19 | 266 |
 | mesh | 33 | 0 | 76 | 33 | 142 |
-| meshgenerators | 280 | 0 | 499 | 102 | 881 |
-| misc | 114 | 3 | 138 | 75 | 330 |
+| meshgenerators | 301 | 0 | 501 | 79 | 881 |
+| misc | 114 | 3 | 143 | 70 | 330 |
 | modules/heat_transfer | 101 | 3 | 159 | 48 | 311 |
-| outputs | 44 | 1 | 180 | 69 | 294 |
-| postprocessors | 100 | 14 | 117 | 10 | 241 |
+| outputs | 77 | 0 | 154 | 63 | 294 |
+| postprocessors | 101 | 14 | 116 | 10 | 241 |
+| reporters | 26 | 0 | 23 | 11 | 60 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
 | userobjects | 66 | 0 | 134 | 21 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1443** | **24** | **1913** | **532** | **3912** |
+| **Total** | **1524** | **23** | **1916** | **509** | **3972** |
 
 ## Known failures
 
@@ -38,7 +39,6 @@ MPI, optional libraries, or a test that did not pass.
 * `modules/heat_transfer/gap_heat_transfer_radiation.cylinder`: the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/gap_heat_transfer_radiation.sphere`: the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/joule_heating.ad_joule_heating_jacobian`: the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
-* `outputs/residuals_output.no_nonlinear_residuals`: expects the history of the linear solver; the direct solver used here has none
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/bdf2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one

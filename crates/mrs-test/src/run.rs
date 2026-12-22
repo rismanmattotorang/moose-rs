@@ -4,7 +4,9 @@
 
 //! Execution of test cases.
 
-use crate::compare::{Commands, CsvOptions, ExoOptions, Report, Tol, csvdiff, exodiff};
+use crate::compare::{
+    Commands, CsvOptions, ExoOptions, JsonOptions, Report, Tol, csvdiff, exodiff, jsondiff,
+};
 use crate::spec::{Case, cases, shell_words};
 use mrs_core::{Error, Result};
 use rayon::prelude::*;
@@ -317,7 +319,8 @@ const KNOWN: &str = "type input requirement detail issues design collections pre
      capabilities scale_refine recover restep min_parallel max_parallel min_threads \
      max_threads allow_warnings allow_deprecated allow_unused allow_test_objects valgrind \
      mesh_mode state should_execute heavy deleted skip command command_proxy timing max_time \
-     delete_output_before_running";
+     delete_output_before_running jsondiff skip_keys ignored_items ignored_regex_items \
+     keep_system_information keep_reporter_types gold_file";
 const NUMBERS: [&str; 10] = [
     "abs_zero",
     "rel_err",
@@ -330,7 +333,9 @@ const NUMBERS: [&str; 10] = [
     "min_threads",
     "max_threads",
 ];
-const FLAGS: [&str; 13] = [
+const FLAGS: [&str; 15] = [
+    "keep_system_information",
+    "keep_reporter_types",
     "allow_deprecated",
     "match_literal",
     "run_sim",
@@ -380,6 +385,7 @@ fn malformed(c: &Case) -> Option<String> {
     let need: &[&str] = match c.tester() {
         "Exodiff" => &["input", "exodiff"],
         "CSVDiff" => &["input", "csvdiff"],
+        "JSONDiff" => &["input", "jsondiff"],
         "CheckFiles" if c.get("check_not_exists").is_none() => &["input", "check_files"],
         "RunException" => &["input", "expect_err"],
         _ => &["input"],
@@ -424,6 +430,7 @@ fn skip(c: &Case) -> Option<String> {
     let known = [
         "Exodiff",
         "CSVDiff",
+        "JSONDiff",
         "RunApp",
         "RunException",
         "PetscJacobianTester",
@@ -535,10 +542,14 @@ fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
 }
 
 fn outputs(c: &Case) -> Vec<String> {
-    ["exodiff", "csvdiff", "check_files", "check_not_exists"]
-        .iter()
-        .flat_map(|k| c.list(k))
-        .collect()
+    let lists = [
+        "exodiff",
+        "csvdiff",
+        "jsondiff",
+        "check_files",
+        "check_not_exists",
+    ];
+    lists.iter().flat_map(|k| c.list(k)).collect()
 }
 
 /// Removes old copies of the files a case must produce. Paths that leave the work directory
@@ -703,6 +714,36 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
             };
             for f in c.list("csvdiff") {
                 add(csvdiff(&gold.join(&f), &dir.join(&f), &o).map_err(|e| e.to_string())?);
+            }
+        }
+        "JSONDiff" => {
+            let mut ignore = c.list("ignored_items");
+            ignore.extend(c.list("skip_keys"));
+            if !c.flag("keep_system_information", false) {
+                let system = "app_name current_time executable executable_time moose_version \
+                    libmesh_version petsc_version slepc_version";
+                ignore.extend(system.split_whitespace().map(String::from));
+            }
+            let mut paths = c.list("ignored_regex_items");
+            if !c.flag("keep_reporter_types", false) {
+                paths.push("reporters/.*/values/.*/type".into());
+            }
+            let path = |p: &String| {
+                let keys: String = p.split('/').map(|k| format!(r"\['{k}'\]")).collect();
+                regex::Regex::new(&format!("root{keys}")).map_err(|e| e.to_string())
+            };
+            let o = JsonOptions {
+                abs_zero: zero,
+                rel,
+                ignore,
+                ignore_paths: paths
+                    .iter()
+                    .map(path)
+                    .collect::<std::result::Result<_, _>>()?,
+            };
+            for f in c.list("jsondiff") {
+                let of = c.get("gold_file").unwrap_or(&f);
+                add(jsondiff(&gold.join(of), &dir.join(&f), &o).map_err(|e| e.to_string())?);
             }
         }
         "CheckFiles" => {

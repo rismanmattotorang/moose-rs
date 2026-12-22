@@ -85,6 +85,11 @@ impl World for View<'_> {
     fn flag(&self) -> u8 {
         self.flag.0
     }
+    fn counts(&self) -> [usize; 4] {
+        let p = self.p;
+        let [n, m] = [p.asm.dofs().n_dofs, p.asm.aux().n_dofs];
+        [n, m, p.nonlinear_its, p.linear_its]
+    }
     fn volumes(&self, visit: Visit) -> Result<()> {
         let mesh = self.mesh();
         let on = |e: &usize| self.term.blocks.contains(&mesh.subdomain[*e]);

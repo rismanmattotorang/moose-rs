@@ -468,6 +468,7 @@ impl Problem {
                 n as f64
             }
             General::Receiver { .. } => ctx.pps[i],
+            General::Constant(v) => *v,
             General::Of(f) => f(&ctx)?,
             General::TimeExtreme { time, .. } => self.fields.memory[i][usize::from(*time)],
             General::Failures { current } => {

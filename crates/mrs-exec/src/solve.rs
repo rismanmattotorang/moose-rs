@@ -7,6 +7,7 @@
 use crate::{Exec, Problem};
 use mrs_assembly::Parts;
 use mrs_core::{Error, Result};
+use mrs_io::csv::scientific;
 use mrs_linalg::{Csr, Ilu0, Lu, gmres, gmres_with, norm};
 
 /// Linear solver selection.
@@ -271,8 +272,9 @@ impl Problem {
         loop {
             let it = self.nonlinear_its;
             self.history.push(rnorm);
-            if !opt.linear_problem {
-                self.say(format_args!("{it:2} Nonlinear |R| = {rnorm:.6e}"));
+            self.residual.clone_from(&r);
+            if !opt.linear_problem && self.shows(Exec::NONLINEAR) {
+                self.say(format_args!("{it:2} Nonlinear |R| = {}", scientific(rnorm)));
             }
             if opt.jacobian_test != JacobianTest::Off {
                 self.test_jacobian(sys, &jac)?;
@@ -362,6 +364,7 @@ impl Problem {
             rnorm = norm(&r);
             if opt.linear_problem {
                 self.history.push(rnorm);
+                self.residual.clone_from(&r);
                 return Ok(rnorm.is_finite());
             }
         }
@@ -432,8 +435,15 @@ impl Problem {
         if !direct {
             return Err(failure);
         }
+        let right = self.shows(Exec::LINEAR).then(|| b.to_vec());
         Lu::new(a, perm)?.solve(b);
         self.linear_its += 1;
+        if let Some(right) = right {
+            let mut left = vec![0.0; b.len()];
+            a.mul(b, &mut left);
+            (left.iter_mut().zip(&right)).for_each(|(l, r)| *l -= r);
+            self.say_linear(&[norm(&right), norm(&left)]);
+        }
         if b.iter().all(|x| x.is_finite()) {
             if self.options.linear_reason {
                 self.say("  Linear solve converged due to CONVERGED_ITS iterations 1");
@@ -499,6 +509,7 @@ impl Problem {
         self.fields.u = base;
         self.fields.aux = aux;
         self.linear_its += s.iterations;
+        self.say_linear(&s.history);
         if let Some(e) = failure {
             return Err(e);
         }
@@ -536,8 +547,19 @@ impl Problem {
                 s.iterations, s.residual
             )));
         }
+        self.say_linear(&s.history);
         b.copy_from_slice(&x);
         Ok(())
+    }
+
+    /// Prints the residual norms of the linear solver.
+    fn say_linear(&self, history: &[f64]) {
+        if !self.shows(Exec::LINEAR) {
+            return;
+        }
+        for (i, r) in history.iter().enumerate() {
+            self.say(format_args!("{i:7} Linear |R| = {}", scientific(*r)));
+        }
     }
 
     /// Prints the difference between the assembled Jacobian and central differences, in the

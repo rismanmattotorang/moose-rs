@@ -18,3 +18,4 @@ mrs-ad.workspace = true
 mrs-expr.workspace = true
 mrs-mesh.workspace = true
 mrs-params.workspace = true
+serde_json.workspace = true

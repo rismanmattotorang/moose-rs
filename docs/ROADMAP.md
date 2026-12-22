@@ -24,10 +24,10 @@ hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 |---|---|
 | All 3,111 specs indexed | Met (`cargo xtask corpus index`): 3,111 specs, 15,738 test cases |
 | Inputs parse and round-trip | Met (`cargo xtask corpus roundtrip`): 10,102 of 10,106; the other 4 are invalid on purpose and are rejected |
-| Test runner | Met: Exodiff, CSVDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
+| Test runner | Met: Exodiff, CSVDiff, JSONDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
 | Planner on the dependency graph | Met (`cargo xtask plan`): 1,406 of the 14,907 cases with an input use only ported objects; whether they pass depends on the features they use |
 | Parsers fuzzed | Met: input files, expressions and Exodus files, 30 to 80 s each. Four defects in writing input files back, fixed |
-| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 519 classes, 8,357 parameters, no contradicting default and no missing requirement. 1,273 further parameters stop the run as *not ported*. 639 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
+| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 538 classes, 8,710 parameters, no contradicting default and no missing requirement. 1,313 further parameters stop the run as *not ported*. 643 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
 | Reference build passes ≥ 98 % | **Met** with MUMPS, SuperLU_DIST and ParMETIS built (`scripts/oracle-build.sh`, stage `solvers`): the original MOOSE, run by our runner, passes all 748 tests it runs in `kernels`, `bcs`, `ics`, `functions` and `postprocessors`. It was 716 of 742 without these solvers |
 | Run-to-run spread measured | Partly: over the 118 file comparisons that both programs pass, the median of the largest relative difference to the reference files is 5e-13 for MOOSE on this machine and 2e-12 for moose-rs; the maximum is 7e-8 for both. Every test that moose-rs passes, MOOSE passes too. A spread over compilers and machines is open |
 | Input files written like upstream | 9,997 of 10,106 identical to `hit format` (`cargo xtask corpus compare-hit`); 107 of the others contain the constructs that moose-rs formats differently on purpose, such as comments behind a closing bracket; 2 repeat a top-level block, which upstream merges when it formats |
@@ -61,7 +61,7 @@ row of the *Needs* column can run at the same time, one agent per crate.
 |---|---|---|---|
 | 2.1 | Reference build with MUMPS, SuperLU_DIST and ParMETIS, cached for CI; schema parity as a CI gate; residual and Jacobian comparison; spread over machines; benchmark P1 | Done except: reference build in CI, spread over machines, benchmark of the full set | — |
 | 2.2 | Variables: vector and array fields, scalar variables with their kernels, third-order and discontinuous elements | The largest share of the tests that now report *not ported* | — |
-| 2.3 | User objects, vector postprocessors, reporters (JSON) | `userobjects`, `vectorpostprocessors`, `reporters` | — |
+| 2.3 | User objects and vector postprocessors; reporters with JSON output are done for sixteen classes, and the console prints residuals and tables in the layout of MOOSE; solution user objects and the remaining reporters are open | `userobjects`, `vectorpostprocessors`, `reporters` | — |
 | 2.4 | Mesh generators in planner order: 30 more are done (joining, stitching, cutting and separating meshes, extrusion, side and node sets by conditions, curves, discs, transformations), as are batches of generators and `--mesh-only`; meshing from outlines and refinement by blocks are open; periodic boundaries are done, and so is the search for closest points on a boundary | `meshgenerators` | — |
 | 2.5 | Materials: stateful properties, functors, derivative materials, output of properties | `materials`, `functors` | 2.3 |
 | 2.6 | `mrs-petsc-sys` behind the `Linear` interface: PETSc options, hypre, MPI-ready vectors | Larger problems, iteration-count tests, field split | 2.1 |

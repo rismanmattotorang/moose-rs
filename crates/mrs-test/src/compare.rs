@@ -7,6 +7,7 @@
 use mrs_core::{Error, Result};
 use mrs_io::Exodus;
 use mrs_io::csv::Table;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -456,6 +457,75 @@ fn maps(a: &Exodus, b: &Exodus) -> Result<(Vec<usize>, Vec<usize>)> {
     Ok((nodes, elems))
 }
 
+/// Settings of the JSONDiff tester.
+#[derive(Clone, Debug)]
+pub struct JsonOptions {
+    pub abs_zero: f64,
+    pub rel: f64,
+    /// Entries whose key or text contains one of these are left out.
+    pub ignore: Vec<String>,
+    /// Entries whose path, as `root['key'][0]`, matches one of these are left out.
+    pub ignore_paths: Vec<regex::Regex>,
+}
+
+/// Compares two JSON files as `JSONDiff.py` does with `deepdiff`.
+pub fn jsondiff(gold: &Path, new: &Path, o: &JsonOptions) -> Result<Report> {
+    let read = |p: &Path| -> Result<Value> {
+        let fail = |e: String| Error::io(format!("{}: {e}", p.display()));
+        let text = std::fs::read_to_string(p).map_err(|e| fail(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| fail(e.to_string()))
+    };
+    let mut r = Report::default();
+    json_values(Some(&read(gold)?), Some(&read(new)?), "root", o, &mut r);
+    Ok(r)
+}
+
+fn json_values(a: Option<&Value>, b: Option<&Value>, path: &str, o: &JsonOptions, r: &mut Report) {
+    let named = |v: Option<&Value>| {
+        (v.and_then(Value::as_str)).is_some_and(|s| o.ignore.iter().any(|i| s.contains(&**i)))
+    };
+    if named(a) || named(b) || o.ignore_paths.iter().any(|p| p.is_match(path)) {
+        return;
+    }
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(_), None) => return r.messages.push(format!("{path} is missing")),
+        (None, Some(_)) => return r.messages.push(format!("{path} is not in the gold file")),
+        (None, None) => return,
+    };
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for k in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                if !o.ignore.iter().any(|i| k.contains(&**i)) {
+                    json_values(x.get(k), y.get(k), &format!("{path}['{k}']"), o, r);
+                }
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            for i in 0..x.len().max(y.len()) {
+                json_values(x.get(i), y.get(i), &format!("{path}[{i}]"), o, r);
+            }
+        }
+        // an integer in the place of a real number is a difference
+        (Value::Number(x), Value::Number(y)) if x.is_f64() && y.is_f64() => {
+            let (x, y) = (
+                x.as_f64().unwrap_or(f64::NAN),
+                y.as_f64().unwrap_or(f64::NAN),
+            );
+            if x == y || x.abs() < o.abs_zero && y.abs() < o.abs_zero {
+                return;
+            }
+            let d = (x - y).abs() / if y == 0.0 { 1.0 } else { y.abs() };
+            r.max_rel = r.max_rel.max(d);
+            if d.is_nan() || d > o.rel {
+                r.messages.push(format!("{path}: {x} != {y}"));
+            }
+        }
+        _ if a != b => r.messages.push(format!("{path}: {a} != {b}")),
+        _ => {}
+    }
+}
+
 /// Tolerances of the csvdiff tester.
 #[derive(Clone, Debug, Default)]
 pub struct CsvOptions {
@@ -558,6 +628,40 @@ mod tests {
         assert!(e.of("side").is_none() && !e.of("p").unwrap().differs(1.0, 1.4));
         assert!(c.global.is_none());
         assert!(Commands::parse("EXCLUDE TIMES 2").is_err());
+    }
+
+    #[test]
+    fn json_rules() {
+        let o = JsonOptions {
+            abs_zero: 1e-10,
+            rel: 1e-3,
+            ignore: vec!["app_name".into()],
+            ignore_paths: vec![regex::Regex::new(r"root\['r'\]\['.*'\]\['type'\]").unwrap()],
+        };
+        let differ = |a: &str, b: &str| {
+            let read = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+            let mut r = Report::default();
+            json_values(Some(&read(a)), Some(&read(b)), "root", &o, &mut r);
+            r.messages.len()
+        };
+        let gold = r#"{"app_name": "x", "r": {"a": {"type": "T"}}, "t": [1.0, "s", null, 3]}"#;
+        assert_eq!(differ(gold, gold), 0);
+        // left out: the name of the program, also when it is missing, and the types
+        let same = r#"{"r": {"a": {"type": "U"}}, "t": [1.0005, "s", null, 3]}"#;
+        assert_eq!(differ(gold, same), 0);
+        for (bad, n) in [
+            (r#"{"r": {"a": {}}, "t": [1.01, "s", null, 3]}"#, 1),
+            (r#"{"r": {"a": {}}, "t": [1.0, "q", 0, 3]}"#, 2),
+            (r#"{"r": {"a": {}}, "t": [1, "s", null, 3.0]}"#, 2),
+            (r#"{"r": {"a": {}}, "t": [1.0, "s", null]}"#, 1),
+            (
+                r#"{"r": {"a": {}, "b": 1}, "t": [1.0, "s", null, 3, 4]}"#,
+                2,
+            ),
+        ] {
+            assert_eq!(differ(gold, bad), n, "{bad}");
+        }
+        assert_eq!(differ("[1e-11, 0.0]", "[-1e-11, 1e-9]"), 1);
     }
 
     #[test]

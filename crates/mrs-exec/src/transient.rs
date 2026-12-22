@@ -66,10 +66,13 @@ fn relative_change(new: &[f64], old: &[f64]) -> f64 {
 
 impl Problem {
     pub fn run(&mut self, ex: &Executioner) -> Result<()> {
+        self.announce()?;
         // the value a postprocessor has before it first runs
         let start: Vec<f64> = (self.pps.iter())
             .map(|p| match p.obj {
-                Postprocessor::General(General::Receiver { value, .. }) => value,
+                Postprocessor::General(
+                    General::Receiver { value, .. } | General::Constant(value),
+                ) => value,
                 _ => 0.0,
             })
             .collect();

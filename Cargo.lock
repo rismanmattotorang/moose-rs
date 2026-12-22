@@ -270,6 +270,7 @@ dependencies = [
  "mrs-objects",
  "mrs-params",
  "rayon",
+ "serde_json",
 ]
 
 [[package]]
@@ -329,6 +330,7 @@ dependencies = [
  "mrs-mesh",
  "mrs-objects",
  "rayon",
+ "serde_json",
 ]
 
 [[package]]
@@ -398,6 +400,7 @@ dependencies = [
  "mrs-expr",
  "mrs-mesh",
  "mrs-params",
+ "serde_json",
 ]
 
 [[package]]

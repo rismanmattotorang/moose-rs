@@ -6,7 +6,7 @@
 
 use crate::build::{Base, Build, Builder, Class};
 use crate::functions::FunctionRef;
-use crate::{Coupled, Ctx, Prop, Qp};
+use crate::{Coupled, Ctx, Field, Prop, Qp};
 use mrs_core::Result;
 use mrs_expr::Expr;
 use mrs_mesh::Point;
@@ -128,6 +128,8 @@ pub enum General {
         nl: bool,
         aux: bool,
     },
+    /// Has its value from the start.
+    Constant(f64),
     /// Keeps the value that other objects store in it.
     Receiver {
         value: f64,
@@ -822,6 +824,38 @@ fn receiver(b: &mut Build) -> R {
         old: b.p.bool("initialize_old")?,
     })
 }
+fn p_constant() -> InputParameters {
+    none().def("value", Ty::Real, 0, "The value")
+}
+fn constant(b: &mut Build) -> R {
+    general(General::Constant(b.p.real("value")?))
+}
+fn p_vars() -> InputParameters {
+    none().def("system", Ty::Enum("NL AUX ALL"), "ALL", "The system(s) for which you want to retrieve the number of variables (NL, AUX, ALL). Default == ALL")
+}
+/// Counts as libMesh: a vector or scalar variable is one, an array variable one per component.
+fn vars(b: &mut Build) -> R {
+    let s = b.p.option("system")?;
+    let mut n = 0;
+    if s != "AUX" {
+        n += b.env.solution.len();
+    }
+    if s != "NL" {
+        n += b.env.aux.len();
+    }
+    let whole = [Field::Vector, Field::Scalar];
+    for (_, of) in b.env.fields.values().filter(|f| whole.contains(&f.0)) {
+        let counted = match of.first() {
+            Some(Coupled::Sol(_)) => s != "AUX",
+            Some(Coupled::Aux(_)) => s != "NL",
+            _ => false,
+        };
+        if counted {
+            n -= of.len() - 1;
+        }
+    }
+    general(General::Constant(n as f64))
+}
 fn empty(_: &mut Build) -> R {
     general(General::Of(Box::new(|_| Ok(0.0))))
 }
@@ -983,6 +1017,8 @@ pub(crate) const CLASSES: &[Class] = &[
     ),
     p("Receiver", p_receiver, receiver),
     p("EmptyPostprocessor", none, empty),
+    p("ConstantPostprocessor", p_constant, constant),
+    p("NumVars", p_vars, vars),
     p("LinearCombinationPostprocessor", p_linear, linear),
     p("ChangeOverTimePostprocessor", p_change, change),
     p("TimeExtremeValue", p_time_extreme, time_extreme),

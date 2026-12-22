@@ -4,11 +4,13 @@
 
 //! Exodus, CSV and console output.
 
-use crate::{Exec, Problem};
+use crate::{Exec, PpTerm, Problem};
 use mrs_core::{Error, Result};
 use mrs_dof::DofMap;
 use mrs_io::{Exodus, Writer, csv};
-use mrs_objects::Postprocessor;
+use mrs_objects::{Held, Postprocessor, Reported};
+use serde_json::{Map, Value, json};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +19,8 @@ pub enum Format {
     Csv,
     /// Table of postprocessors on the terminal.
     Console,
+    /// Values of reporters.
+    Json,
     /// What can be controlled and what the controls changed, on the terminal.
     Controls,
 }
@@ -45,10 +49,15 @@ pub struct Output {
     /// Variables and postprocessors to write (`None` for all) and to leave out.
     pub show: Option<Vec<String>>,
     pub hide: Vec<String>,
-    /// Writes the scalar variables.
-    pub scalars: bool,
     /// Significant digits (CSV).
     pub precision: usize,
+    /// JSON: the values to write if not all, a file for every step, and whether postprocessors
+    /// and vector postprocessors are written too.
+    pub reporters: Option<Vec<String>>,
+    pub file_per_step: bool,
+    pub as_reporters: [bool; 2],
+    json: Map<String, Value>,
+    json_steps: Vec<Value>,
     /// Controls: forgets the changes once shown, and lists the enabled objects.
     pub controls: [bool; 2],
     /// Separator, time columns and symbolic links (CSV).
@@ -56,10 +65,24 @@ pub struct Output {
     pub time_column: bool,
     pub time_data: bool,
     pub links: [bool; 2],
-    /// Rows shown on the terminal.
+    /// Console: rows shown (0 for all), width of the tables, whether it writes to the terminal
+    /// and to a file, which variables it names with their residuals (all, or only those above
+    /// a multiple of the mean).
     pub max_rows: usize,
+    pub width: usize,
+    pub screen: bool,
+    pub to_file: bool,
+    pub norms: [bool; 2],
+    pub outlier: f64,
+    pub(crate) log: Option<std::fs::File>,
+    /// CSV: every number with an exponent.
+    pub scientific: bool,
+    /// Writes postprocessors, scalar variables and reporters.
+    pub kinds: [bool; 3],
     file: Option<ExodusFile>,
     rows: Vec<(f64, Vec<f64>)>,
+    /// CSV: the rows so far.
+    table: Vec<(f64, Vec<Cell>)>,
     scalar_rows: Vec<(f64, Vec<f64>)>,
     /// Times and steps of the vector postprocessor files.
     vector_times: Vec<(f64, usize)>,
@@ -95,7 +118,11 @@ impl Output {
             position: [0.0; 3],
             show: None,
             hide: Vec::new(),
-            scalars: true,
+            reporters: None,
+            file_per_step: false,
+            as_reporters: [false; 2],
+            json: Map::new(),
+            json_steps: Vec::new(),
             controls: [true; 2],
             precision: 14,
             delimiter: ",".into(),
@@ -103,13 +130,25 @@ impl Output {
             time_data: false,
             links: [false; 2],
             max_rows: 15,
+            width: 132,
+            screen: format == Format::Console,
+            to_file: false,
+            norms: [false, true],
+            outlier: 2.0,
+            log: None,
+            scientific: false,
+            kinds: [true; 3],
             file: None,
             rows: Vec::new(),
+            table: Vec::new(),
             scalar_rows: Vec::new(),
             vector_times: Vec::new(),
             files: Vec::new(),
             last: None,
         }
+    }
+    pub(crate) fn is_console(&self) -> bool {
+        self.format == Format::Console
     }
     /// `Output::onInterval`.
     fn due(&self, t: f64, step: usize) -> bool {
@@ -138,10 +177,11 @@ impl Output {
     }
     pub fn path(&self) -> PathBuf {
         let mut p = self.base.clone().into_os_string();
-        p.push(if self.format == Format::Exodus {
-            ".e"
-        } else {
-            ".csv"
+        p.push(match self.format {
+            Format::Exodus => ".e",
+            Format::Json => ".json",
+            Format::Console => ".txt",
+            _ => ".csv",
         });
         p.into()
     }
@@ -166,11 +206,12 @@ impl Problem {
                     Format::Csv => self.write_csv(o).and_then(|()| self.write_vectors(o, flag)),
                     Format::Console => {
                         if flag == Exec::FINAL {
-                            println!("\nFINAL:");
+                            self.tell(o, "\nFINAL:\n");
                         }
-                        self.write_tables(o);
+                        self.write_tables(o, flag);
                         Ok(())
                     }
+                    Format::Json => self.write_json(o),
                     Format::Controls => {
                         if let Some(s) = &mut self.steer {
                             println!("{}", s.report(flag, o.controls[0], o.controls[1]));
@@ -190,6 +231,7 @@ impl Problem {
             .filter(|&i| {
                 let p = &self.pps[i];
                 !matches!(p.obj, Postprocessor::User(_))
+                    && o.kinds[0]
                     && o.shows(&p.name)
                     && (p.outputs.is_empty() || p.outputs.contains(&o.name))
             })
@@ -203,7 +245,7 @@ impl Problem {
         let mut out: Vec<(String, f64)> = (self.maps().into_iter())
             .flat_map(|(m, x)| {
                 (m.vars.iter().enumerate())
-                    .filter(|(_, s)| o.scalars && s.fe.is_scalar() && o.shows(&s.name))
+                    .filter(|(_, s)| o.kinds[1] && s.fe.is_scalar() && o.shows(&s.name))
                     .filter_map(|(v, s)| Some((s.name.clone(), x[m.node_dof(v, 0)?])))
                     .collect::<Vec<_>>()
             })
@@ -223,26 +265,138 @@ impl Problem {
         all.into_iter().unzip()
     }
 
+    /// The values of the reporters that an output writes, by the names of the reporter and of
+    /// the value.
+    fn reported(&self, o: &Output) -> Vec<(&PpTerm, &Reported)> {
+        let mut all: Vec<(&PpTerm, &Reported)> = (self.pps.iter().zip(&self.fields.held))
+            .filter(|(p, _)| o.kinds[2] && p.outputs.is_empty() || p.outputs.contains(&o.name))
+            .flat_map(|(p, h)| h.reported.iter().map(move |r| (p, r)))
+            .filter(|(p, r)| o.shows(&format!("{}/{}", p.name, r.name)))
+            .collect();
+        all.sort_by_key(|(p, r)| (&p.name, &r.name));
+        all
+    }
+
+    /// Follows `JSONOutput::outputReporters`.
+    fn write_json(&self, o: &mut Output) -> Result<()> {
+        if o.file_per_step {
+            o.json.clear();
+            o.json_steps.clear();
+        }
+        if let Some(list) = &o.reporters {
+            let has = |n: &str| {
+                let (object, value) = n.rsplit_once('/').unwrap_or((n, "value"));
+                (self.pps.iter().zip(&self.fields.held)).any(|(p, h)| {
+                    p.name == object
+                        && (h.reported.iter().any(|r| r.name == value)
+                            || h.column(value).is_some()
+                            || !matches!(p.obj, Postprocessor::User(_)) && value == "value")
+                })
+            };
+            if let Some(n) = list.iter().find(|n| !has(n)) {
+                return Err(Error::input(format!(
+                    "Outputs/{}/reporters: Reporter value '{n}' was not found",
+                    o.name
+                )));
+            }
+        }
+        // object, its class if it is a reporter, value name, C++ type and value
+        let mut all: Vec<(&str, Option<&str>, &str, &str, Value)> = (self.reported(o).into_iter())
+            .map(|(p, r)| (&*p.name, p.reporter, &*r.name, &*r.kind, r.value.clone()))
+            .collect();
+        if o.as_reporters[0] {
+            let one = |i: usize| {
+                let v = self.fields.pps[i].into();
+                (&*self.pps[i].name, None, "value", "double", v)
+            };
+            all.extend(self.pps_of(o).into_iter().map(one));
+        }
+        if o.as_reporters[1] {
+            for (p, h) in self.vectors_of(o) {
+                let one = |c: &'_ (String, Vec<f64>)| c.1.clone().into();
+                let columns = h.columns.iter();
+                all.extend(columns.map(|c| (&*p.name, None, &*c.0, "std::vector<double>", one(c))));
+            }
+        }
+        let mut step = Map::new();
+        for (object, class, value, kind, v) in all {
+            if let Some(list) = &o.reporters
+                && !list.iter().any(|l| *l == format!("{object}/{value}"))
+            {
+                continue;
+            }
+            let about = o.json.entry(object).or_insert_with(|| match class {
+                Some(c) => json!({"type": c, "values": {}}),
+                None => json!({"values": {}}),
+            });
+            about["values"][value] = json!({"type": kind});
+            step.entry(object).or_insert_with(|| json!({}))[value] = v;
+        }
+        step.insert("time".into(), self.fields.t.into());
+        step.insert("time_step".into(), self.fields.step.into());
+        o.json_steps.push(step.into());
+        let mut all = json!({
+            "app_name": "moose-rs",
+            "reporters": o.json,
+            "time_steps": o.json_steps,
+        });
+        // MOOSE writes the keys in this order
+        all.sort_all_objects();
+        // four blanks per level, as MOOSE; a text in the file never holds a line break
+        let mut text = String::new();
+        for line in format!("{all:#}").lines() {
+            let blanks = line.len() - line.trim_start().len();
+            text.push_str(&line[..blanks]);
+            text.push_str(line);
+            text.push('\n');
+        }
+        let file = match o.file_per_step {
+            true => PathBuf::from(format!("{}_{:04}.json", o.base.display(), self.fields.step)),
+            false => o.path(),
+        };
+        std::fs::write(&file, text)
+            .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))
+    }
+
     fn write_csv(&self, o: &mut Output) -> Result<()> {
-        let (names, values) = self.globals(o);
+        let (mut names, values) = self.globals(o);
+        let mut row: Vec<Cell> = values.into_iter().map(Cell::Number).collect();
+        for (p, r) in self.reported(o) {
+            if let Some(c) = Cell::of(&r.value) {
+                names.push(format!("{}/{}", p.name, r.name));
+                row.push(c);
+            }
+        }
         if names.is_empty() {
             return Ok(());
         }
-        o.rows.push((self.fields.t, values));
+        o.table.push((self.fields.t, row));
         let time = o.time_column.then(|| "time".to_string());
         let head: Vec<String> = time.into_iter().chain(names).collect();
-        let rows = (o.rows.iter()).map(|(t, row)| {
-            let time = o.time_column.then_some(t);
-            time.into_iter().chain(row).copied().collect::<Vec<f64>>()
+        let rows = (o.table.iter()).map(|(t, row)| {
+            let time = o.time_column.then_some(Cell::Number(*t));
+            time.into_iter().chain(row.iter().cloned()).collect()
         });
         write_rows(&o.path(), &head, rows, o)
     }
 
-    /// Writes one file per vector postprocessor.
+    /// Vector postprocessors that an output writes, with their results.
+    fn vectors_of(&self, o: &Output) -> Vec<(&PpTerm, &Held)> {
+        let written = |(p, h): &(&PpTerm, &Held)| {
+            !h.columns.is_empty()
+                && p.vector
+                && o.shows(&p.name)
+                && (p.outputs.is_empty() || p.outputs.contains(&o.name))
+        };
+        let all = self.pps.iter().zip(&self.fields.held);
+        all.filter(written).collect()
+    }
+
+    /// Writes one file per vector postprocessor, and per reporter with vectors.
     fn write_vectors(&self, o: &mut Output, flag: Exec) -> Result<()> {
         if o.vector_times.is_empty() {
             // links of an earlier run
-            for p in self.pps.iter().filter(|p| p.vector) {
+            for p in (self.pps.iter()).filter(|p| p.vector || p.reporter.is_some()) {
                 for end in ["LATEST", "FINAL"] {
                     let old = format!("{}_{}_{end}.csv", o.base.display(), p.name);
                     if Path::new(&old).is_symlink() {
@@ -251,19 +405,30 @@ impl Problem {
                 }
             }
         }
-        let terms = self.pps.iter().zip(&self.fields.held).filter(|(p, h)| {
-            !h.columns.is_empty()
-                && p.vector
-                && o.shows(&p.name)
-                && (p.outputs.is_empty() || p.outputs.contains(&o.name))
-        });
-        let terms: Vec<_> = terms.collect();
-        if terms.is_empty() {
+        let cells = |v: &[f64]| v.iter().map(|&x| Cell::Number(x)).collect();
+        let mut tables: Vec<(&PpTerm, Vec<(&str, Vec<Cell>)>)> = (self.vectors_of(o).into_iter())
+            .map(|(p, h)| {
+                let columns = h.columns.iter().map(|c| (&*c.0, cells(&c.1)));
+                (p, columns.collect())
+            })
+            .collect();
+        for (p, r) in self.reported(o) {
+            let column = r.value.as_array().map(|v| v.iter().map(Cell::of).collect());
+            let Some(Some(column)) = column else { continue };
+            if r.kind.matches("std::vector").count() != 1 {
+                continue;
+            }
+            match tables.last_mut().filter(|t| t.0.name == p.name) {
+                Some(t) => t.1.push((&r.name, column)),
+                None => tables.push((p, vec![(&r.name, column)])),
+            }
+        }
+        if tables.is_empty() {
             return Ok(());
         }
         o.vector_times.push((self.fields.t, self.fields.step));
         o.files.clear();
-        for (p, h) in terms {
+        for (p, mut columns) in tables {
             let prefix = format!("{}_{}", o.base.display(), p.name);
             let step = if p.history {
                 String::new()
@@ -271,13 +436,12 @@ impl Problem {
                 format!("_{:04}", self.fields.step)
             };
             let file = PathBuf::from(format!("{prefix}{step}.csv"));
-            let mut columns: Vec<&(String, Vec<f64>)> = h.columns.iter().collect();
-            columns.sort_by(|a, b| a.0.cmp(&b.0));
-            let head: Vec<String> = columns.iter().map(|c| c.0.clone()).collect();
+            columns.sort_by(|a, b| a.0.cmp(b.0));
+            let head: Vec<String> = columns.iter().map(|c| c.0.to_string()).collect();
             let n = columns.iter().map(|c| c.1.len()).max().unwrap_or(0);
             // short columns are filled with zeros, as upstream
             let row = |i: usize| {
-                let cell = |c: &&(String, Vec<f64>)| c.1.get(i).copied().unwrap_or(0.0);
+                let cell = |c: &(&str, Vec<Cell>)| c.1.get(i).cloned().unwrap_or(Cell::Number(0.0));
                 columns.iter().map(cell).collect::<Vec<_>>()
             };
             write_rows(&file, &head, (0..n).map(row), o)?;
@@ -286,7 +450,7 @@ impl Problem {
             }
             if o.time_data {
                 let head = ["time".to_string(), "timestep".to_string()];
-                let rows = o.vector_times.iter().map(|&(t, s)| vec![t, s as f64]);
+                let rows = o.vector_times.iter().map(|&(t, s)| cells(&[t, s as f64]));
                 write_rows(Path::new(&format!("{prefix}_time.csv")), &head, rows, o)?;
             }
             o.files.push((file, prefix));
@@ -298,42 +462,115 @@ impl Problem {
     }
 
     /// Prints the last rows of the postprocessors and scalar variables in the layout of MOOSE.
-    fn write_tables(&self, o: &mut Output) {
+    fn write_tables(&self, o: &mut Output, flag: Exec) {
         if !self.console {
             return;
+        }
+        if flag == Exec::TIMESTEP_END {
+            self.write_norms(o);
         }
         let slots = self.pps_of(o);
         if !slots.is_empty() {
             let values = slots.iter().map(|&i| self.fields.pps[i]).collect();
             o.rows.push((self.fields.t, values));
             let names: Vec<&str> = slots.iter().map(|&i| self.pps[i].name.as_str()).collect();
-            self.write_table("Postprocessor Values:", &names, &o.rows, o.max_rows);
+            self.write_table("Postprocessor Values:", &names, &o.rows, o);
         }
         let scalars = self.scalars_of(o);
         if !scalars.is_empty() {
             let values = scalars.iter().map(|s| s.1).collect();
             o.scalar_rows.push((self.fields.t, values));
             let names: Vec<&str> = scalars.iter().map(|s| s.0.as_str()).collect();
-            self.write_table(
-                "Scalar Variable Values:",
-                &names,
-                &o.scalar_rows,
-                o.max_rows,
-            );
+            self.write_table("Scalar Variable Values:", &names, &o.scalar_rows, o);
         }
     }
 
-    fn write_table(&self, title: &str, names: &[&str], rows: &[(f64, Vec<f64>)], most: usize) {
-        const WIDTH: usize = 14;
+    /// Prints to one console.
+    fn tell(&self, o: &Output, text: &str) {
+        if o.screen && self.console {
+            print!("{text}");
+        }
+        if let Some(mut log) = o.log.as_ref() {
+            // a full disk must not stop the solution
+            let _ = log.write_all(text.as_bytes());
+        }
+    }
+
+    /// Follows `Console::writeVariableNorms`. The components of a vector variable are separate
+    /// here.
+    fn write_norms(&self, o: &Output) {
+        let (dofs, r) = (self.asm.dofs(), &self.residual);
+        if r.len() != dofs.n_dofs || o.norms == [false; 2] {
+            return;
+        }
+        let total: f64 = r.iter().map(|x| x * x).sum();
+        let mean = total / dofs.vars.len().max(1) as f64;
+        let mut s = String::new();
+        for (v, spec) in dofs.vars.iter().enumerate() {
+            let list = dofs.var_dofs(self.asm.mesh(), v);
+            let size: f64 = list.iter().map(|&d| r[d as usize].powi(2)).sum();
+            let large = size > o.outlier * mean;
+            if s.is_empty() && (large || o.norms[0]) {
+                let which = if large { "Outlier " } else { "" };
+                s = format!("\n{which}Variable Residual Norms:\n");
+            }
+            if large || o.norms[0] {
+                s += &format!("  {}: {}\n", spec.name, csv::scientific(size.sqrt()));
+            }
+        }
+        self.tell(o, &s);
+    }
+
+    /// Opens the files of the consoles and describes the problem.
+    pub(crate) fn announce(&mut self) -> Result<()> {
+        for o in self.outputs.iter_mut().filter(|o| o.to_file) {
+            let file = o.path();
+            let new = std::fs::File::create(&file)
+                .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))?;
+            o.log = Some(new);
+        }
+        self.say(self.summary());
+        Ok(())
+    }
+
+    /// Sizes of the mesh and of the systems, in the layout of MOOSE.
+    pub fn summary(&self) -> String {
+        let mesh = self.asm.mesh();
+        let mut s = format!(
+            "Framework Information:\n  moose-rs {}\n\nMesh:\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut line = |name: &str, n: usize| s += &format!("  {:<25}{n}\n", format!("{name}:"));
+        line("Mesh Dimension", mesh.dim);
+        line("Nodes", mesh.n_nodes());
+        line("Elems", mesh.n_elems());
+        line("Num Subdomains", mesh.blocks().len());
+        for (name, map) in [
+            ("Nonlinear", self.asm.dofs()),
+            ("Auxiliary", self.asm.aux()),
+        ] {
+            if map.n_dofs > 0 {
+                s += &format!("\n{name} System:\n  {:<25}{}\n", "Num DOFs:", map.n_dofs);
+            }
+        }
+        s
+    }
+
+    fn write_table(&self, title: &str, names: &[&str], rows: &[(f64, Vec<f64>)], o: &Output) {
+        const WIDTH: usize = 15;
         let width = |n: &str| if n.len() > WIDTH { n.len() + 1 } else { WIDTH };
         let mut s = format!("\n{title}\n");
         // columns that fit on a terminal line, in groups
         let mut from = 0;
         while from < names.len() {
             let (mut to, mut used) = (from, WIDTH + 4);
-            while to < names.len() && (to == from || used + width(names[to]) + 3 < 80) {
+            while to < names.len() && used < o.width.max(40) {
                 used += width(names[to]) + 3;
                 to += 1;
+            }
+            // the last column may be too wide
+            if to < names.len() && to - from > 1 {
+                to -= 1;
             }
             let group = from..to;
             let rule = group
@@ -346,6 +583,11 @@ impl Problem {
                 s += &format!(" {:<w$}|", names[i], w = width(names[i]));
             }
             s += &format!("\n{rule}\n");
+            let most = if o.max_rows == 0 {
+                rows.len()
+            } else {
+                o.max_rows
+            };
             let skip = rows.len().saturating_sub(most);
             if skip > 0 {
                 s += &format!(":{:WIDTH$} :", "");
@@ -365,7 +607,8 @@ impl Problem {
             s.push('\n');
             from = to;
         }
-        self.say(s);
+        s.push('\n');
+        self.tell(o, &s);
     }
 
     fn maps(&self) -> [(&DofMap, &[f64]); 2] {
@@ -536,16 +779,40 @@ impl Problem {
     }
 }
 
+/// An entry of a CSV file.
+#[derive(Clone, Debug)]
+enum Cell {
+    Number(f64),
+    Text(String),
+}
+impl Cell {
+    /// `None` for what is not a single value.
+    fn of(v: &Value) -> Option<Self> {
+        Some(match v {
+            Value::Number(n) => Self::Number(n.as_f64()?),
+            Value::String(s) => Self::Text(s.clone()),
+            Value::Bool(b) => Self::Text(b.to_string()),
+            Value::Null | Value::Array(_) | Value::Object(_) => return None,
+        })
+    }
+}
+
 fn write_rows(
     file: &Path,
     head: &[String],
-    rows: impl Iterator<Item = Vec<f64>>,
+    rows: impl Iterator<Item = Vec<Cell>>,
     o: &Output,
 ) -> Result<()> {
     let mut s = head.join(&o.delimiter);
     for row in rows {
         s.push('\n');
-        let row: Vec<String> = row.iter().map(|&v| csv::number(v, o.precision)).collect();
+        let row: Vec<String> = (row.into_iter())
+            .map(|c| match c {
+                Cell::Number(v) if o.scientific => csv::exponential(v, o.precision),
+                Cell::Number(v) => csv::number(v, o.precision),
+                Cell::Text(s) => s,
+            })
+            .collect();
         s.push_str(&row.join(&o.delimiter));
     }
     s.push('\n');

@@ -42,12 +42,8 @@ impl Table {
                 )));
             }
             for (c, v) in columns.iter_mut().zip(&cells) {
-                c.push(if v.is_empty() {
-                    0.0
-                } else {
-                    v.parse()
-                        .map_err(|_| Error::io(format!("row {}: '{v}' is not a number", n + 1)))?
-                });
+                // text counts as zero, as in csvdiff of MOOSE
+                c.push(v.parse().unwrap_or(0.0));
             }
         }
         Ok(Self { header, columns })
@@ -56,7 +52,12 @@ impl Table {
 
 /// `%e` of C, with six decimals.
 pub fn scientific(x: f64) -> String {
-    let s = format!("{x:.6e}");
+    exponential(x, 6)
+}
+
+/// `%e` of C with `decimals` digits after the point.
+pub fn exponential(x: f64, decimals: usize) -> String {
+    let s = format!("{x:.decimals$e}");
     match s.split_once('e') {
         Some((m, e)) => {
             let n: i32 = e.parse().unwrap_or(0);
@@ -123,6 +124,8 @@ mod tests {
     fn tables() {
         let t = Table::parse("time,a\n0,1\n0.5,2e-3\n").unwrap();
         assert_eq!(t.columns, [vec![0.0, 0.5], vec![1.0, 2e-3]]);
+        let t = Table::parse("time,a\n1,word\n").unwrap();
+        assert_eq!(t.columns, [[1.0], [0.0]]);
         assert!(Table::parse("time,a\n0\n").is_err());
         assert!(Table::parse("").is_err());
     }

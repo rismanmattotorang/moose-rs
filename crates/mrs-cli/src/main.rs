@@ -165,15 +165,8 @@ fn solve(args: &[String]) -> Result<()> {
     let (mut problem, executioner) = mrs_actions::build(&root, &last, &options, &used)?;
     problem.options.dump_system = dump;
     problem.options.repeat_assembly = repeat;
-    println!(
-        "Framework Information:\n  moose-rs {}\n  Elements: {}\n  Nodes:    {}\n  DOFs:     {} nonlinear, {} auxiliary\n",
-        env!("CARGO_PKG_VERSION"),
-        problem.asm.mesh().n_elems(),
-        problem.asm.mesh().n_nodes(),
-        problem.asm.dofs().n_dofs,
-        problem.asm.aux().n_dofs
-    );
     if check {
+        println!("{}", problem.summary());
         println!("Syntax OK");
         return Ok(());
     }

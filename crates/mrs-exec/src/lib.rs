@@ -23,6 +23,7 @@ pub use transient::{Executioner, Scheme, Steady, SteadyState, Transient};
 
 use mrs_assembly::{Assembler, Physics, State};
 use mrs_objects::{Aux, Coupled, Ctx, Held, Ic, Postprocessor};
+use std::io::Write as _;
 
 /// Set of execution flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -100,6 +101,8 @@ pub struct PpTerm {
     /// Its columns are written to files, one for the whole run if they hold its history.
     pub vector: bool,
     pub history: bool,
+    /// Class of a reporter.
+    pub reporter: Option<&'static str>,
 }
 
 pub struct IcTerm {
@@ -184,6 +187,8 @@ pub struct Problem {
     pub linear_its: usize,
     /// Residual norm at every nonlinear iteration of the last solve.
     pub history: Vec<f64>,
+    /// Residual at the end of the last solve.
+    pub(crate) residual: Vec<f64>,
     /// Factor of every row; empty when all are one.
     row_scale: Vec<f64>,
     /// Lumped mass: row and value.
@@ -247,6 +252,7 @@ impl Problem {
             nonlinear_its: 0,
             linear_its: 0,
             history: Vec::new(),
+            residual: Vec::new(),
             row_scale,
             lumped,
         }
@@ -279,9 +285,31 @@ impl Problem {
     }
 
     pub(crate) fn say(&self, text: impl std::fmt::Display) {
-        if self.console {
-            println!("{text}");
+        if !self.console {
+            return;
         }
+        let screen = self.outputs.iter().any(|o| o.screen);
+        let logs = || self.outputs.iter().filter_map(|o| o.log.as_ref());
+        if !screen && logs().next().is_none() {
+            return;
+        }
+        let text = format!("{text}\n");
+        if screen {
+            print!("{text}");
+        }
+        for mut log in logs() {
+            // a full disk must not stop the solution
+            let _ = log.write_all(text.as_bytes());
+        }
+    }
+
+    /// Some console prints on `flag`.
+    pub(crate) fn shows(&self, flag: Exec) -> bool {
+        self.console
+            && self
+                .outputs
+                .iter()
+                .any(|o| o.is_console() && o.on.has(flag))
     }
 }
 

@@ -4,7 +4,7 @@
 
 //! `[Executioner]`, `[Preconditioning]`, `[Problem]` and `[Outputs]`.
 
-use crate::{Options, Reader, exec_flags};
+use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
     Exec, Executioner, Format, JacobianTest, Linear, Output, Rule, Scheme, SolverOptions, Steady,
@@ -15,7 +15,7 @@ use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 25] = [
+pub(crate) const CLASSES: [&str; 26] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -37,6 +37,7 @@ pub(crate) const CLASSES: [&str; 25] = [
     "FDP",
     "FEProblem",
     "ControlOutput",
+    "JSON",
     "Exodus",
     "CSV",
     "Console",
@@ -272,7 +273,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         "SMP" => smp(),
         "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
-        "Exodus" | "CSV" | "Console" | "ControlOutput" => object_params(class),
+        "Exodus" | "CSV" | "Console" | "ControlOutput" | "JSON" => object_params(class),
         "MooseVariable" => crate::schema::variable(),
         _ => return None,
     })
@@ -765,6 +766,12 @@ fn outputs_params() -> InputParameters {
             true,
             "Output the results using the default settings for Console output",
         )
+        .def(
+            "json",
+            Ty::Bool,
+            false,
+            "Output Reporter values to a *.json file",
+        )
         .opt(
             "file_base",
             Ty::Str,
@@ -805,9 +812,19 @@ fn outputs_params() -> InputParameters {
         .only(&[("progress", "false")])
         .def("print_automatic_aux_variable_creation", Ty::Bool, true, "Flag to print list of aux variables created for automatic output by MaterialOutputAction.")
         .def("print_unsupported_prop_names", Ty::Bool, true, "Flag to print names of material properties that are not supported for automatic output by MaterialOutputAction.")
-        .ignored(&[
+        .def(
             "print_linear_residuals",
+            Ty::Bool,
+            true,
+            "Enable printing of linear residuals to the screen (Console)",
+        )
+        .def(
             "print_nonlinear_residuals",
+            Ty::Bool,
+            true,
+            "Enable printing of nonlinear residuals to the screen (Console)",
+        )
+        .ignored(&[
             "color",
             "print_perf_log",
             "print_linear_converged_reason",
@@ -821,7 +838,6 @@ fn outputs_params() -> InputParameters {
         .unported(&[
             "nemesis",
             "xml",
-            "json",
             "vtk",
             "xda",
             "xdr",
@@ -870,6 +886,11 @@ fn object_params(class: &str) -> InputParameters {
             "execute_scalars_on",
             Ty::Strs,
             "Control the output of scalar variables",
+        )
+        .opt(
+            "execute_postprocessors_on",
+            Ty::Strs,
+            "Control of when postprocessors are output",
         )
         .opt(
             "start_time",
@@ -932,7 +953,6 @@ fn object_params(class: &str) -> InputParameters {
             "output_nonlinear",
             "output_limiting_function",
             "sync_times_object",
-            "execute_postprocessors_on",
             "execute_vector_postprocessors_on",
             "minimum_time_interval",
             "sampling_blocks",
@@ -942,6 +962,8 @@ fn object_params(class: &str) -> InputParameters {
         "CSV" => p
             .def("precision", Ty::Uint, 14, "Set the output precision")
             .def("delimiter", Ty::Str, ",", "Assign the delimiter (default is ','")
+            .def("scientific_notation", Ty::Bool, false, "Output floating point values in scientific notation.")
+            .opt("execute_reporters_on", Ty::Strs, "Control of when Reporter values are output")
             .def("time_data", Ty::Bool, false, "When true and VecptorPostprocessor data exists, write a csv file containing the timestep and time information.")
             .def("time_column", Ty::Bool, true, "Whether or not the 'time' column should be written for Postprocessor CSV files")
             .def("create_latest_symlink", Ty::Bool, false, "Enable/disable the creation of a _LATEST symlink for vector postprocessor data.")
@@ -962,6 +984,15 @@ fn object_params(class: &str) -> InputParameters {
             "output_dimension",
             "sequence",
         ]),
+        "JSON" => p
+            .opt("reporters", Ty::Strs, "Specific reporter values to output; if not set, all will be output")
+            .def("one_file_per_timestep", Ty::Bool, false, "Create a unique output file for each time step of the simulation.")
+            .def("postprocessors_as_reporters", Ty::Bool, false, "Output Postprocessors values as Reporter values.")
+            .def("vectorpostprocessors_as_reporters", Ty::Bool, false, "Output VectorsPostprocessors vectors as Reporter values.")
+            // there is one process, which has all data
+            .ignored(&["distributed"])
+            .unported(&["execute_reporters_on"])
+            .only(&[("use_legacy_reporter_output", "false")]),
         "ControlOutput" => p
             .set_default("execute_on", "INITIAL TIMESTEP_BEGIN")
             .def("clear_after_output", Ty::Bool, true, "Clear the active control display after each output.")
@@ -971,13 +1002,15 @@ fn object_params(class: &str) -> InputParameters {
                 "max_rows",
                 Ty::Uint,
                 15,
-                "The maximum number of postprocessor values to be displayed in the terminal",
+                "The maximum number of postprocessor/scalar values displayed on screen during a timestep (set to 0 for unlimited)",
             )
+            .def("fit_mode", Ty::Str, "ENVIRONMENT", "Specifies the wrapping mode for post-processor tables that are printed to the screen")
+            .def("output_screen", Ty::Bool, true, "Output to the screen")
+            .def("output_file", Ty::Bool, false, "Output to the file.")
+            .def("all_variable_norms", Ty::Bool, false, "If true, all variable norms will be printed after each solve")
+            .def("outlier_variable_norms", Ty::Bool, true, "If true, outlier variable norms will be printed after each solve")
+            .def("outlier_multiplier", Ty::Reals, "0.8 2", "Multiplier utilized to determine if a residual norm is an outlier.")
             .ignored(&[
-                "fit_mode",
-                "fit_node",
-                "output_file",
-                "output_screen",
                 "print_mesh_changed_info",
                 "perf_log",
                 "setup_log",
@@ -985,9 +1018,6 @@ fn object_params(class: &str) -> InputParameters {
                 "solve_log",
                 "libmesh_log",
                 "show_multiapp_name",
-                "all_variable_norms",
-                "outlier_variable_norms",
-                "outlier_multiplier",
                 "time_precision",
                 "time_format",
                 "scientific_time",
@@ -995,8 +1025,6 @@ fn object_params(class: &str) -> InputParameters {
                 "system_info",
                 "verbose",
                 "color",
-                "print_linear_residuals",
-                "print_nonlinear_residuals",
             ]),
         _ => p,
     }
@@ -1094,23 +1122,26 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
         if p.is_set("hide") {
             o.hide = p.strs("hide");
         }
-        if p.declares("execute_scalars_on") && p.is_set("execute_scalars_on") {
-            let given = p.strs("execute_scalars_on");
-            if given.iter().any(|w| !w.eq_ignore_ascii_case("none")) {
-                return Err(Error::not_ported(
-                    "separate times for the output of scalar variables are not ported yet",
-                )
-                .at(p.loc_of("execute_scalars_on")));
-            }
-            o.scalars = false;
-        }
         Ok(())
+    };
+    let print = [
+        (common.bool("print_linear_residuals")?, Exec::LINEAR),
+        (common.bool("print_nonlinear_residuals")?, Exec::NONLINEAR),
+    ];
+    let residuals = |o: &mut Output| {
+        for (_, flag) in print.iter().filter(|p| p.0) {
+            o.on = Exec(o.on.0 | flag.0);
+        }
     };
     let given = common.get("file_base").map(|b| r.dir.join(b));
     let mut out: Vec<Output> = Vec::new();
     // outputs that use the common name, and have no answer to a clash
     let mut shared: Vec<String> = Vec::new();
-    for (name, format) in [("exodus", Format::Exodus), ("csv", Format::Csv)] {
+    for (name, format) in [
+        ("exodus", Format::Exodus),
+        ("csv", Format::Csv),
+        ("json", Format::Json),
+    ] {
         if common.bool(name)? {
             let base = given
                 .clone()
@@ -1142,6 +1173,9 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
     if common.bool("console")? && !block.is_some_and(|b| b.sections().any(own)) {
         let mut o = Output::new("console", Format::Console, "console".into());
         set(&mut o, &common)?;
+        if !common.is_set("execute_on") {
+            residuals(&mut o);
+        }
         out.push(o);
     }
     if let Some(block) = block {
@@ -1169,6 +1203,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 "CSV" => Format::Csv,
                 "Console" => Format::Console,
                 "ControlOutput" => Format::Controls,
+                "JSON" => Format::Json,
                 c => return Err(unknown_object(c, "Outputs", &s.loc)),
             };
             let p = r.block(object_params(&class), s, &path)?;
@@ -1215,6 +1250,14 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 o.discontinuous = p.bool("discontinuous")?;
                 o.position = p.point("position")?;
             }
+            if format == Format::Json {
+                o.reporters = p.is_set("reporters").then(|| p.strs("reporters"));
+                o.file_per_step = p.bool("one_file_per_timestep")?;
+                o.as_reporters = [
+                    p.bool("postprocessors_as_reporters")?,
+                    p.bool("vectorpostprocessors_as_reporters")?,
+                ];
+            }
             if format == Format::Controls {
                 if !p.is_set("execute_on") {
                     o.on = exec_flags(&p)?;
@@ -1226,9 +1269,23 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
             }
             if format == Format::Console {
                 o.max_rows = p.uint("max_rows")?;
+                o.width = table_width(&p)?;
+                o.screen = p.bool("output_screen")?;
+                o.to_file = p.bool("output_file")?;
+                o.norms = [
+                    p.bool("all_variable_norms")?,
+                    p.bool("outlier_variable_norms")?,
+                ];
+                if let Some(&m) = p.reals("outlier_multiplier")?.get(1) {
+                    o.outlier = m;
+                }
+                if !p.is_set("execute_on") && !common.is_set("execute_on") {
+                    residuals(&mut o);
+                }
             }
             if format == Format::Csv {
                 o.precision = p.uint("precision")?;
+                o.scientific = p.bool("scientific_notation")?;
                 o.delimiter = p.get("delimiter").unwrap_or(",").to_string();
                 o.time_data = p.bool("time_data")?;
                 o.time_column = p.bool("time_column")?;
@@ -1286,8 +1343,71 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
             })?;
         }
     }
-    if out.iter().any(|o| o.on == Exec(0)) {
-        out.retain(|o| o.on != Exec(0));
-    }
     Ok(out)
+}
+
+/// Width of the tables of a console. The width of a terminal is not asked for; upstream uses
+/// 132 where it cannot be found.
+fn table_width(p: &InputParameters) -> Result<usize> {
+    const UNKNOWN: usize = 132;
+    let mode = p.get("fit_mode").unwrap_or_default().to_ascii_uppercase();
+    match &*mode {
+        "ENVIRONMENT" => Ok((std::env::var("MOOSE_PPS_WIDTH").ok())
+            .and_then(|w| w.trim().parse().ok())
+            .unwrap_or(UNKNOWN)),
+        "AUTO" => Ok(UNKNOWN),
+        w => (w.parse()).map_err(|_| {
+            let text = format!(
+                "Unable to convert '{}' to type int",
+                p.get("fit_mode").unwrap_or_default()
+            );
+            Error::input(text).at(p.loc_of("fit_mode"))
+        }),
+    }
+}
+
+/// What the outputs write and when, once the values are known: `any` tells whether an output
+/// has postprocessors, scalar variables and reporters.
+pub(crate) fn schedules(
+    r: &Reader,
+    out: &mut Vec<Output>,
+    any: impl Fn(&Output) -> [bool; 3],
+) -> Result<()> {
+    const NAMES: [&str; 3] = [
+        "execute_postprocessors_on",
+        "execute_scalars_on",
+        "execute_reporters_on",
+    ];
+    if let Some(block) = r.root.find("Outputs") {
+        for s in r.active(block)? {
+            let Some(o) = out.iter_mut().find(|o| o.name == s.name()) else {
+                continue;
+            };
+            let class = s.str("type").unwrap_or_default();
+            let p = r.block(object_params(&class), s, &format!("Outputs/{}", s.name()))?;
+            let mut on = [o.on; 3];
+            for (on, name) in on.iter_mut().zip(NAMES) {
+                if p.declares(name) && p.is_set(name) {
+                    *on = exec_flags_of(&p, name)?;
+                }
+            }
+            let any = any(o);
+            let active = |i: usize| any[i] && on[i] != Exec(0);
+            if o.format == Format::Csv
+                && active(0)
+                && [1, 2].iter().any(|&i| active(i) && on[i] != on[0])
+            {
+                return Err(p.obj_err("The parameters 'execute_postprocessors_on', 'execute_scalars_on', and 'execute_reporters_on' must be the same for CSV output."));
+            }
+            for (i, name) in NAMES.iter().enumerate() {
+                if active(i) && on[i] != o.on {
+                    let text = format!("'{name}' that differs from 'execute_on' is not ported yet");
+                    return Err(Error::not_ported(text).at(p.loc_of(name)));
+                }
+                o.kinds[i] = on[i] != Exec(0);
+            }
+        }
+    }
+    out.retain(|o| o.on != Exec(0) || o.format == Format::Console);
+    Ok(())
 }

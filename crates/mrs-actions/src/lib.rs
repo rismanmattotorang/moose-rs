@@ -274,9 +274,10 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 26] = [
+const BLOCKS: [&str; 27] = [
     "ThermalContact",
     "Controls",
+    "Reporters",
     "DiracKernels",
     "UserObjects",
     "VectorPostprocessors",
@@ -339,11 +340,11 @@ fn sections(root: &Node) -> Result<()> {
         if !BLOCKS.contains(&s.name()) && !empty {
             let known = matches!(
                 s.name(),
-                "Adaptivity"
+                "ActionComponents"
+                    | "Adaptivity"
                     | "Bounds"
                     | "Constraints"
                     | "Contact"
-                    | "Controls"
                     | "Convergence"
                     | "Correctors"
                     | "Covariance"
@@ -377,7 +378,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "Physics"
                     | "PhysicsSystems"
                     | "Positions"
-                    | "Reporters"
                     | "Samplers"
                     | "Times"
                     | "Transfers"
@@ -511,6 +511,7 @@ pub fn build(
     // a postprocessor may also be written in [UserObjects]
     postprocessors.extend(users.extract_if(.., |u| u.class.base == Base::Postprocessor));
     users.extend(r.objects("VectorPostprocessors", &[Base::VectorPostprocessor])?);
+    users.extend(r.objects("Reporters", &[Base::Reporter])?);
     let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
     for i in (inline.into_iter()).filter(|i| r.steered || i.p.bool("enable").unwrap_or(true)) {
         match i.class.base {
@@ -743,6 +744,37 @@ pub fn build(
         names(&mut o.hide);
         if let Some(s) = &mut o.show {
             names(s);
+        }
+    }
+    let written = &problem.outputs;
+    for p in &problem.pps {
+        let known = |n: &String| n == "none" || written.iter().any(|o| o.name == *n);
+        if let Some(n) = p.outputs.iter().find(|n| !known(n)) {
+            return Err(Error::input(format!(
+                "{}: The output object '{n}' is not a defined output object.",
+                p.name
+            )));
+        }
+    }
+    run::schedules(&r, &mut problem.outputs, |o| {
+        let to = |p: &&PpTerm| p.outputs.is_empty() || p.outputs.contains(&o.name);
+        let mut own = problem.pps.iter().filter(to);
+        let user = |p: &PpTerm| matches!(p.obj, mrs_objects::Postprocessor::User(_));
+        let maps = [problem.asm.dofs(), problem.asm.aux()];
+        let scalars = (maps.iter().flat_map(|m| &m.vars)).any(|v| v.fe.is_scalar());
+        [
+            own.clone().any(|p| !user(p)),
+            scalars,
+            own.any(|p| p.reporter.is_some()),
+        ]
+    })?;
+    let screens = problem.outputs.iter().filter(|o| o.screen).count();
+    if screens > 1 {
+        env.warnings.push(format!("Multiple ({screens}) Console output objects are writing to the screen, this will likely cause duplicate messages printed."));
+    }
+    for o in problem.outputs.iter().filter(|o| !o.kinds[0]) {
+        for p in problem.pps.iter().filter(|p| p.outputs.contains(&o.name)) {
+            env.warnings.push(format!("The post-processor '{}' has requested to be output by the '{}' output, but post-processor output is disabled for that output object", p.name, o.name));
         }
     }
     let mut executioner = run.executioner;
@@ -1556,12 +1588,16 @@ fn check_properties(declared: &[Declared], requests: &[Request], mesh: &Mesh) ->
 }
 
 fn exec_flags(p: &InputParameters) -> Result<Exec> {
-    Exec::parse(&p.strs("execute_on")).ok_or_else(|| {
+    exec_flags_of(p, "execute_on")
+}
+
+fn exec_flags_of(p: &InputParameters, name: &str) -> Result<Exec> {
+    Exec::parse(&p.strs(name)).ok_or_else(|| {
         Error::not_ported(format!(
-            "execute_on = '{}' is not ported yet",
-            p.get("execute_on").unwrap_or_default()
+            "{name} = '{}' is not ported yet",
+            p.get(name).unwrap_or_default()
         ))
-        .at(p.loc_of("execute_on"))
+        .at(p.loc_of(name))
     })
 }
 
@@ -1757,6 +1793,7 @@ fn build_postprocessors<'i>(
                 _ => None,
             },
             vector: i.class.base == Base::VectorPostprocessor,
+            reporter: (i.class.base == Base::Reporter).then_some(i.class.name),
             history: i.p.declares("contains_complete_history")
                 && i.p.bool("contains_complete_history")?,
         });

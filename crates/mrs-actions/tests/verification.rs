@@ -559,3 +559,43 @@ fn controlled_point_sources_supply_what_they_say() {
         same_on_all_threads(&text);
     }
 }
+
+/// The reporters of the mesh and of a variable agree with what is known about both.
+#[test]
+fn reporters_tell_the_truth() {
+    let text = "[Mesh]\n[g]\ntype=GeneratedMeshGenerator\ndim=2\nnx=4\nny=2\nxmax=2\n[]\n[]
+        [Problem]\nsolve=false\n[]\n[Variables]\n[u]\n[]\n[]
+        [AuxVariables]\n[c]\norder=CONSTANT\nfamily=MONOMIAL\n[InitialCondition]\ntype=FunctionIC\nfunction=1+x\n[]\n[]\n[]
+        [Reporters]
+        [mesh]\ntype=MeshInfo\nitems='num_nodes sidesets subdomains'\nsideset_items='volume num_elems'\nsubdomain_items='volume elem_types'\n[]
+        [c]\ntype=ElementVariableStatistics\ncoupled_var=c\n[]
+        [top]\ntype=ParsedScalarReporter\nscalar_reporter_names='c/max c/integral'\nscalar_reporter_symbols='a b'\nexpression='a*b'\n[]
+        []\n[Executioner]\ntype=Steady\n[]";
+    let (mut p, e) = build(text).expect("valid input");
+    p.run(&e).expect("runs");
+    let of = |object: &str, name: &str| {
+        let i = p.pps.iter().position(|q| q.name == object).expect(object);
+        let mut all = p.fields.held[i].reported.iter();
+        all.find(|r| r.name == name).expect(name).value.clone()
+    };
+    let near = |v: &serde_json::Value, want: f64| {
+        (v.as_f64()).is_some_and(|v| (v - want).abs() < 1e-12 * want.abs().max(1.0))
+    };
+    assert_eq!(of("mesh", "num_nodes"), 15);
+    let sides = of("mesh", "sidesets");
+    for (k, length, n) in [(0, 2.0, 4), (1, 1.0, 2), (2, 2.0, 4), (3, 1.0, 2)] {
+        assert!(near(&sides[k]["volume"], length) && sides[k]["num_elems"] == n);
+    }
+    let block = &of("mesh", "subdomains")[0];
+    assert!(near(&block["volume"], 2.0) && block["elem_types"][0] == "QUAD4");
+    // 1 + x at the centres 0.25, 0.75, 1.25 and 1.75
+    for (n, v) in [
+        ("max", 2.75),
+        ("min", 1.25),
+        ("average", 2.0),
+        ("integral", 4.0),
+    ] {
+        assert!(near(&of("c", n), v), "{n}");
+    }
+    assert!(near(&of("top", "result"), 11.0));
+}

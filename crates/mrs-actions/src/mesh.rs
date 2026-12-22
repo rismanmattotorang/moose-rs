@@ -13,6 +13,7 @@ use mrs_core::{Error, Result};
 use mrs_hit::Node;
 use mrs_mesh::{self as modify, Box3, ElemType, Mesh};
 use mrs_params::{InputParameters, Ty, unknown_object};
+use std::collections::BTreeMap;
 
 pub(crate) const ELEMS: &str = "EDGE EDGE2 EDGE3 EDGE4 QUAD QUAD4 QUAD8 QUAD9 TRI TRI3 TRI6 TRI7 HEX HEX8 HEX20 \
      HEX27 TET TET4 TET10 TET14 PRISM PRISM6 PRISM15 PRISM18 PRISM20 PRISM21 PYRAMID PYRAMID5 \
@@ -630,6 +631,50 @@ pub(crate) fn boundary_id(m: &Mesh, name: &str) -> i32 {
         .unwrap_or_else(|| modify::next_boundary_id(m).max(1))
 }
 
+/// The numbers that blocks or boundaries get from `RenameBlockGenerator` or
+/// `RenameBoundaryGenerator`, and the names of these numbers. `ids` are the present numbers of
+/// `old`, `known` the present names.
+fn renamed(
+    old: &[String],
+    new: &[String],
+    ids: &[i32],
+    known: &BTreeMap<i32, String>,
+    boundary: bool,
+) -> (Vec<i32>, BTreeMap<i32, String>) {
+    let number = |n: &String| n.parse::<i32>().ok();
+    let mut names = BTreeMap::new();
+    let mut targets = Vec::new();
+    for ((old, new), &id) in old.iter().zip(new).zip(ids) {
+        if let Some(target) = number(new) {
+            // the old name moves along
+            let name = match number(old) {
+                Some(_) => known.get(&id).filter(|n| !n.is_empty()),
+                None => Some(old),
+            };
+            if let Some(name) = name {
+                // a name that repeats the number follows the number
+                let follows = boundary && *name == id.to_string();
+                names.insert(
+                    target,
+                    if follows {
+                        target.to_string()
+                    } else {
+                        name.clone()
+                    },
+                );
+            }
+            targets.push(target);
+            continue;
+        }
+        // a name that is there already means its number
+        let mut there = known.iter().chain(&names);
+        let target = there.find(|(_, n)| *n == new).map_or(id, |(&i, _)| i);
+        names.insert(target, new.clone());
+        targets.push(target);
+    }
+    (targets, names)
+}
+
 fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     if generators::CLASSES.contains(&p.class.as_str()) {
         return generators::run(r, p, inputs);
@@ -831,17 +876,13 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
             let ids = m
                 .resolve_blocks(&old)
                 .map_err(|e| e.at(p.loc_of("old_block")))?;
-            let mut to = std::collections::BTreeMap::new();
-            for (&i, n) in ids.iter().zip(&new) {
-                let target = n.parse().ok().or_else(|| m.block_id(n)).unwrap_or(i);
-                to.insert(i, target);
-                let name = m.block_names.remove(&i);
-                if n.parse::<i32>().is_err() {
-                    m.block_names.insert(target, n.clone());
-                } else if let Some(name) = name {
-                    m.block_names.entry(target).or_insert(name);
-                }
+            let (targets, names) = renamed(&old, &new, &ids, &m.block_names, false);
+            let mut to = BTreeMap::new();
+            for (&i, target) in ids.iter().zip(targets) {
+                m.block_names.remove(&i);
+                to.entry(i).or_insert(target);
             }
+            m.block_names.extend(names);
             m.subdomain
                 .iter_mut()
                 .for_each(|s| *s = *to.get(s).unwrap_or(s));
@@ -866,18 +907,14 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
             let ids = m
                 .resolve_boundaries(&old)
                 .map_err(|e| e.at(p.loc_of("old_boundary")))?;
+            let (targets, names) = renamed(&old, &new, &ids, &m.boundary_names, true);
             let mut moved = Vec::new();
-            for (&i, n) in ids.iter().zip(&new) {
-                let target: i32 = n.parse().ok().or_else(|| m.boundary_id(n)).unwrap_or(i);
-                let name = m.boundary_names.remove(&i);
-                let name = if n.parse::<i32>().is_err() {
-                    Some(n.clone())
-                } else {
-                    name
-                };
-                moved.push((target, m.side_sets.remove(&i), m.node_sets.remove(&i), name));
+            for (&i, target) in ids.iter().zip(targets) {
+                m.boundary_names.remove(&i);
+                moved.push((target, m.side_sets.remove(&i), m.node_sets.remove(&i)));
             }
-            for (target, s, n, name) in moved {
+            m.boundary_names.extend(names);
+            for (target, s, n) in moved {
                 if let Some(s) = s {
                     m.side_sets.entry(target).or_default().extend(s);
                 }
@@ -886,9 +923,6 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
                     set.extend(n);
                     set.sort_unstable();
                     set.dedup();
-                }
-                if let Some(n) = name {
-                    m.boundary_names.insert(target, n);
                 }
             }
         }

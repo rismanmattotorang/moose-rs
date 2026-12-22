@@ -24,6 +24,7 @@ mod materials;
 mod matlib;
 mod points;
 mod postprocessors;
+mod reporters;
 mod scalars;
 mod testapp;
 mod trace;
@@ -43,6 +44,7 @@ pub use materials::derivative_name;
 pub use matlib::tensor_entries;
 pub use points::Points;
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
+pub use reporters::{Reported, ReporterRef};
 pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 
 use mrs_ad::{Dual, Scalar};

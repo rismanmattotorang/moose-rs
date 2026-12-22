@@ -37,6 +37,7 @@ ADDirichletBC
 ADDotCouplingAux
 ADElectricalConductivity
 ADElementAverageMaterialProperty
+ADElementExtremeMaterialPropertyReporter
 ADElementIntegralMaterialProperty
 ADFluxDivergence
 ADFluxFromGradientMaterial
@@ -101,6 +102,7 @@ ADVectorMatchedValueBC
 ADVectorRobinBC
 ADVectorTimeDerivative
 AStableDirk4
+AccumulateReporter
 ActuallyExplicitEuler
 AdvancedExtruderGenerator
 Advection0
@@ -165,6 +167,8 @@ ConstantAux
 ConstantFunction
 ConstantIC
 ConstantPointSource
+ConstantPostprocessor
+ConstantReporter
 ConstantScalarAux
 ConstantVectorPostprocessor
 ConsumerInterfaceMaterial
@@ -210,6 +214,7 @@ ElectromagneticHeatingMaterial
 ElementAverageMaterialProperty
 ElementAverageTimeDerivative
 ElementAverageValue
+ElementExtremeMaterialPropertyReporter
 ElementExtremeValue
 ElementGenerator
 ElementH1Error
@@ -223,6 +228,7 @@ ElementL2Norm
 ElementMaterialSampler
 ElementOrderConversionGenerator
 ElementValueSampler
+ElementVariableStatistics
 ElementVariablesDifferenceMax
 ElementVectorL2Error
 ElementalVariableValue
@@ -303,6 +309,8 @@ InterfaceDiffusion
 InterfaceReaction
 InterfacialSource
 IntersectionPointsAlongLine
+IterationInfo
+JSON
 JouleHeatingHeatGeneratedAux
 JouleHeatingSource
 JumpInterfaceMaterial
@@ -344,6 +352,7 @@ MaterialRealVectorValueAux
 MeshCollectionGenerator
 MeshExtruderGenerator
 MeshGeneratorMesh
+MeshInfo
 MooseVariable
 NanKernel
 NearestPointAverage
@@ -360,6 +369,7 @@ NodalL2Error
 NodalL2Norm
 NodalSum
 NodalValueSampler
+NodalVariableStatistics
 NodalVariableValue
 NonlinearSource
 NormalizationAux
@@ -371,6 +381,7 @@ NumFailedTimeSteps
 NumLinearIterations
 NumNodes
 NumNonlinearIterations
+NumVars
 ODETimeDerivative
 OneSideDiffusion
 OutputTestMaterial
@@ -385,10 +396,14 @@ ParsedMaterial
 ParsedNodeTransformGenerator
 ParsedODEKernel
 ParsedPostprocessor
+ParsedScalarReporter
 ParsedSubdomainIDsGenerator
 ParsedSubdomainMeshGenerator
 ParsedVectorAux
 ParsedVectorFunction
+ParsedVectorRealReductionReporter
+ParsedVectorReporter
+ParsedVectorVectorRealReductionReporter
 PatternedMeshGenerator
 PenaltyDirichletBC
 PenaltyInterfaceDiffusion
@@ -470,6 +485,9 @@ TemplateStateful
 Terminator
 TestControl
 TestControlPointPP
+TestDeclareInitialSetupReporter
+TestDeclareReporter
+TestGetReporterDeclaredInInitialSetupReporter
 TestPostprocessor
 ThermalCompliance
 ThermalSensitivity
@@ -504,6 +522,7 @@ VectorFunctionDirichletBC
 VectorFunctionIC
 VectorFunctionReaction
 VectorOfPostprocessors
+VectorOfVectorTestReporter
 VectorPenaltyDirichletBC
 VectorPenaltyInterfaceDiffusion
 VectorPostprocessorComparison

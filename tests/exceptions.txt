@@ -9,7 +9,6 @@ postprocessors/num_iterations.time_integrators/crank_nicolson | compares iterati
 misc/check_error.steady_no_converge | expects the solver to fail on a badly scaled system; the direct solver used here solves it
 misc/check_error.checked_pointer_param_test | the error gives a position here, not a range of columns
 misc/check_error.missing_req_par_action_obj_test | the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
-outputs/residuals_output.no_nonlinear_residuals | expects the history of the linear solver; the direct solver used here has none
 time_steppers/postprocessor_dt.test | the specification gives '1-e8' as a tolerance, which is not a number
 time_integrators/scalar.group/scalar | the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
 postprocessors/num_iterations.time_integrators/a_stable_dirk4 | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
