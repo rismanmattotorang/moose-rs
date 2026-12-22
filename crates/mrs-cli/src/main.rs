@@ -22,6 +22,7 @@ usage:
 options of a run:
   --check-input            build the problem and stop
   -w, --allow-unused       accept unused parameters
+  --dump-system FILE       write the first residual and Jacobian with their rounding scales
   --n-threads=N            threads used for assembly (default: all cores)
   -snes_*, -ksp_*, -pc_*   PETSc options; those that change results are honoured
 
@@ -41,8 +42,11 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Some("--version") => {
-            println!("moose-rs {}", env!("CARGO_PKG_VERSION"));
+        Some("-v" | "--version") => {
+            println!(
+                "moose-rs\nApplication Version: {}",
+                env!("CARGO_PKG_VERSION")
+            );
             return ExitCode::SUCCESS;
         }
         Some("--json") => {
@@ -70,7 +74,7 @@ fn main() -> ExitCode {
 fn solve(args: &[String]) -> Result<()> {
     let (mut files, mut overrides) = (Vec::new(), Vec::new());
     let mut options = Options::default();
-    let mut check = false;
+    let (mut check, mut dump) = (false, None);
     let mut it = args.iter().peekable();
     let number = |s: &str| s.parse::<f64>().is_ok();
     while let Some(a) = it.next() {
@@ -86,10 +90,11 @@ fn solve(args: &[String]) -> Result<()> {
                 }
             }
             "--check-input" => check = true,
+            "--dump-system" => dump = Some(PathBuf::from(value(&mut it)?)),
             "-w" | "--allow-unused" => options.allow_unused = true,
-            "--error"
-            | "--error-unused"
-            | "--error-deprecated"
+            "--error" => options.error_on_warning = true,
+            "--error-deprecated" => options.error_on_deprecated = true,
+            "--error-unused"
             | "--no-color"
             | "--disable-perf-graph-live"
             | "--allow-warnings"
@@ -119,6 +124,11 @@ fn solve(args: &[String]) -> Result<()> {
             s => return Err(Error::input(format!("unexpected argument '{s}'"))),
         }
     }
+    if files.is_empty() && check {
+        return Err(Error::input(
+            "You specified --check-input, but did not provide an input file. Add -i <inputfile> to your command line.",
+        ));
+    }
     let Some(last) = files.last().cloned() else {
         return Err(Error::input("no input file given; use -i FILE"));
     };
@@ -129,6 +139,7 @@ fn solve(args: &[String]) -> Result<()> {
     mrs_hit::parse_with_overrides(&mut root, &overrides)?;
     let used = mrs_hit::expand(&mut root)?.used;
     let (mut problem, executioner) = mrs_actions::build(&root, &last, &options, &used)?;
+    problem.options.dump_system = dump;
     println!(
         "moose-rs {}\n  Elements: {}\n  Nodes:    {}\n  DOFs:     {} nonlinear, {} auxiliary\n",
         env!("CARGO_PKG_VERSION"),

@@ -1,0 +1,280 @@
+//! Comparison of the first assembled system with the reference build of MOOSE (tolerance
+//! classes T2 and T3 of `SPECS.md` §12).
+
+use crate::{Res, moose, root};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Largest accepted difference relative to the sum of absolute summands (T2).
+const LIMIT: f64 = 1e-12;
+
+type Entries = HashMap<(u32, u32), f64>;
+
+/// First matrix or vector in a PETSc binary file; vectors use column 0.
+fn petsc(file: &Path) -> Res<Entries> {
+    let b = std::fs::read(file)?;
+    let int = |i: usize| -> Res<i32> {
+        let s = b.get(4 * i..4 * i + 4).ok_or("file too short")?;
+        Ok(i32::from_be_bytes(s.try_into()?))
+    };
+    let real = |at: usize| -> Res<f64> {
+        let s = b.get(at..at + 8).ok_or("file too short")?;
+        Ok(f64::from_be_bytes(s.try_into()?))
+    };
+    let mut out = Entries::new();
+    match int(0)? {
+        1_211_214 => {
+            for i in 0..int(1)? as usize {
+                out.insert((i as u32, 0), real(8 + 8 * i)?);
+            }
+        }
+        1_211_216 => {
+            let (rows, nz) = (int(1)? as usize, int(3)? as usize);
+            let mut k = 0;
+            for r in 0..rows {
+                for _ in 0..int(4 + r)? {
+                    let c = int(4 + rows + k)? as u32;
+                    out.insert((r as u32, c), real(4 * (4 + rows + nz) + 8 * k)?);
+                    k += 1;
+                }
+            }
+        }
+        n => return Err(format!("unknown PETSc object {n}").into()),
+    }
+    Ok(out)
+}
+
+/// Removes the unknowns that MOOSE keeps with an equation `u_i = sum c_j u_j`, as it does for
+/// periodic boundaries; here they do not exist.
+fn condense(r: &mut Entries, j: &mut Entries) {
+    let mut rows: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
+    for (&(i, k), &v) in j.iter().filter(|e| *e.1 != 0.0) {
+        rows.entry(i).or_default().push((k, v));
+    }
+    let mut tied = BTreeMap::new();
+    for (i, row) in &rows {
+        let sum: f64 = row.iter().map(|e| e.1).sum();
+        let shape = row
+            .iter()
+            .all(|&(k, v)| if k == *i { v == 1.0 } else { v < 1e-9 });
+        let master = row.iter().find(|e| e.1 < -0.5);
+        if let (true, true, Some(m)) = (shape, sum.abs() < 1e-9, master) {
+            tied.insert(*i, m.0);
+        }
+    }
+    // an unknown takes the place of the first one tied to it, as here
+    let mut place: BTreeMap<u32, u32> = (0..r.len() as u32).map(|i| (i, i)).collect();
+    for (&i, &m) in &tied {
+        let p = place[&m].min(i);
+        place.insert(m, p);
+    }
+    place.retain(|i, _| !tied.contains_key(i));
+    let mut order: Vec<(u32, u32)> = place.into_iter().map(|(i, p)| (p, i)).collect();
+    order.sort_unstable();
+    let to: HashMap<u32, u32> = order.iter().zip(0..).map(|(&(_, i), n)| (i, n)).collect();
+    let new = |i: u32| to.get(&i).copied();
+    *r = (r.iter())
+        .filter_map(|(k, v)| Some(((new(k.0)?, 0), *v)))
+        .collect();
+    *j = (j.iter())
+        .filter_map(|(k, v)| Some(((new(k.0)?, new(k.1)?), *v)))
+        .collect();
+}
+
+/// Largest difference relative to the scale of the entry, and where it is.
+fn worst(ours: &HashMap<(u32, u32), (f64, f64)>, theirs: &Entries) -> (f64, String) {
+    let mut top = (0.0, String::new());
+    let mut see = |k: (u32, u32), a: f64, s: f64, b: f64| {
+        let d = (a - b).abs();
+        let q = if d == 0.0 { 0.0 } else { d / s };
+        if q > top.0 || q.is_nan() {
+            top = (q, format!("({}, {}): {a:e} here, {b:e} in MOOSE", k.0, k.1));
+        }
+    };
+    for (&k, &(a, s)) in ours {
+        see(k, a, s, theirs.get(&k).copied().unwrap_or(0.0));
+    }
+    for (&k, &b) in theirs.iter().filter(|(k, _)| !ours.contains_key(k)) {
+        see(k, 0.0, 0.0, b);
+    }
+    top
+}
+
+fn norms(text: &str) -> Vec<f64> {
+    text.lines()
+        .filter_map(|l| l.split_once(" Nonlinear |R| = "))
+        .filter_map(|(_, v)| {
+            let v: String = v.replace("\u{1b}[32m", "").replace("\u{1b}[33m", "");
+            let v = v.replace("\u{1b}[31m", "").replace("\u{1b}[39m", "");
+            v.trim().parse().ok()
+        })
+        .collect()
+}
+
+/// Runs the passing tests of some directories (reports in `target/reports`) with both programs.
+pub fn compare(dirs: &[&str]) -> Res<()> {
+    let ours_bin = root().join("target/release/moose-rs");
+    let moose_bin = root().join("oracle/moose/test/moose_test-opt");
+    let work = root().join("target/system");
+    let (mut same, mut history, mut seen) = (0, 0, Vec::new());
+    let (mut differ, mut skipped, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    let mut top = 0.0f64;
+    for dir in dirs {
+        let text = std::fs::read_to_string(root().join(format!("target/reports/{dir}.json")))?;
+        let report: Vec<serde_json::Value> = serde_json::from_str(&text)?;
+        for r in &report {
+            let name = r["name"].as_str().unwrap_or_default();
+            let tester = r["tester"].as_str().unwrap_or_default();
+            if r["status"] != "passed" || !["Exodiff", "CSVDiff"].contains(&tester) {
+                continue;
+            }
+            let (place, case) = name.split_once('.').ok_or("bad test name")?;
+            let from = moose().join("test/tests").join(place);
+            let spec = mrs_hit::parse_file(&from.join("tests"))?;
+            let list = mrs_test::cases(&spec);
+            let c = list.iter().find(|c| c.name == case).ok_or("no such case")?;
+            let key = (place.to_string(), c.get("input").map(str::to_string));
+            let args = c.get("cli_args").unwrap_or("").to_string();
+            if seen.contains(&(key.clone(), args.clone())) {
+                continue;
+            }
+            seen.push((key, args.clone()));
+            let to = work.join(place);
+            if !to.is_dir() {
+                std::fs::create_dir_all(to.parent().unwrap_or(&work))?;
+                crate::run(Command::new("cp").arg("-R").arg(&from).arg(&to))?;
+            }
+            let input = c.get("input").unwrap_or("").trim().to_string();
+            match one(
+                &to,
+                &input,
+                &mrs_test::shell_words(&args),
+                &ours_bin,
+                &moose_bin,
+            )
+            .unwrap_or_else(|e| Outcome::Skipped(e.to_string()))
+            {
+                Outcome::Skipped(why) => skipped.push(format!("{name}: {why}")),
+                Outcome::Compared { r, j, norms } => {
+                    let q = r.0.max(j.0);
+                    if q <= LIMIT {
+                        same += 1;
+                        top = top.max(q);
+                    } else {
+                        let (what, w) = if r.0 > LIMIT {
+                            ("residual", r)
+                        } else {
+                            ("Jacobian", j)
+                        };
+                        differ.push(format!("{name}: {what} {:.1e} at {}", w.0, w.1));
+                    }
+                    match norms {
+                        None => history += 1,
+                        Some(n) => other.push(format!("{name}: {n}")),
+                    }
+                }
+            }
+        }
+    }
+    for (what, l) in [
+        ("DIFFERENT", &differ),
+        ("HISTORY", &other),
+        ("skipped", &skipped),
+    ] {
+        l.iter().for_each(|d| println!("{what} {d}"));
+    }
+    println!(
+        "{same} of {} first systems agree within {LIMIT:e} of the summand scale (largest {top:.1e}); \
+         {history} iteration histories agree; {} without a system to compare",
+        same + differ.len(),
+        skipped.len()
+    );
+    Ok(())
+}
+
+enum Outcome {
+    Compared {
+        r: (f64, String),
+        j: (f64, String),
+        /// Difference of the residual norms over the iterations, if any.
+        norms: Option<String>,
+    },
+    Skipped(String),
+}
+
+fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> Res<Outcome> {
+    let file: PathBuf = dir.join(input);
+    let tree = mrs_hit::parse_file(&file)?;
+    let mut common: Vec<String> = vec!["-i".into(), input.into()];
+    common.extend(args.iter().cloned());
+    if tree.str("Executioner/type").as_deref() == Some("Transient") {
+        common.push("Executioner/num_steps=1".into());
+    }
+    let files = ["ours.txt", "J.bin", "r.bin"].map(|f| dir.join(f));
+    for f in files.iter().filter(|f| f.exists()) {
+        std::fs::remove_file(f)?;
+    }
+    let a = Command::new(ours)
+        .current_dir(dir)
+        .args(&common)
+        .args(["--allow-unused", "--dump-system", "ours.txt"])
+        .output()?;
+    if !files[0].exists() {
+        return Ok(Outcome::Skipped("no solve".into()));
+    }
+    let mut m = Command::new(moose);
+    m.current_dir(dir).args(&common).args([
+        "--allow-unused",
+        "Executioner/solve_type=NEWTON",
+        "Executioner/automatic_scaling=false",
+        "-ksp_view_mat",
+        "binary:J.bin::append",
+        "-ksp_view_rhs",
+        "binary:r.bin::append",
+        "-ksp_rtol",
+        "1e-10",
+    ]);
+    if tree.find("Preconditioning").is_none() {
+        m.args([
+            "Preconditioning/cmp/type=SMP",
+            "Preconditioning/cmp/full=true",
+        ]);
+    }
+    let b = m.output()?;
+    if !files[1].exists() || !files[2].exists() {
+        return Ok(Outcome::Skipped("MOOSE did not write a system".into()));
+    }
+    let (mut r, mut j) = (HashMap::new(), HashMap::new());
+    for l in std::fs::read_to_string(&files[0])?.lines() {
+        let w: Vec<&str> = l.split(' ').collect();
+        if w[0] == "r" {
+            r.insert((w[1].parse()?, 0), (w[2].parse()?, w[3].parse()?));
+        } else {
+            j.insert(
+                (w[1].parse()?, w[2].parse()?),
+                (w[3].parse()?, w[4].parse()?),
+            );
+        }
+    }
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    let (x, y) = (norms(&text(&a)), norms(&text(&b)));
+    let mut diff = None;
+    // round-off level residuals carry no information
+    let floor = 1e-7 * x.first().copied().unwrap_or(0.0);
+    for (k, (p, q)) in x.iter().zip(&y).enumerate().take(3) {
+        if (p - q).abs() > 1e-5 * p.abs().max(q.abs()) && p.max(*q) > floor {
+            diff = Some(format!("iteration {k}: |R| = {p:e} here, {q:e} in MOOSE"));
+            break;
+        }
+    }
+    let (mut r2, mut j2) = (petsc(&files[2])?, petsc(&files[1])?);
+    if r2.len() > r.len() {
+        condense(&mut r2, &mut j2);
+    }
+    Ok(Outcome::Compared {
+        r: worst(&r, &r2),
+        j: worst(&j, &j2),
+        norms: diff,
+    })
+}

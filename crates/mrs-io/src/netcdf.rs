@@ -167,7 +167,13 @@ fn decode(t: u32, b: &[u8]) -> Data {
 impl File {
     pub fn read(path: &std::path::Path) -> Result<Self> {
         let b = std::fs::read(path)
-            .map_err(|e| Error::io(format!("cannot read '{}': {e}", path.display())))?;
+            .map_err(|e| Error::io(format!("Unable to open file \"{}\". Check to make sure that it exists and that you have read permission. ({e})", path.display())))?;
+        if b.starts_with(b"version https://git-lfs") {
+            return Err(Error::io(format!(
+                "{} appears to be a Git-LFS pointer. Make sure you have \"git-lfs\" installed so that you may pull this file.",
+                path.display()
+            )));
+        }
         Self::parse(&b).map_err(|e| Error::io(format!("{}: {}", path.display(), e.message)))
     }
 

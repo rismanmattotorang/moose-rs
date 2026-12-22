@@ -82,6 +82,8 @@ pub struct IcTerm {
     pub var: Coupled,
     pub blocks: Vec<i32>,
     pub boundaries: Option<Vec<i32>>,
+    /// Postprocessors it divides by.
+    pub pps: Vec<usize>,
 }
 
 /// Solution vectors and time of the running problem.
@@ -97,6 +99,15 @@ pub struct Fields {
     pub aux_older: Vec<f64>,
     pub aux_dot: Vec<f64>,
     pub pps: Vec<f64>,
+    pub pps_old: Vec<f64>,
+    pub pps_older: Vec<f64>,
+    pub pps_initial: Vec<f64>,
+    /// Memory of the postprocessors that keep some.
+    pub memory: Vec<[f64; 2]>,
+    /// Time steps whose solve failed.
+    pub failures: usize,
+    /// First scalar unknown and first scalar auxiliary unknown.
+    pub scalars: [usize; 2],
     pub t: f64,
     pub dt: f64,
     pub step: usize,
@@ -121,12 +132,35 @@ pub struct Problem {
     pub linear_its: usize,
     /// Residual norm at every nonlinear iteration of the last solve.
     pub history: Vec<f64>,
+    /// Factor of every row; empty when all are one.
+    row_scale: Vec<f64>,
+    /// Lumped mass: row and value.
+    lumped: Vec<(usize, f64)>,
 }
 
 impl Problem {
     pub fn new(asm: Assembler, physics: Physics) -> Self {
         let (n, m) = (asm.dofs().n_dofs, asm.aux().n_dofs);
         let z = || vec![0.0; n];
+        let scalars = [asm.dofs().n_local, asm.aux().n_local];
+        let mut row_scale = Vec::new();
+        let vars = &asm.dofs().vars;
+        if vars.iter().any(|v| v.scaling != 1.0) {
+            row_scale = vec![1.0; n];
+            for (i, v) in vars.iter().enumerate() {
+                if v.fe.is_scalar()
+                    && let Some(d) = asm.dofs().node_dof(i, 0)
+                {
+                    row_scale[d] = v.scaling;
+                }
+                for d in asm.dofs().var_dofs(asm.mesh(), i) {
+                    row_scale[d as usize] = v.scaling;
+                }
+            }
+        }
+        let lumped = (physics.lumped.iter())
+            .flat_map(|(_, v, ids)| asm.lumped_mass(&physics, *v, ids))
+            .collect();
         Self {
             asm,
             physics,
@@ -145,12 +179,15 @@ impl Problem {
                 aux_old: vec![0.0; m],
                 aux_older: vec![0.0; m],
                 aux_dot: vec![0.0; m],
+                scalars,
                 ..Fields::default()
             },
             console: true,
             nonlinear_its: 0,
             linear_its: 0,
             history: Vec::new(),
+            row_scale,
+            lumped,
         }
     }
 
@@ -162,12 +199,24 @@ impl Problem {
 }
 
 impl Fields {
+    /// Moves the postprocessor values one step back.
+    pub(crate) fn keep_pps(&mut self) {
+        self.pps_older.clone_from(&self.pps_old);
+        self.pps_old.clone_from(&self.pps);
+    }
     pub fn ctx(&self) -> Ctx<'_> {
         Ctx {
             t: self.t,
             dt: self.dt,
             step: self.step,
             pps: &self.pps,
+            pps_old: &self.pps_old,
+            pps_older: &self.pps_older,
+            pps_initial: &self.pps_initial,
+            scalars: [
+                self.u.get(self.scalars[0]..).unwrap_or(&[]),
+                self.aux.get(self.scalars[1]..).unwrap_or(&[]),
+            ],
         }
     }
     pub fn state(&self) -> State<'_> {

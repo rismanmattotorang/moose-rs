@@ -38,7 +38,10 @@ pub fn parse(name: &str, text: &str) -> Result<Node> {
 /// Reads and parses a file, expanding includes relative to its directory.
 pub fn parse_file(path: &Path) -> Result<Node> {
     let bytes = std::fs::read(path)
-        .map_err(|e| Error::io(format!("Unable to open file \"{}\": {e}", path.display())))?;
+        .map_err(|e| {
+            let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            Error::io(format!("Unable to open file \"{}\". Check to make sure that it exists and that you have read permission. ({e})", full.display()))
+        })?;
     let base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     parse_with(
         &path.to_string_lossy(),

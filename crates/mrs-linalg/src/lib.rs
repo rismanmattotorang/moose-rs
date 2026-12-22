@@ -52,13 +52,14 @@ impl Csr {
     pub fn frobenius(&self) -> f64 {
         norm(&self.val)
     }
-    /// Reverse Cuthill-McKee ordering of the symmetrised pattern: `perm[new] = old`.
-    pub fn rcm(&self) -> Vec<u32> {
-        let n = self.n();
+    /// Reverse Cuthill-McKee ordering of the symmetrised pattern: `perm[new] = old`. The last
+    /// `dense` unknowns, which couple to all others, are left out of it and stay at the end.
+    pub fn rcm(&self, dense: usize) -> Vec<u32> {
+        let n = self.n() - dense;
         let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
         for i in 0..n {
             for &j in self.row(i).0 {
-                if j as usize != i {
+                if j as usize != i && (j as usize) < n {
                     adj[i].push(j);
                     adj[j as usize].push(i as u32);
                 }
@@ -108,6 +109,7 @@ impl Csr {
             perm.extend(bfs(root, &mut seen).0);
         }
         perm.reverse();
+        perm.extend(n as u32..self.n() as u32);
         perm
     }
     /// Sum over rows of the squared profile under `perm`: a cost estimate for [`Lu`].
@@ -194,7 +196,7 @@ mod tests {
                 let m = from_dense(&a);
                 let b: Vec<f64> = (0..n).map(|_| rng.next() + 0.1).collect();
                 let mut x = b.clone();
-                Lu::new(&m, &m.rcm()).unwrap().solve(&mut x);
+                Lu::new(&m, &m.rcm(0)).unwrap().solve(&mut x);
                 assert!(residual(&m, &x, &b) < 1e-9, "n = {n}");
             }
         }
@@ -203,7 +205,7 @@ mod tests {
     #[test]
     fn singular_matrix_is_an_error() {
         let m = from_dense(&[vec![1.0, 2.0], vec![2.0, 4.0]]);
-        assert!(Lu::new(&m, &m.rcm()).is_err());
+        assert!(Lu::new(&m, &m.rcm(0)).is_err());
     }
 
     #[test]
@@ -234,7 +236,7 @@ mod tests {
         });
         assert!(s.converged && residual(&m, &x, &b) < 1e-11);
         let mut y = b.clone();
-        Lu::new(&m, &m.rcm()).unwrap().solve(&mut y);
+        Lu::new(&m, &m.rcm(0)).unwrap().solve(&mut y);
         assert!(x.iter().zip(&y).all(|(x, y)| (x - y).abs() < 1e-9));
     }
 }

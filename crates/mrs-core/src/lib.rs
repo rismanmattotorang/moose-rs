@@ -34,6 +34,10 @@ impl Loc {
 impl fmt::Display for Loc {
     /// MOOSE's `file:line.column` form.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // command line parameters have no place in a file
+        if &*self.file == "CLI_ARGS" {
+            return f.write_str("CLI_ARGS");
+        }
         write!(f, "{}:{}.{}", self.file, self.line, self.col)
     }
 }

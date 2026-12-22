@@ -2,7 +2,7 @@
 
 moose-rs is a Rust port of the MOOSE multiphysics framework (idaholab/moose, LGPL-2.1), maintained by the Gaussian R&D Team. MOOSE is the anchor: its behaviour, input language and test corpus define correctness. FEniCSx is the lane for authoring custom solvers; openCFS is a coupled complementary solver.
 
-**Status: Phases 0 and 1 are done; Phase 2 is next** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`), and the ported classes have schema parity. Open from the first gates: a reference build with MUMPS and SuperLU_DIST, the residual and Jacobian comparison (T2, T3) and the benchmark (H1).
+**Status: Phases 0 and 1 are done; Phase 2 is in progress** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`, stage `solvers` for MUMPS and SuperLU_DIST), the ported classes have schema parity, and first systems are compared entry by entry (`cargo xtask parity system`). Open from the first gates: the benchmark (H1).
 
 ## Read first
 
@@ -46,6 +46,7 @@ cargo xtask corpus index                 # count specs, cases and testers
 cargo xtask corpus roundtrip             # parse and write back every upstream input
 cargo xtask plan --top 10                # next port units from the dependency graph
 cargo xtask parity schema UP OURS        # compare two --json dumps
+cargo xtask parity system kernels bcs    # first residual and Jacobian against MOOSE, after a sweep
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours
 cargo +nightly fuzz run hit              # also: expr, exodus
 ```

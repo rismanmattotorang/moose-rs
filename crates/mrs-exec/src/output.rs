@@ -30,12 +30,15 @@ pub struct Output {
     /// Variables and postprocessors to write (`None` for all) and to leave out.
     pub show: Option<Vec<String>>,
     pub hide: Vec<String>,
+    /// Writes the scalar variables.
+    pub scalars: bool,
     /// Significant digits (CSV).
     pub precision: usize,
     /// Rows shown on the terminal.
     pub max_rows: usize,
     file: Option<ExodusFile>,
     rows: Vec<(f64, Vec<f64>)>,
+    scalar_rows: Vec<(f64, Vec<f64>)>,
     last: Option<(Exec, f64)>,
 }
 
@@ -58,10 +61,12 @@ impl Output {
             interval: 1,
             show: None,
             hide: Vec::new(),
+            scalars: true,
             precision: 14,
             max_rows: 15,
             file: None,
             rows: Vec::new(),
+            scalar_rows: Vec::new(),
             last: None,
         }
     }
@@ -97,7 +102,7 @@ impl Problem {
                     Format::Exodus => self.write_exodus(o),
                     Format::Csv => self.write_csv(o),
                     Format::Console => {
-                        self.write_table(o);
+                        self.write_tables(o);
                         Ok(())
                     }
                 };
@@ -119,19 +124,41 @@ impl Problem {
         v
     }
 
-    fn write_csv(&self, o: &mut Output) -> Result<()> {
+    /// Names and values of the scalar variables an output writes, by name.
+    fn scalars_of(&self, o: &Output) -> Vec<(String, f64)> {
+        let mut out: Vec<(String, f64)> = (self.maps().into_iter())
+            .flat_map(|(m, x)| {
+                (m.vars.iter().enumerate())
+                    .filter(|(_, s)| o.scalars && s.fe.is_scalar() && o.shows(&s.name))
+                    .filter_map(|(v, s)| Some((s.name.clone(), x[m.node_dof(v, 0)?])))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Postprocessors and scalar variables in one list, by name.
+    fn globals(&self, o: &Output) -> (Vec<String>, Vec<f64>) {
         let slots = self.pps_of(o);
-        if slots.is_empty() {
+        let mut all: Vec<(String, f64)> = (slots.iter())
+            .map(|&i| (self.pps[i].name.clone(), self.fields.pps[i]))
+            .collect();
+        all.extend(self.scalars_of(o));
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all.into_iter().unzip()
+    }
+
+    fn write_csv(&self, o: &mut Output) -> Result<()> {
+        let (names, values) = self.globals(o);
+        if names.is_empty() {
             return Ok(());
         }
-        o.rows.push((
-            self.fields.t,
-            slots.iter().map(|&i| self.fields.pps[i]).collect(),
-        ));
+        o.rows.push((self.fields.t, values));
         let mut s = String::from("time");
-        for &i in &slots {
+        for n in &names {
             s.push(',');
-            s.push_str(&self.pps[i].name);
+            s.push_str(n);
         }
         for (t, row) in &o.rows {
             s.push('\n');
@@ -146,20 +173,36 @@ impl Problem {
             .map_err(|e| Error::io(format!("cannot write '{}': {e}", o.path().display())))
     }
 
-    /// Prints the last rows of the postprocessors in the layout of MOOSE.
-    fn write_table(&self, o: &mut Output) {
-        const WIDTH: usize = 14;
-        let slots = self.pps_of(o);
-        if slots.is_empty() || !self.console {
+    /// Prints the last rows of the postprocessors and scalar variables in the layout of MOOSE.
+    fn write_tables(&self, o: &mut Output) {
+        if !self.console {
             return;
         }
-        o.rows.push((
-            self.fields.t,
-            slots.iter().map(|&i| self.fields.pps[i]).collect(),
-        ));
-        let names: Vec<&str> = slots.iter().map(|&i| self.pps[i].name.as_str()).collect();
+        let slots = self.pps_of(o);
+        if !slots.is_empty() {
+            let values = slots.iter().map(|&i| self.fields.pps[i]).collect();
+            o.rows.push((self.fields.t, values));
+            let names: Vec<&str> = slots.iter().map(|&i| self.pps[i].name.as_str()).collect();
+            self.write_table("Postprocessor Values:", &names, &o.rows, o.max_rows);
+        }
+        let scalars = self.scalars_of(o);
+        if !scalars.is_empty() {
+            let values = scalars.iter().map(|s| s.1).collect();
+            o.scalar_rows.push((self.fields.t, values));
+            let names: Vec<&str> = scalars.iter().map(|s| s.0.as_str()).collect();
+            self.write_table(
+                "Scalar Variable Values:",
+                &names,
+                &o.scalar_rows,
+                o.max_rows,
+            );
+        }
+    }
+
+    fn write_table(&self, title: &str, names: &[&str], rows: &[(f64, Vec<f64>)], most: usize) {
+        const WIDTH: usize = 14;
         let width = |n: &str| if n.len() > WIDTH { n.len() + 1 } else { WIDTH };
-        let mut s = String::from("\nPostprocessor Values:\n");
+        let mut s = format!("\n{title}\n");
         // columns that fit on a terminal line, in groups
         let mut from = 0;
         while from < names.len() {
@@ -179,7 +222,7 @@ impl Problem {
                 s += &format!(" {:<w$}|", names[i], w = width(names[i]));
             }
             s += &format!("\n{rule}\n");
-            let skip = o.rows.len().saturating_sub(o.max_rows);
+            let skip = rows.len().saturating_sub(most);
             if skip > 0 {
                 s += &format!(":{:WIDTH$} :", "");
                 for i in group.clone() {
@@ -187,7 +230,7 @@ impl Problem {
                 }
                 s.push('\n');
             }
-            for (t, row) in &o.rows[skip..] {
+            for (t, row) in &rows[skip..] {
                 s += &format!("|{:>WIDTH$} |", csv::scientific(*t));
                 for i in group.clone() {
                     s += &format!("{:>w$} |", csv::scientific(row[i]), w = width(names[i]));
@@ -209,9 +252,9 @@ impl Problem {
     }
 
     fn write_exodus(&self, o: &mut Output) -> Result<()> {
-        let slots = self.pps_of(o);
+        let (names, global) = self.globals(o);
         if o.file.is_none() {
-            o.file = Some(self.create_exodus(o, &slots)?);
+            o.file = Some(self.create_exodus(o, names)?);
         }
         let Some(f) = &mut o.file else { return Ok(()) };
         let mesh = self.asm.mesh();
@@ -266,7 +309,6 @@ impl Problem {
                 );
             }
         }
-        let global: Vec<f64> = slots.iter().map(|&i| self.fields.pps[i]).collect();
         f.writer.append(
             self.fields.t,
             nodal.iter().map(|v| &v[..]),
@@ -275,12 +317,15 @@ impl Problem {
         )
     }
 
-    fn create_exodus(&self, o: &Output, slots: &[usize]) -> Result<ExodusFile> {
+    fn create_exodus(&self, o: &Output, globals: Vec<String>) -> Result<ExodusFile> {
         let mesh = self.asm.mesh();
         let (mut x, order) = Exodus::from_mesh(mesh);
         let (mut nodal, mut elem) = (Vec::new(), Vec::new());
         for (aux, (m, _)) in self.maps().into_iter().enumerate() {
             for (v, s) in m.vars.iter().enumerate().filter(|(_, s)| o.shows(&s.name)) {
+                if s.fe.is_scalar() {
+                    continue;
+                }
                 if s.fe.is_nodal() {
                     nodal.push((aux == 1, v));
                     x.results.nodal_names.push(s.name.clone());
@@ -295,7 +340,7 @@ impl Problem {
                 }
             }
         }
-        x.results.global_names = slots.iter().map(|&i| self.pps[i].name.clone()).collect();
+        x.results.global_names = globals;
         let mut blocks = Vec::new();
         let mut at = 0;
         for b in &x.blocks {

@@ -224,14 +224,19 @@ impl InputParameters {
             .at(loc));
         }
         check(d, value).map_err(|m| {
-            Error::input(format!("invalid value for '{}/{name}': {m}", self.path)).at(loc)
+            let text = match m.strip_prefix(RANGE) {
+                Some(rest) => format!("{RANGE} for parameter {}/{name}{rest}", self.path),
+                None => format!("invalid value for '{}/{name}': {m}", self.path),
+            };
+            Error::input(text).at(loc)
         })?;
         self.values
             .insert(name.to_string(), (value.to_string(), loc.clone()));
         Ok(())
     }
 
-    fn unused(&self, name: &str, loc: &Loc) -> Error {
+    /// Error about a parameter that is not declared.
+    pub fn unused(&self, name: &str, loc: &Loc) -> Error {
         let known = upstream_params(&self.class).unwrap_or_default();
         if known.iter().any(|u| u.trim_end_matches('!') == name) {
             return Error::not_ported(format!(
@@ -274,8 +279,13 @@ impl InputParameters {
             .iter()
             .filter(|d| d.required && !self.values.contains_key(d.name))
             .map(|d| {
+                let hint = if d.name == "variable" {
+                    "\nDid you forget to set 'variable'?"
+                } else {
+                    ""
+                };
                 format!(
-                    "missing required parameter '{path}/{}'\n\tDoc String: \"{}\"",
+                    "missing required parameter '{path}/{}'\n\tDoc String: \"{}\"{hint}",
                     d.name, d.doc
                 )
             })
@@ -385,6 +395,8 @@ fn to_point(s: &str) -> Option<[f64; 3]> {
     v.try_into().ok()
 }
 
+const RANGE: &str = "Range check failed";
+
 fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     let all = |f: &dyn Fn(&str) -> bool| v.split_whitespace().all(f);
     let in_list = |list: &str, w: &str| {
@@ -394,7 +406,10 @@ fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     let bad_enum = |list: &str, w: &str| {
         format!(
             "Invalid option \"{w}\" in MooseEnum. Valid options (not case-sensitive) are \"{}\".",
-            list.split_whitespace().collect::<Vec<_>>().join(", ")
+            (list.split_whitespace())
+                .map(|o| o.split('=').next().unwrap_or(o))
+                .collect::<Vec<_>>()
+                .join(" ")
         )
     };
     let ok = match d.ty {
@@ -426,9 +441,7 @@ fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     if let (Some(cond), Some(x)) = (d.range, to_real(v)) {
         let e = mrs_expr::Expr::parse(cond, &[d.name]).map_err(|e| e.to_string())?;
         if e.eval(&[x]) == 0.0 {
-            return Err(format!(
-                "Range check failed; expression = '{cond}', value = {x}"
-            ));
+            return Err(format!("{RANGE}; expression = '{cond}', value = {x}"));
         }
     }
     Ok(())

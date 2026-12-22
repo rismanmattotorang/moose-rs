@@ -345,7 +345,6 @@ impl Exodus {
                 m.boundary_names.insert(s.id as i32, s.name.clone());
             }
         }
-        m.node_sets_from_side_sets();
         Ok(m)
     }
 
@@ -672,7 +671,8 @@ mod tests {
             assert_eq!(y.results.elem[0][0], Vec::<Vec<f64>>::new());
             assert_eq!(y.results.elem[0][1][1], c);
             assert_eq!(y.results.global[1], [2.0; 3]);
-            let back = y.to_mesh().unwrap();
+            let mut back = y.to_mesh().unwrap();
+            back.node_sets_from_side_sets();
             assert_eq!(back.nodes, m.nodes);
             for (k, &e) in order.iter().enumerate() {
                 assert_eq!(back.elem(k), m.elem(e as usize), "{t:?}");

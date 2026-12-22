@@ -228,7 +228,33 @@ const fn m(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> 
     Class::new(name, Base::Material, p, Builder::Material(b))
 }
 
+/// `ADFluxFromGradientMaterial`: -D grad u.
+struct GradientFlux(Coupled, Prop);
+impl Material for GradientFlux {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>, out: &mut [T]) {
+        let (g, d) = (q.grad(self.0), q.prop(self.1));
+        out.iter_mut().zip(g).for_each(|(o, g)| *o = -(d * g));
+    }
+}
+fn p_gradient_flux() -> InputParameters {
+    InputParameters::new()
+        .req("flux", Ty::Str, "Name of the flux material property")
+        .req("u", Ty::Strs, "Variable used to compute the flux")
+        .def(
+            "diffusivity",
+            Ty::Str,
+            "diffusivity",
+            "The diffusivity material property name",
+        )
+}
+fn gradient_flux(b: &mut Build) -> R {
+    let m = GradientFlux(b.coupled("u")?, b.prop("diffusivity")?);
+    b.declare(&b.p.str("flux")?, 3)?;
+    Ok(Box::new(m))
+}
+
 pub(crate) const CLASSES: &[Class] = &[
+    m("ADFluxFromGradientMaterial", p_gradient_flux, gradient_flux),
     m("GenericConstantMaterial", p_constant, constant),
     m("ADGenericConstantMaterial", p_constant, constant),
     m("GenericConstantVectorMaterial", p_constant, constant_vector),

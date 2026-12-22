@@ -166,6 +166,31 @@ fn coupled_var(b: &mut Build) -> Obj {
     }))
 }
 
+/// `RobinBC`, `ADRobinBC`: (test, c (u - value)).
+fn p_robin() -> InputParameters {
+    none()
+        .def(
+            "value",
+            Ty::Real,
+            0,
+            "Inhomogeneous value subtracted from the variable for Robin boundary condition.",
+        )
+        .def(
+            "coefficient",
+            Ty::Real,
+            1,
+            "Coefficient multiplier for the Robin boundary condition term.",
+        )
+}
+fn robin(b: &mut Build) -> Obj {
+    let value: FunctionRef = std::sync::Arc::new(crate::Constant(b.p.real("value")?));
+    Ok(Box::new(Penalty {
+        u: b.variable()?,
+        f: value,
+        penalty: b.p.real("coefficient")?,
+    }))
+}
+
 /// `DiffusionFluxBC`: (test, -n . grad u).
 struct DiffusionFlux(Coupled);
 impl Weak for DiffusionFlux {
@@ -358,4 +383,6 @@ pub(crate) const CLASSES: &[Class] = &[
     i("CoupledVarNeumannBC", p_coupled_var, coupled_var),
     i("ADCoupledVarNeumannBC", p_coupled_var, coupled_var),
     i("DiffusionFluxBC", none, diffusion_flux),
+    i("RobinBC", p_robin, robin),
+    i("ADRobinBC", p_robin, robin),
 ];

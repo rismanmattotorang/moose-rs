@@ -10,34 +10,184 @@ use mrs_io::csv::Table;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Tolerances of the exodiff tester.
+/// Tolerance of exodiff for one kind of variable.
 #[derive(Clone, Copy, Debug)]
-pub struct ExoOptions {
+pub struct Tol {
+    pub limit: f64,
+    /// The limit applies to the difference itself and not to the relative difference.
+    pub absolute: bool,
+    /// Values below it are not compared.
     pub floor: f64,
-    pub rel: f64,
     /// `use_old_floor`: the floor applies to the difference and not to the values.
     pub old_floor: bool,
-    /// Match nodes and elements by position.
-    pub map: bool,
+}
+impl Tol {
+    pub const fn relative(limit: f64, floor: f64) -> Self {
+        Self {
+            limit,
+            absolute: false,
+            floor,
+            old_floor: false,
+        }
+    }
+    fn differs(&self, a: f64, b: f64) -> bool {
+        if a == b {
+            return false;
+        }
+        // stricter than exodiff, whose formula lets an infinite value match any other
+        if a.is_infinite() || b.is_infinite() {
+            return true;
+        }
+        let d = (a - b).abs();
+        let small = if self.old_floor {
+            d < self.floor
+        } else {
+            a.abs() <= self.floor && b.abs() <= self.floor
+        };
+        let scale = if self.absolute {
+            1.0
+        } else {
+            a.abs().max(b.abs())
+        };
+        // written so that NaN counts as a difference
+        !small && (d.is_nan() || d > self.limit * scale)
+    }
 }
 
-/// exodiff's relative tolerance test.
-fn differs(a: f64, b: f64, o: &ExoOptions) -> bool {
-    if a == b {
-        return false;
+/// One section of a command file: which variables are compared, and how.
+#[derive(Clone, Debug)]
+struct Section {
+    default: Tol,
+    all: bool,
+    only: Vec<(String, Tol)>,
+    not: Vec<String>,
+}
+impl Section {
+    /// Tolerance of a variable, or `None` when it is left out.
+    fn of(&self, name: &str) -> Option<Tol> {
+        if self.not.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let named = self.only.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+        match named {
+            Some((_, t)) => Some(*t),
+            None if self.all || self.only.is_empty() => Some(self.default),
+            None => None,
+        }
     }
-    // stricter than exodiff, whose formula lets an infinite value match any other
-    if a.is_infinite() || b.is_infinite() {
-        return true;
+}
+
+/// An exodiff command file (`custom_cmp`). A kind of variable without a section is not compared.
+#[derive(Clone, Debug)]
+pub struct Commands {
+    time: Tol,
+    global: Option<Section>,
+    nodal: Option<Section>,
+    element: Option<Section>,
+}
+
+/// Tolerance of the step times.
+const TIME: Tol = Tol::relative(1e-6, 1e-15);
+
+impl Commands {
+    /// Reads a command file. Commands that this runner does not know are errors.
+    pub fn read(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::io(format!("{}: {e}", path.display())))?;
+        Self::parse(&text)
     }
-    let d = (a - b).abs();
-    let small = if o.old_floor {
-        d < o.floor
-    } else {
-        a.abs() <= o.floor && b.abs() <= o.floor
-    };
-    // written so that NaN counts as a difference
-    !small && (d.is_nan() || d > o.rel * a.abs().max(b.abs()))
+    fn parse(text: &str) -> Result<Self> {
+        let mut c = Self {
+            time: TIME,
+            global: None,
+            nodal: None,
+            element: None,
+        };
+        let base = Tol::relative(1e-6, 0.0);
+        let mut kind = None;
+        for line in text.lines() {
+            let indented = line.starts_with([' ', '\t']);
+            let code = line.split('#').next().unwrap_or("").trim();
+            if code.is_empty() {
+                continue;
+            }
+            let words: Vec<&str> = code.split_whitespace().collect();
+            let bad = || Error::input(format!("exodiff command '{code}' is not supported"));
+            if indented {
+                let k: usize = kind.ok_or_else(bad)?;
+                let s = [&mut c.global, &mut c.nodal, &mut c.element][k]
+                    .as_mut()
+                    .ok_or_else(bad)?;
+                match words[0].strip_prefix('!') {
+                    Some(n) => s.not.push(n.into()),
+                    None => {
+                        let t = tolerance(&words[1..], s.default).ok_or_else(bad)?;
+                        s.only.push((words[0].into(), t));
+                    }
+                }
+                continue;
+            }
+            let upper = code.to_ascii_uppercase();
+            let rest = |n: usize| words.get(n..).unwrap_or(&[]);
+            kind = None;
+            if upper.starts_with("COORDINATES") {
+                // elements are matched by position with a tolerance of our own
+                tolerance(rest(1), base).ok_or_else(bad)?;
+            } else if upper.starts_with("TIME STEPS") {
+                c.time = tolerance(rest(2), TIME).ok_or_else(bad)?;
+            } else if let Some(k) = ["GLOBAL", "NODAL", "ELEMENT"]
+                .iter()
+                .position(|k| upper.starts_with(&format!("{k} VARIABLES")))
+            {
+                let all = rest(2)
+                    .first()
+                    .is_some_and(|w| w.eq_ignore_ascii_case("(all)"));
+                let default = tolerance(rest(2 + usize::from(all)), base).ok_or_else(bad)?;
+                let s = Section {
+                    default,
+                    all,
+                    only: vec![],
+                    not: vec![],
+                };
+                *[&mut c.global, &mut c.nodal, &mut c.element][k] = Some(s);
+                kind = Some(k);
+            } else {
+                return Err(bad());
+            }
+        }
+        Ok(c)
+    }
+}
+
+/// Reads `relative 1e-6 floor 0`, keeping the values of `base` where nothing is given.
+fn tolerance(words: &[&str], base: Tol) -> Option<Tol> {
+    // both kinds in one line form a combined test, which no ported spec needs so far
+    if words.contains(&"absolute") && words.contains(&"relative") {
+        return None;
+    }
+    let mut t = base;
+    for w in words.chunks(2) {
+        let v: f64 = w.get(1)?.parse().ok()?;
+        match w[0] {
+            "absolute" => (t.limit, t.absolute) = (v, true),
+            "relative" => (t.limit, t.absolute) = (v, false),
+            "floor" => t.floor = v,
+            _ => return None,
+        }
+    }
+    Some(t)
+}
+
+/// What the exodiff tester compares.
+#[derive(Clone, Debug)]
+pub struct ExoOptions {
+    pub tol: Tol,
+    /// Match nodes and elements by position.
+    pub map: bool,
+    /// Compare the last step only.
+    pub last: bool,
+    /// Tolerances from a command file, which replace `tol`.
+    pub commands: Option<Commands>,
 }
 
 /// Result of a comparison: the differences found, empty when the files agree, and the largest
@@ -54,11 +204,11 @@ impl Report {
             self.messages.push(m);
         }
     }
-    fn check(&mut self, a: f64, b: f64, o: &ExoOptions, what: impl Fn() -> String) {
+    fn check(&mut self, a: f64, b: f64, o: &Tol, what: impl Fn() -> String) {
         if !(a.abs() <= o.floor && b.abs() <= o.floor) && a != b {
             self.max_rel = self.max_rel.max((a - b).abs() / a.abs().max(b.abs()));
         }
-        if differs(a, b, o) {
+        if o.differs(a, b) {
             self.add(format!(
                 "{}: {a:.10e} ~ {b:.10e} (relative difference {:.3e})",
                 what(),
@@ -127,41 +277,61 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
             y.times.len()
         ));
     }
-    let time_tol = ExoOptions {
-        floor: 1e-15,
-        rel: 1e-6,
-        old_floor: false,
-        map: false,
-    };
-    for (k, (s, t)) in x.times.iter().zip(&y.times).enumerate() {
-        r.check(*s, *t, &time_tol, || format!("time of step {}", k + 1));
+    let steps = x.times.len().min(y.times.len());
+    let steps = if o.last { steps.saturating_sub(1) } else { 0 }..steps;
+    let time = o.commands.as_ref().map_or(TIME, |c| c.time);
+    for k in steps.clone() {
+        r.check(x.times[k], y.times[k], &time, || {
+            format!("time of step {}", k + 1)
+        });
     }
-    let pairs = |kind: &str, p: &[String], q: &[String], r: &mut Report| -> Vec<(usize, usize)> {
+    type Of = fn(&Commands) -> &Option<Section>;
+    // tolerance of a variable; `None` leaves it out
+    let tol = |of: Of, name: &str| match &o.commands {
+        None => Some(o.tol),
+        Some(c) => of(c).as_ref().and_then(|s| s.of(name)),
+    };
+    let pairs = |kind: &str, of: Of, p: &[String], q: &[String], r: &mut Report| {
         let find = |l: &[String], n: &str| l.iter().position(|m| m.eq_ignore_ascii_case(n));
-        for n in q.iter().filter(|n| find(p, n).is_none()) {
+        for n in q
+            .iter()
+            .filter(|n| find(p, n).is_none() && tol(of, n).is_some())
+        {
             r.add(format!(
                 "{kind} variable '{n}' is in the new file but not in the reference"
             ));
         }
         let mut out = Vec::new();
         for (i, n) in p.iter().enumerate() {
+            let Some(t) = tol(of, n) else { continue };
             match find(q, n) {
-                Some(j) => out.push((i, j)),
+                Some(j) => out.push((i, j, t)),
                 None => r.add(format!("{kind} variable '{n}' is missing")),
             }
         }
         out
     };
-    let steps = x.times.len().min(y.times.len());
-    for (i, j) in pairs("global", &x.global_names, &y.global_names, &mut r) {
-        for s in 0..steps {
-            r.check(x.global[i][s], y.global[j][s], o, || {
+    for (i, j, t) in pairs(
+        "global",
+        |c| &c.global,
+        &x.global_names,
+        &y.global_names,
+        &mut r,
+    ) {
+        for s in steps.clone() {
+            r.check(x.global[i][s], y.global[j][s], &t, || {
                 format!("global {} step {}", x.global_names[i], s + 1)
             });
         }
     }
-    for (i, j) in pairs("nodal", &x.nodal_names, &y.nodal_names, &mut r) {
-        for s in 0..steps {
+    for (i, j, t) in pairs(
+        "nodal",
+        |c| &c.nodal,
+        &x.nodal_names,
+        &y.nodal_names,
+        &mut r,
+    ) {
+        for s in steps.clone() {
             let (Some(p), Some(q)) = (x.nodal[i].get(s), y.nodal[j].get(s)) else {
                 r.add(format!(
                     "nodal {}: step {} is missing",
@@ -171,13 +341,19 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                 break;
             };
             for (n, &m) in nodes.iter().enumerate() {
-                r.check(p[n], q[m], o, || {
+                r.check(p[n], q[m], &t, || {
                     format!("nodal {} step {} node {}", x.nodal_names[i], s + 1, n + 1)
                 });
             }
         }
     }
-    for (i, j) in pairs("element", &x.elem_names, &y.elem_names, &mut r) {
+    for (i, j, t) in pairs(
+        "element",
+        |c| &c.element,
+        &x.elem_names,
+        &y.elem_names,
+        &mut r,
+    ) {
         // values by position in the file; undefined where a block does not carry the variable
         let flat = |x: &Exodus, v: usize, s: usize| -> Vec<Option<f64>> {
             let values = |b: usize| x.results.elem[v][b].get(s);
@@ -185,7 +361,7 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                 .flat_map(|b| (0..x.blocks[b].n_elems()).map(move |e| values(b).map(|l| l[e])))
                 .collect()
         };
-        for s in 0..steps {
+        for s in steps.clone() {
             let (p, q) = (flat(&a, i, s), flat(&b, j, s));
             for (e, &m) in elems.iter().enumerate() {
                 let what = || {
@@ -197,7 +373,7 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                     )
                 };
                 match (p[e], q[m]) {
-                    (Some(v), Some(w)) => r.check(v, w, o, what),
+                    (Some(v), Some(w)) => r.check(v, w, &t, what),
                     (Some(_), None) => r.add(format!("{} is missing", what())),
                     _ => {}
                 }
@@ -357,20 +533,32 @@ mod tests {
 
     #[test]
     fn tolerance_rules() {
-        let o = ExoOptions {
-            floor: 1e-10,
-            rel: 5.5e-6,
-            old_floor: false,
-            map: true,
-        };
-        assert!(!differs(1.0, 1.000005, &o) && differs(1.0, 1.00001, &o));
-        assert!(!differs(9e-11, -9e-11, &o) && differs(1.1e-10, 0.0, &o));
-        assert!(differs(f64::NAN, 1.0, &o) && differs(1.0, f64::NAN, &o));
-        let old = ExoOptions {
+        let o = Tol::relative(5.5e-6, 1e-10);
+        assert!(!o.differs(1.0, 1.000005) && o.differs(1.0, 1.00001));
+        assert!(!o.differs(9e-11, -9e-11) && o.differs(1.1e-10, 0.0));
+        assert!(o.differs(f64::NAN, 1.0) && o.differs(1.0, f64::NAN));
+        let old = Tol {
             old_floor: true,
-            ..o
+            ..Tol::relative(1e-9, 1e-10)
         };
-        assert!(!differs(1e-5, 1.00001e-5, &ExoOptions { rel: 1e-9, ..old }));
+        assert!(!old.differs(1e-5, 1.00001e-5));
+        assert!(o.differs(f64::INFINITY, 1.0) && o.differs(0.0, f64::NEG_INFINITY));
+        assert!(!o.differs(f64::INFINITY, f64::INFINITY));
+    }
+
+    #[test]
+    fn command_files() {
+        let c = Commands::parse(
+            "TIME STEPS relative 1e-3 floor 0\n# note\nNODAL VARIABLES relative 1e-6 floor 0.0\n\tu # min\n\tv relative 1e-2 floor 1e-8\nELEMENT VARIABLES (all) absolute 0.5\n\t!side\n",
+        )
+        .unwrap();
+        let n = c.nodal.as_ref().unwrap();
+        assert!(n.of("U").unwrap().differs(1.0, 1.001) && n.of("w").is_none());
+        assert!(!n.of("v").unwrap().differs(1.0, 1.001));
+        let e = c.element.as_ref().unwrap();
+        assert!(e.of("side").is_none() && !e.of("p").unwrap().differs(1.0, 1.4));
+        assert!(c.global.is_none());
+        assert!(Commands::parse("EXCLUDE TIMES 2").is_err());
     }
 
     #[test]
@@ -414,18 +602,5 @@ mod tests {
                 .messages
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn infinity_differs_from_a_finite_reference() {
-        let o = ExoOptions {
-            floor: 1e-10,
-            rel: 5.5e-6,
-            old_floor: false,
-            map: true,
-        };
-        assert!(differs(f64::INFINITY, 1.0, &o));
-        assert!(differs(0.0, f64::NEG_INFINITY, &o));
-        assert!(!differs(f64::INFINITY, f64::INFINITY, &o));
     }
 }

@@ -4,7 +4,7 @@
 
 //! Execution of test cases.
 
-use crate::compare::{CsvOptions, ExoOptions, Report, csvdiff, exodiff};
+use crate::compare::{Commands, CsvOptions, ExoOptions, Report, Tol, csvdiff, exodiff};
 use crate::spec::{Case, cases, shell_words};
 use mrs_core::{Error, Result};
 use rayon::prelude::*;
@@ -190,7 +190,21 @@ fn spec(file: &Path, cfg: &Config) -> Result<Vec<Record>> {
         .unwrap_or(Path::new(""));
     let dir = cfg.work.join(rel);
     let prefix = rel.to_string_lossy().replace("test/tests/", "");
-    let list = cases(&root);
+    let mut list = cases(&root);
+    // the nearest `testroot` file gives defaults
+    if let Some(f) = file
+        .ancestors()
+        .map(|d| d.join("testroot"))
+        .find(|f| f.is_file())
+    {
+        let defaults = mrs_hit::parse_file(&f)?;
+        for f in defaults.fields().filter(|f| f.name().starts_with("allow_")) {
+            for c in &mut list {
+                let v = c.params.entry(f.name().to_string());
+                v.or_insert_with(|| f.text().unwrap_or_default());
+            }
+        }
+    }
     let mut done: BTreeMap<String, bool> = BTreeMap::new();
     let mut out = Vec::new();
     let mut pending: Vec<&Case> = list.iter().collect();
@@ -287,7 +301,8 @@ const NUMBERS: [&str; 10] = [
     "min_threads",
     "max_threads",
 ];
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 13] = [
+    "allow_deprecated",
     "match_literal",
     "run_sim",
     "only_final_jacobian",
@@ -340,7 +355,9 @@ fn malformed(c: &Case) -> Option<String> {
         "RunException" => &["input", "expect_err"],
         _ => &["input"],
     };
-    let missing = need.iter().find(|k| c.list(k).is_empty());
+    // an empty input is meant: the case only uses the command line
+    let given = |k: &str| k == "input" && c.get(k).is_some();
+    let missing = need.iter().find(|k| c.list(k).is_empty() && !given(k));
     missing.map(|k| format!("the spec does not give '{k}'"))
 }
 
@@ -429,7 +446,7 @@ fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
         return (Outcome::Failed(e.to_string()), None);
     }
     let mut args = Vec::new();
-    if let Some(i) = c.get("input") {
+    if let Some(i) = c.get("input").filter(|i| !i.trim().is_empty()) {
         args.extend(["-i".to_string()]);
         args.extend(shell_words(i));
     }
@@ -452,6 +469,14 @@ fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
                 "skip",
             ];
             args.extend(only.map(String::from));
+        }
+    }
+    for (k, default, arg) in [
+        ("allow_warnings", true, "--error"),
+        ("allow_deprecated", true, "--error-deprecated"),
+    ] {
+        if !c.flag(k, default) && !args.iter().any(|a| a == arg) {
+            args.push(arg.into());
         }
     }
     if c.flag("allow_unused", false) {
@@ -562,11 +587,8 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
         if c.flag("match_literal", false) {
             return Ok(Some(text.contains(p)));
         }
-        let re = RegexBuilder::new(&python_regex(p))
-            .multi_line(true)
-            .dot_matches_new_line(true)
-            .build();
-        re.map(|r| Some(r.is_match(text)))
+        search(&python_regex(p), text)
+            .map(Some)
             .map_err(|e| format!("cannot read the pattern of {k}: {e}"))
     };
     for (k, present) in [
@@ -595,18 +617,29 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
     let (zero, rel) = (c.num("abs_zero", 1e-10), c.num("rel_err", 5.5e-6));
     match c.tester() {
         "Exodiff" => {
-            for k in ["custom_cmp", "exodiff_opts"] {
-                if c.get(k).is_some() {
-                    return Err(format!(
-                        "the exodiff option '{k}' is not supported by this runner"
-                    ));
+            let mut last = false;
+            let opts = c.list("exodiff_opts");
+            let mut opts = opts.iter().map(String::as_str);
+            while let Some(k) = opts.next() {
+                match k {
+                    // report more, or compare attributes that moose-rs does not write
+                    "-pedantic" | "-match_by_name" | "-show_all_diffs" => {}
+                    "-steps" if matches!(opts.next(), Some("last" | "-1::")) => last = true,
+                    _ => return Err(format!("the exodiff option '{k}' is not supported")),
                 }
             }
+            let commands = match c.get("custom_cmp") {
+                Some(f) => Some(Commands::read(&dir.join(f)).map_err(|e| e.to_string())?),
+                None => None,
+            };
             let o = ExoOptions {
-                floor: zero,
-                rel,
-                old_floor: c.flag("use_old_floor", false),
+                tol: Tol {
+                    old_floor: c.flag("use_old_floor", false),
+                    ..Tol::relative(rel, zero)
+                },
                 map: c.flag("map", true) && !c.flag("partial", false),
+                last,
+                commands,
             };
             for f in c.list("exodiff") {
                 add(exodiff(&gold.join(&f), &dir.join(&f), &o).map_err(|e| e.to_string())?);
@@ -692,6 +725,21 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
     Ok(all)
 }
 
+/// Searches with the flags of the TestHarness. Patterns with back-references or look-around need
+/// the backtracking engine, whose work is limited.
+fn search(pattern: &str, text: &str) -> std::result::Result<bool, String> {
+    let re = RegexBuilder::new(pattern)
+        .multi_line(true)
+        .dot_matches_new_line(true)
+        .build();
+    match re {
+        Ok(r) => Ok(r.is_match(text)),
+        Err(_) => fancy_regex::Regex::new(&format!("(?ms){pattern}"))
+            .and_then(|r| r.is_match(text))
+            .map_err(|e| e.to_string()),
+    }
+}
+
 /// Adapts a Python pattern: braces that are no repetition are literal there.
 fn python_regex(p: &str) -> String {
     let b: Vec<char> = p.chars().collect();
@@ -730,6 +778,12 @@ mod tests {
     fn capability_expressions() {
         assert!(capable("mumps") && capable("method=opt & !hpc"));
         assert!(!capable("vtk") && !capable("slepc") && !capable("mumps & vtk"));
+    }
+
+    #[test]
+    fn back_references() {
+        assert!(search(r"^(\w+) \1$", "x\nab ab\n").unwrap());
+        assert!(!search(r"^(\w+) \1$", "ab ac").unwrap());
     }
 
     #[test]

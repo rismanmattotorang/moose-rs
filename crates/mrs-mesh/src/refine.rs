@@ -86,14 +86,21 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
     Ok(out)
 }
 
-/// Affine map from the reference element to a child: `x -> offset + scale x`.
+/// Affine map from the reference element to a child: `x -> offset + sum_k x_k axes_k`.
 struct Child {
     offset: [f64; 3],
-    scale: f64,
+    axes: [[f64; 3]; 3],
 }
 impl Child {
+    fn scaled(offset: [f64; 3]) -> Self {
+        Self {
+            offset,
+            axes: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+        }
+    }
     fn map(&self, r: [f64; 3]) -> [f64; 3] {
-        std::array::from_fn(|k| self.offset[k] + self.scale * r[k])
+        let a = &self.axes;
+        std::array::from_fn(|k| self.offset[k] + a[0][k] * r[0] + a[1][k] * r[1] + a[2][k] * r[2])
     }
 }
 
@@ -112,27 +119,18 @@ fn children(t: ElemType) -> Result<Vec<Child>> {
                             -0.5
                         }
                     });
-                    Child { offset, scale: 0.5 }
+                    Child::scaled(offset)
                 })
                 .collect())
         }
-        // three corner triangles, and the middle one turned by half a turn
+        // three corner triangles, and the middle one with the vertices in libMesh's order
         ElemType::Tri3 => Ok(vec![
-            Child {
-                offset: [0.0; 3],
-                scale: 0.5,
-            },
+            Child::scaled([0.0; 3]),
+            Child::scaled([0.5, 0.0, 0.0]),
+            Child::scaled([0.0, 0.5, 0.0]),
             Child {
                 offset: [0.5, 0.0, 0.0],
-                scale: 0.5,
-            },
-            Child {
-                offset: [0.0, 0.5, 0.0],
-                scale: 0.5,
-            },
-            Child {
-                offset: [0.5, 0.5, 0.0],
-                scale: -0.5,
+                axes: [[0.0, 0.5, 0.0], [-0.5, 0.5, 0.0], [0.0; 3]],
             },
         ]),
         _ => Err(Error::not_ported(format!(

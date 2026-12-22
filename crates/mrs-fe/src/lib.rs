@@ -22,6 +22,8 @@ pub enum Family {
     Lagrange,
     /// Discontinuous complete polynomials in reference coordinates.
     Monomial,
+    /// One unknown for the whole domain: the constant function one.
+    Scalar,
 }
 
 /// Finite-element family and order.
@@ -41,6 +43,14 @@ impl FeType {
         order: 0,
     };
 
+    pub const SCALAR: Self = Self {
+        family: Family::Scalar,
+        order: 0,
+    };
+
+    pub fn is_scalar(self) -> bool {
+        self.family == Family::Scalar
+    }
     pub fn is_nodal(self) -> bool {
         self.family == Family::Lagrange
     }
@@ -53,7 +63,7 @@ impl FeType {
         match (self.family, self.order) {
             (Family::Lagrange, 1) => Some(t.linear()),
             (Family::Lagrange, 2) if !t.is_linear() || t == ElemType::Point => Some(t),
-            (Family::Monomial, 0..=2) => Some(t),
+            (Family::Monomial, 0..=2) | (Family::Scalar, _) => Some(t),
             _ => None,
         }
     }
@@ -61,6 +71,7 @@ impl FeType {
         let p = self.order as usize;
         match self.family {
             Family::Lagrange => self.support(t).map_or(0, ElemType::n_nodes),
+            Family::Scalar => 1,
             Family::Monomial => match t.dim() {
                 0 => 1,
                 1 => p + 1,
@@ -76,7 +87,7 @@ pub fn shape(fe: FeType, t: ElemType, i: usize, r: [f64; 3]) -> (f64, [f64; 3]) 
     let x: [Dual<3>; 3] = std::array::from_fn(|k| Dual::seed(r[k], k, 1.0));
     let v = match fe.family {
         Family::Lagrange => lagrange(fe.support(t).unwrap_or(t), i, x),
-        Family::Monomial => monomial(t.dim(), i, x),
+        Family::Monomial | Family::Scalar => monomial(t.dim(), i, x),
     };
     let mut d = v.d;
     d[t.dim()..].fill(0.0);

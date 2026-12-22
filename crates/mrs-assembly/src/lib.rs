@@ -21,7 +21,7 @@ use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
 use mrs_objects::{Ctx, Datum, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj};
 use rayon::prelude::*;
-use scatter::Shared;
+use scatter::{Shared, Wide};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -67,9 +67,15 @@ pub struct Physics {
     pub kernels: Vec<Term>,
     pub side_bcs: Vec<Term>,
     pub nodal_bcs: Vec<NodalTerm>,
+    /// Scalar kernels: evaluated once, of which only the source counts.
+    pub scalars: Vec<Term>,
+    /// Mass-lumped time derivatives: name, variable and blocks.
+    pub lumped: Vec<(String, usize, Vec<i32>)>,
     pub materials: Vec<MaterialTerm>,
     pub n_props: usize,
     pub coord: Coord,
+    /// Some object reads the time derivative of a gradient.
+    pub grad_dot: bool,
 }
 
 /// Solution vectors at which the problem is evaluated.
@@ -121,6 +127,17 @@ pub struct Assembler {
     fe_of: Vec<usize>,
     /// Sides of each element that carry an integrated condition: element -> (side, boundary).
     sides: Vec<Vec<(u8, i32)>>,
+}
+
+impl Coord {
+    /// Factor of the volume element at a point.
+    fn factor(self, x: &Point) -> f64 {
+        match self {
+            Self::Xyz => 1.0,
+            Self::Rz(r) => 2.0 * std::f64::consts::PI * x[r],
+            Self::Spherical => 4.0 * std::f64::consts::PI * x[0] * x[0],
+        }
+    }
 }
 
 /// Work space of one thread.
@@ -249,14 +266,14 @@ impl Assembler {
         }
         let (nq, nv, na) = (table.n_qp(), self.dofs.vars.len(), self.aux.vars.len());
         for (x, j) in s.geom.xyz.iter().zip(&mut s.geom.jxw) {
-            *j *= match ph.coord {
-                Coord::Xyz => 1.0,
-                Coord::Rz(r) => 2.0 * std::f64::consts::PI * x[r],
-                Coord::Spherical => 4.0 * std::f64::consts::PI * x[0] * x[0],
-            };
+            *j *= ph.coord.factor(x);
         }
         s.batch.resize(nq, nv, na, ph.n_props);
         s.batch.p.copy_from_slice(&s.geom.xyz);
+        s.batch.grad_dots.clear();
+        if ph.grad_dot {
+            s.batch.grad_dots.resize(nq * nv, [T::default(); 3]);
+        }
         if side.is_some() {
             s.batch.normals.copy_from_slice(&s.geom.normals);
         }
@@ -272,7 +289,7 @@ impl Assembler {
                 out.extend(basis[q * n..(q + 1) * n].iter().map(|(_, d)| {
                     let mut g = [0.0; 3];
                     for r in 0..dim {
-                        for j in 0..dim {
+                        for j in 0..3 {
                             g[j] += inv[r][j] * d[r];
                         }
                     }
@@ -313,6 +330,16 @@ impl Assembler {
                 }
                 if is_sol {
                     s.batch.vars[q * nv + v] = seeded(v, val, g, dot, st.dudot);
+                    if ph.grad_dot {
+                        let mut g = [0.0; 3];
+                        for (l, &d) in s.dofs.iter().enumerate() {
+                            for r in 0..3 {
+                                g[r] += dphi[q * n + l][r] * u_dot[d as usize];
+                            }
+                        }
+                        s.batch.grad_dots[q * nv + v] =
+                            std::array::from_fn(|k| T::seed(g[k], 4 * v + 1 + k, st.dudot));
+                    }
                 } else {
                     s.batch.aux[q * na + i] = VarQp {
                         v: val,
@@ -333,7 +360,9 @@ impl Assembler {
     }
 
     /// Element vector and matrix of all terms on element `e`, in `s.dofs`, `s.re` and `s.ke`.
-    fn element<T: Datum>(
+    /// With `ABS`, absolute values of all summands are added instead: the scale of the rounding
+    /// error of each entry (Proposition 6 of the report).
+    fn element<T: Datum, const ABS: bool>(
         &self,
         ph: &Physics,
         st: &State,
@@ -365,10 +394,10 @@ impl Assembler {
             .iter()
             .filter(|k| k.ids.contains(&block))
             .collect();
-        self.terms(ph, st, parts, e, None, &start, s, &kernels)?;
+        self.terms::<T, ABS>(ph, st, parts, e, None, &start, s, &kernels)?;
         for &(side, id) in &self.sides[e] {
             let bcs: Vec<&Term> = ph.side_bcs.iter().filter(|b| b.ids.contains(&id)).collect();
-            self.terms(ph, st, parts, e, Some(side as usize), &start, s, &bcs)?;
+            self.terms::<T, ABS>(ph, st, parts, e, Some(side as usize), &start, s, &bcs)?;
         }
         s.dofs.clear();
         for v in 0..nv {
@@ -377,7 +406,7 @@ impl Assembler {
         Ok(())
     }
 
-    fn terms<T: Datum>(
+    fn terms<T: Datum, const ABS: bool>(
         &self,
         ph: &Physics,
         st: &State,
@@ -420,8 +449,17 @@ impl Assembler {
                 let (src, flx) = (f.source.val(), f.flux.map(|x| x.val()));
                 for i in 0..na {
                     let g = &da[q * na + i];
-                    s.re[start[a] + i] += w
-                        * (ba[q * na + i].0 * src + g[0] * flx[0] + g[1] * flx[1] + g[2] * flx[2]);
+                    let t = [
+                        ba[q * na + i].0 * src,
+                        g[0] * flx[0],
+                        g[1] * flx[1],
+                        g[2] * flx[2],
+                    ];
+                    s.re[start[a] + i] += if ABS {
+                        w * (t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs())
+                    } else {
+                        w * (t[0] + t[1] + t[2] + t[3])
+                    };
                 }
                 if T::CAP == 0 {
                     continue;
@@ -445,12 +483,22 @@ impl Assembler {
                     for i in 0..na {
                         let (p, g) = (ba[q * na + i].0, &da[q * na + i]);
                         let l: [f64; 4] = std::array::from_fn(|k| {
-                            p * c[0][k] + g[0] * c[1][k] + g[1] * c[2][k] + g[2] * c[3][k]
+                            let t = [p * c[0][k], g[0] * c[1][k], g[1] * c[2][k], g[2] * c[3][k]];
+                            if ABS {
+                                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
+                            } else {
+                                t[0] + t[1] + t[2] + t[3]
+                            }
                         });
                         let row = (start[a] + i) * n + start[b];
                         for (j, ke) in s.ke[row..row + nb].iter_mut().enumerate() {
                             let (p, g) = (bb[q * nb + j].0, &db[q * nb + j]);
-                            *ke += l[0] * p + l[1] * g[0] + l[2] * g[1] + l[3] * g[2];
+                            let t = [l[0] * p, l[1] * g[0], l[2] * g[1], l[3] * g[2]];
+                            *ke += if ABS {
+                                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
+                            } else {
+                                t[0] + t[1] + t[2] + t[3]
+                            };
                         }
                     }
                 }
@@ -459,7 +507,7 @@ impl Assembler {
         Ok(())
     }
 
-    fn sweep<T: Datum>(
+    fn sweep<T: Datum, const ABS: bool>(
         &self,
         ph: &Physics,
         st: &State,
@@ -469,12 +517,24 @@ impl Assembler {
         values: &mut [f64],
     ) -> Result<()> {
         let (r, values) = (Shared::new(r), Shared::new(values));
+        let n = self.dofs.n_local;
         for color in &self.colors {
+            if n < self.dofs.n_dofs {
+                let wide = (color.par_iter().with_min_len(16))
+                    .map_init(Scratch::<T>::default, |s, &e| {
+                        self.element::<T, ABS>(ph, st, parts, e as usize, s)?;
+                        scatter::add(n, &s.dofs, &s.re, &s.ke, pattern, &r, &values);
+                        Ok(Wide::new(n, &s.dofs, &s.re, &s.ke))
+                    })
+                    .collect::<Result<Vec<Wide>>>()?;
+                wide.iter().for_each(|w| w.add(pattern, &r, &values));
+                continue;
+            }
             color.par_iter().with_min_len(16).try_for_each_init(
                 Scratch::<T>::default,
                 |s, &e| {
-                    self.element(ph, st, parts, e as usize, s)?;
-                    scatter::add(&s.dofs, &s.re, &s.ke, pattern, &r, &values);
+                    self.element::<T, ABS>(ph, st, parts, e as usize, s)?;
+                    scatter::add(n, &s.dofs, &s.re, &s.ke, pattern, &r, &values);
                     Ok::<(), Error>(())
                 },
             )?;
@@ -482,10 +542,90 @@ impl Assembler {
         Ok(())
     }
 
+    /// Adds the scalar kernels to `r` and, for a type with derivatives, to `j`.
+    fn scalar_kernels<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        r: &mut [f64],
+        mut j: Option<&mut Csr>,
+    ) {
+        if ph.scalars.is_empty() {
+            return;
+        }
+        let nv = self.dofs.vars.len();
+        let mut b = QpBatch::<T>::default();
+        b.resize(1, nv, self.aux.vars.len(), 0);
+        let scalar = |m: &DofMap, v: usize| {
+            let is = m.vars[v].fe.is_scalar();
+            if is { m.node_dof(v, 0) } else { None }
+        };
+        for v in 0..nv {
+            if let Some(d) = scalar(&self.dofs, v) {
+                b.vars[v] = seeded(v, st.u[d], [0.0; 3], st.u_dot[d], st.dudot);
+            }
+        }
+        for v in 0..self.aux.vars.len() {
+            if let Some(d) = scalar(&self.aux, v) {
+                b.aux[v] = VarQp {
+                    v: st.aux[d],
+                    grad: [0.0; 3],
+                    dot: st.aux_dot[d],
+                };
+            }
+        }
+        for t in (ph.scalars.iter()).filter(|t| if t.time { parts.time } else { parts.other }) {
+            let Some(row) = scalar(&self.dofs, t.var) else {
+                continue;
+            };
+            let mut f = [Flux::default()];
+            T::weak(&*t.obj, &st.ctx, &b, &mut f);
+            let sized = |x: f64| if ABS { x.abs() } else { x };
+            r[row] += sized(f[0].source.val());
+            let Some(j) = j.as_deref_mut() else { continue };
+            for w in 0..nv {
+                if let Some(k) = scalar(&self.dofs, w).and_then(|c| j.find(row, c)) {
+                    j.val[k] += sized(f[0].source.d(4 * w));
+                }
+            }
+        }
+    }
+
     /// Residual without nodal conditions.
     pub fn residual(&self, ph: &Physics, st: &State, parts: Parts, r: &mut [f64]) -> Result<()> {
         r.fill(0.0);
-        self.sweep::<f64>(ph, st, parts, r, (&[], &[]), &mut [])
+        self.sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
+        self.scalar_kernels::<f64, false>(ph, st, parts, r, None);
+        Ok(())
+    }
+
+    /// Integrals of the test functions of a variable over some blocks, element by element.
+    pub fn lumped_mass(&self, ph: &Physics, var: usize, blocks: &[i32]) -> Vec<(usize, f64)> {
+        let (mut geom, mut coords, mut d) = (QpGeom::default(), Vec::new(), Vec::new());
+        let mut out = Vec::new();
+        for e in 0..self.mesh.n_elems() {
+            if !blocks.contains(&self.mesh.subdomain[e]) {
+                continue;
+            }
+            d.clear();
+            self.dofs.elem_dofs(&self.mesh, var, e, &mut d);
+            let tables = &self.tables[&self.mesh.types[e]];
+            let basis = &tables.basis[self.fe_of[var]][0];
+            coords.clear();
+            coords.extend((self.mesh.elem(e).iter()).map(|&n| self.mesh.nodes[n as usize]));
+            // an inverted element is reported by the assembly
+            if d.is_empty() || !tables.geo[0].reinit(&coords, &mut geom) {
+                continue;
+            }
+            for (i, &row) in d.iter().enumerate() {
+                let m = (geom.jxw.iter().zip(&geom.xyz).enumerate())
+                    .map(|(q, (w, x))| w * ph.coord.factor(x) * basis[q * d.len() + i].0)
+                    .sum();
+                out.push((row as usize, m));
+            }
+        }
+        out
     }
 
     /// Residual and exact Jacobian without nodal conditions.
@@ -497,19 +637,49 @@ impl Assembler {
         r: &mut [f64],
         j: &mut Csr,
     ) -> Result<()> {
+        self.jacobian_as::<false>(ph, st, parts, r, j)
+    }
+
+    /// Sums of the absolute values of all summands of the residual and the Jacobian. Two
+    /// implementations may differ by a small multiple of the rounding unit times these.
+    pub fn scales(&self, ph: &Physics, st: &State, r: &mut [f64], j: &mut Csr) -> Result<()> {
+        self.jacobian_as::<true>(ph, st, Parts::ALL, r, j)
+    }
+
+    fn jacobian_as<const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        r: &mut [f64],
+        j: &mut Csr,
+    ) -> Result<()> {
         r.fill(0.0);
         j.val.fill(0.0);
-        let Csr { ptr, col, val } = j;
-        let pattern = (&ptr[..], &col[..]);
         match self.dofs.vars.len() {
-            0..=1 => self.sweep::<Dual<4>>(ph, st, parts, r, pattern, val),
-            2 => self.sweep::<Dual<8>>(ph, st, parts, r, pattern, val),
-            3..=4 => self.sweep::<Dual<16>>(ph, st, parts, r, pattern, val),
-            5..=8 => self.sweep::<Dual<32>>(ph, st, parts, r, pattern, val),
+            0..=1 => self.jacobian_with::<Dual<4>, ABS>(ph, st, parts, r, j),
+            2 => self.jacobian_with::<Dual<8>, ABS>(ph, st, parts, r, j),
+            3..=4 => self.jacobian_with::<Dual<16>, ABS>(ph, st, parts, r, j),
+            5..=8 => self.jacobian_with::<Dual<32>, ABS>(ph, st, parts, r, j),
+            9..=16 => self.jacobian_with::<Dual<64>, ABS>(ph, st, parts, r, j),
             n => Err(Error::not_ported(format!(
-                "problems with {n} coupled variables need a derivative capacity above 32"
+                "problems with {n} coupled variables need a derivative capacity above 64"
             ))),
         }
+    }
+
+    fn jacobian_with<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        r: &mut [f64],
+        j: &mut Csr,
+    ) -> Result<()> {
+        let Csr { ptr, col, val } = j;
+        self.sweep::<T, ABS>(ph, st, parts, r, (ptr, col), val)?;
+        self.scalar_kernels::<T, ABS>(ph, st, parts, r, Some(j));
+        Ok(())
     }
 
     /// Values of all variables at a node; zero where a variable has no degree of freedom.
@@ -523,7 +693,7 @@ impl Assembler {
         vars.clear();
         aux.clear();
         let nodal = |m: &DofMap, v: usize| {
-            if m.vars[v].fe.is_nodal() {
+            if m.vars[v].fe.is_nodal() || m.vars[v].fe.is_scalar() {
                 m.node_dof(v, node)
             } else {
                 None
@@ -545,12 +715,26 @@ impl Assembler {
         }));
     }
 
-    /// Replaces the rows of nodal boundary conditions in the residual and the Jacobian.
-    pub fn nodal_bcs(&self, ph: &Physics, st: &State, r: &mut [f64], mut j: Option<&mut Csr>) {
-        let (mut vars, mut aux) = (Vec::<VarQp<Dual<32>>>::new(), Vec::new());
-        for bc in &ph.nodal_bcs {
-            for b in &bc.boundaries {
-                for &n in self.mesh.node_sets.get(b).into_iter().flatten() {
+    /// Replaces the rows of nodal boundary conditions in the residual and the Jacobian. At a
+    /// node of several boundaries the one with the largest number wins, as in MOOSE.
+    pub fn nodal_bcs(&self, ph: &Physics, st: &State, r: &mut [f64], j: Option<&mut Csr>) {
+        match (&j, self.dofs.vars.len()) {
+            (None, _) => self.nodal_with::<f64>(ph, st, r, j),
+            (_, 0..=4) => self.nodal_with::<Dual<16>>(ph, st, r, j),
+            _ => self.nodal_with::<Dual<64>>(ph, st, r, j),
+        }
+    }
+    fn nodal_with<T: Datum>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        r: &mut [f64],
+        mut j: Option<&mut Csr>,
+    ) {
+        let (mut vars, mut aux) = (Vec::<VarQp<T>>::new(), Vec::new());
+        for (b, nodes) in &self.mesh.node_sets {
+            for bc in ph.nodal_bcs.iter().filter(|bc| bc.boundaries.contains(b)) {
+                for &n in nodes {
                     let Some(row) = self.dofs.node_dof(bc.var, n) else {
                         continue;
                     };
@@ -561,17 +745,19 @@ impl Assembler {
                         vars: &vars,
                         aux: &aux,
                         props: &[],
+                        grad_dots: &[],
                     };
                     let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
-                    r[row] = v.v;
+                    r[row] = v.val();
                     let Some(j) = j.as_deref_mut() else { continue };
                     j.val[j.ptr[row]..j.ptr[row + 1]].fill(0.0);
                     for w in 0..self.dofs.vars.len() {
-                        if !self.dofs.vars[w].fe.is_nodal() {
+                        let fe = self.dofs.vars[w].fe;
+                        if !fe.is_nodal() && !fe.is_scalar() {
                             continue;
                         }
                         if let Some(k) = self.dofs.node_dof(w, n).and_then(|c| j.find(row, c)) {
-                            j.val[k] = v.d[4 * w];
+                            j.val[k] = v.d(4 * w);
                         }
                     }
                 }
@@ -579,11 +765,11 @@ impl Assembler {
         }
     }
 
-    /// Writes the values of preset conditions into `u`.
+    /// Writes the values of preset conditions into `u`, in the order of `nodal_bcs`.
     pub fn preset(&self, ph: &Physics, ctx: &Ctx, u: &mut [f64]) {
-        for bc in &ph.nodal_bcs {
-            for b in &bc.boundaries {
-                for &n in self.mesh.node_sets.get(b).into_iter().flatten() {
+        for (b, nodes) in &self.mesh.node_sets {
+            for bc in ph.nodal_bcs.iter().filter(|bc| bc.boundaries.contains(b)) {
+                for &n in nodes {
                     let value = bc.obj.preset_value(ctx, &self.mesh.nodes[n as usize]);
                     if let (Some(d), Some(v)) = (self.dofs.node_dof(bc.var, n), value) {
                         u[d] = v;

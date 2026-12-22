@@ -13,4 +13,4 @@ mod run;
 mod spec;
 
 pub use run::{Config, Outcome, Record, run};
-pub use spec::{Case, cases};
+pub use spec::{Case, cases, shell_words};

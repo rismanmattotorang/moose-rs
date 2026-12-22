@@ -192,6 +192,12 @@ fn problem() -> InputParameters {
             "Whether to check that blocks and variables have kernels",
         )
         .def(
+            "material_coverage_check",
+            Ty::Enum("FALSE TRUE OFF ON SKIP_LIST ONLY_LIST"),
+            "TRUE",
+            "Whether every block must have a material when one has",
+        )
+        .def(
             "skip_nl_system_check",
             Ty::Bool,
             false,
@@ -200,7 +206,6 @@ fn problem() -> InputParameters {
         .ignored(&[
             "error_on_jacobian_nonzero_reallocation",
             "use_hash_table_matrix_assembly",
-            "material_coverage_check",
             "previous_nl_solution_required",
             "boundary_restricted_node_integrity_check",
             "boundary_restricted_elem_integrity_check",
@@ -351,10 +356,9 @@ fn transient_params() -> InputParameters {
 }
 
 pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
-    let node = r
-        .root
-        .find("Executioner")
-        .ok_or_else(|| Error::input("missing required block [Executioner]"))?;
+    let node = r.root.find("Executioner").ok_or_else(|| {
+        Error::input("\"Executioner\" does not exist: the input has no [Executioner] block")
+    })?;
     let class = node.str("type").ok_or_else(|| {
         Error::input("missing required parameter 'Executioner/type'").at(&node.loc)
     })?;
@@ -387,6 +391,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             "Quadrature" => quadrature = quadrature_block(r, s, &path)?,
             "TimeStepper" => stepper = Some(time_stepper(r, s, &path, env)?),
             "TimeIntegrator" => {
+                if p.is_set("scheme") {
+                    return Err(Error::input("You cannot specify time_scheme in the Executioner and independently add a TimeIntegrator.").at(&s.loc));
+                }
                 let t = class.unwrap_or_default();
                 scheme = Some(match t.as_str() {
                     "ImplicitEuler" => Scheme::ImplicitEuler,
@@ -422,12 +429,15 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             }
         };
         let (start, end) = (p.real("start_time")?, p.real("end_time")?);
+        // SetupTimeStepperAction: without a step size, the steps fill the interval
+        let dt = if !p.is_set("dt") && p.is_set("num_steps") && p.is_set("end_time") {
+            (end - start) / p.uint("num_steps")? as f64
+        } else {
+            p.real("dt")?
+        };
         Executioner::Transient(Transient {
             scheme,
-            stepper: stepper.unwrap_or(Stepper::Constant {
-                dt: p.real("dt")?,
-                growth: 2.0,
-            }),
+            stepper: stepper.unwrap_or(Stepper::Constant { dt, growth: 2.0 }),
             start,
             end,
             num_steps: p.uint("num_steps")?,
@@ -454,7 +464,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
     if let Some(block) = r.root.find("Preconditioning") {
         let active = r.active(block)?;
         if active.len() > 1 {
-            return Err(Error::input("only one preconditioner may be active").at(&block.loc));
+            return Err(Error::input("More than one active Preconditioner detected").at(&block.loc));
         }
         for s in active {
             let path = format!("Preconditioning/{}", s.name());
@@ -494,7 +504,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             }
         };
     }
-    apply_petsc(&options.petsc, &mut solver);
+    apply_petsc(&options.petsc, &mut solver)?;
     Ok(Run {
         executioner,
         solver,
@@ -523,13 +533,12 @@ fn petsc_block(p: &InputParameters, s: &mut SolverOptions) -> Result<()> {
         .map(|n| (n, None))
         .collect();
     all.extend(n.into_iter().zip(v.into_iter().map(Some)));
-    apply_petsc(&all, s);
-    Ok(())
+    apply_petsc(&all, s)
 }
 
 /// Options with an effect on results are applied. The others select or tune PETSc solvers;
 /// moose-rs solves the same linear systems to a tighter tolerance, so they have no effect.
-fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) {
+fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) -> Result<()> {
     let mut ksp_only = false;
     for (n, v) in options {
         let v = v.as_deref().unwrap_or("");
@@ -540,6 +549,12 @@ fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) {
             ("-snes_test_jacobian", _) if s.jacobian_test == JacobianTest::Off => {
                 s.jacobian_test = JacobianTest::Solve;
             }
+            ("-pc_svd_monitor", _) => {
+                return Err(Error::not_ported(
+                    "the report of singular values (-pc_svd_monitor) is not ported yet",
+                ));
+            }
+            ("-ksp_converged_reason", _) => s.linear_reason = true,
             ("-snes_force_iteration", _) => s.force_iteration = true,
             ("-snes_type", "test") => s.jacobian_test = JacobianTest::Only,
             ("-snes_type", "ksponly") => ksp_only = true,
@@ -556,6 +571,7 @@ fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) {
             s.jacobian_test = JacobianTest::Only;
         }
     }
+    Ok(())
 }
 
 fn time_stepper(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Stepper> {
@@ -736,11 +752,12 @@ fn object_params(class: &str) -> InputParameters {
             Ty::Strs,
             "Variables and postprocessors NOT to output",
         )
-        .ignored(&[
+        .opt(
             "execute_scalars_on",
-            "execute_system_information_on",
-            "control_tags",
-        ])
+            Ty::Strs,
+            "Control the output of scalar variables",
+        )
+        .ignored(&["execute_system_information_on", "control_tags"])
         .unported(&[
             "start_time",
             "end_time",
@@ -843,6 +860,16 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
         }
         if p.is_set("hide") {
             o.hide = p.strs("hide");
+        }
+        if p.declares("execute_scalars_on") && p.is_set("execute_scalars_on") {
+            let given = p.strs("execute_scalars_on");
+            if given.iter().any(|w| !w.eq_ignore_ascii_case("none")) {
+                return Err(Error::not_ported(
+                    "separate times for the output of scalar variables are not ported yet",
+                )
+                .at(p.loc_of("execute_scalars_on")));
+            }
+            o.scalars = false;
         }
         Ok(())
     };

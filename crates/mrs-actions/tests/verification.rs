@@ -286,14 +286,25 @@ fn jacobian_agrees_with_differences_of_the_residual() {
 
 #[test]
 fn results_do_not_depend_on_the_thread_count() {
-    let text = COUPLED.replace("ADVacuumBC", "VacuumBC");
+    let field = COUPLED.replace("ADVacuumBC", "VacuumBC");
+    // every element adds to the row of the scalar variable
+    let scalar = field.clone()
+        + "[Variables]\n[l]\nfamily=SCALAR\n[]\n[]
+        [Kernels]\n[m]\ntype=ADScalarLMKernel\nvariable=u\nkappa=l\npp_name=area\nvalue=1.3\n[]\n[]
+        [ScalarKernels]\n[n]\ntype=NullScalarKernel\nvariable=l\n[]\n[]
+        [Postprocessors]\n[area]\ntype=VolumePostprocessor\nexecute_on=INITIAL\n[]\n[]";
+    for text in [&field, &scalar] {
+        same_on_all_threads(text);
+    }
+}
+fn same_on_all_threads(text: &str) {
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .expect("pool");
         pool.install(|| {
-            let (mut p, e) = build(&text).expect("valid input");
+            let (mut p, e) = build(text).expect("valid input");
             p.run(&e).expect("converges");
             p.fields.u.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
         })

@@ -9,7 +9,7 @@ use crate::solve::System;
 use crate::{Exec, Problem};
 use mrs_assembly::Parts;
 use mrs_core::{Error, Result};
-use mrs_objects::FunctionRef;
+use mrs_objects::{FunctionRef, General, Postprocessor};
 
 pub enum Executioner {
     Steady(Steady),
@@ -70,7 +70,29 @@ fn relative_change(new: &[f64], old: &[f64]) -> f64 {
 
 impl Problem {
     pub fn run(&mut self, ex: &Executioner) -> Result<()> {
-        self.fields.pps = vec![0.0; self.pps.len()];
+        // the value a postprocessor has before it first runs
+        let start: Vec<f64> = (self.pps.iter())
+            .map(|p| match p.obj {
+                Postprocessor::General(General::Receiver { value, .. }) => value,
+                _ => 0.0,
+            })
+            .collect();
+        let old = (self.pps.iter().zip(&start))
+            .map(|(p, &v)| match p.obj {
+                Postprocessor::General(General::Receiver { old: false, .. }) => 0.0,
+                _ => v,
+            })
+            .collect();
+        self.fields.pps = start;
+        self.fields.pps_old = old;
+        self.fields.pps_older = self.fields.pps_old.clone();
+        self.fields.memory = (self.pps.iter())
+            .map(|p| match p.obj {
+                Postprocessor::General(General::TimeExtreme { how, .. }) => [how.start(), 0.0],
+                _ => [0.0, -1.0],
+            })
+            .collect();
+        self.fields.failures = 0;
         match ex {
             Executioner::Steady(s) => self.steady(s),
             Executioner::Transient(t) => self.transient(t),
@@ -78,9 +100,16 @@ impl Problem {
     }
 
     fn initial(&mut self) -> Result<()> {
+        self.start()?;
+        self.output(Exec::INITIAL)
+    }
+
+    /// Initial conditions and the objects that run on `INITIAL`.
+    fn start(&mut self) -> Result<()> {
         self.apply_ics()?;
         self.execute(Exec::INITIAL)?;
-        self.output(Exec::INITIAL)
+        self.fields.pps_initial = self.fields.pps.clone();
+        Ok(())
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -95,13 +124,26 @@ impl Problem {
                 k.name
             )));
         }
+        if let Some((n, _, _)) = self.physics.lumped.first() {
+            return Err(Error::input(format!(
+                "Vector tag 'TIME' does not exist: '{n}' is a time kernel in a steady state simulation"
+            )));
+        }
+        for p in &self.pps {
+            if let Postprocessor::General(General::Failures { .. }) = p.obj {
+                return Err(Error::input(format!(
+                    "The following error occurred in the Postprocessor '{}' of type NumFailedTimeSteps.\n\nProblem is not transient, and will not calculate timesteps.",
+                    p.name
+                )));
+            }
+        }
         self.fields.t = s.time;
-        self.apply_ics()?;
-        self.execute(Exec::INITIAL)?;
+        self.start()?;
         self.fields.t = 0.0;
         self.output(Exec::INITIAL)?;
         self.fields.t = s.time;
         self.fields.step = 1;
+        self.fields.keep_pps();
         self.execute(Exec::TIMESTEP_BEGIN)?;
         let sys = System {
             dot: [0.0; 3],
@@ -116,8 +158,10 @@ impl Problem {
         self.fields.t = 1.0;
         self.output(Exec::TIMESTEP_END)?;
         self.fields.t = s.time;
+        // upstream has advanced its counter past the only step by now
+        self.fields.step = 2;
         self.execute(Exec::FINAL)?;
-        self.fields.t = 1.0;
+        self.fields.t = 2.0;
         self.output(Exec::FINAL)
     }
 
@@ -176,6 +220,7 @@ impl Problem {
                 f.u_old.clone_from(&f.u);
                 f.aux_older.clone_from(&f.aux_old);
                 f.aux_old.clone_from(&f.aux);
+                f.keep_pps();
             } else {
                 if x.abort_on_solve_fail {
                     self.say("Aborting as solve did not converge and input selected to abort");
@@ -242,6 +287,7 @@ impl Problem {
             let sys = self.system(x.scheme, dt, dt_old, &old);
             converged = self.newton(&sys)?;
             if !converged {
+                self.fields.failures += 1;
                 self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
                 continue;
             }

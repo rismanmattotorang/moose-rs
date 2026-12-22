@@ -398,7 +398,9 @@ fn read(r: &Reader, node: &Node, class: &str, path: &str) -> Result<InputParamet
 /// Builds the mesh and its coordinate system.
 pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
     let Some(block) = r.root.find("Mesh") else {
-        return Err(Error::input("missing required block [Mesh]"));
+        return Err(Error::input(
+            "No mesh file was supplied and no generation block was provided",
+        ));
     };
     let generators = r.active(block)?;
     let given = block.str("type");
@@ -412,11 +414,7 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
     if levels > 10 {
         return Err(p.err("uniform_refine", "more than 10 levels of refinement"));
     }
-    for n in [
-        "second_order",
-        "construct_side_list_from_node_list",
-        "build_all_side_lowerd_mesh",
-    ] {
+    for n in ["build_all_side_lowerd_mesh"] {
         if p.bool(n)? {
             return Err(Error::not_ported(format!("'Mesh/{n}' is not ported yet")).at(p.loc_of(n)));
         }
@@ -432,19 +430,28 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         "FileMesh" => read_file(r, &p)?,
         _ => chain(r, &generators, p.get("final_generator"))?,
     };
-    let pairs = |ids: &str, names: &str| -> Result<Vec<(i32, String)>> {
+    let pairs = |ids: &str, names: &str, of: &str| -> Result<Vec<(i32, String)>> {
         let (i, n) = (p.ints(ids)?, p.strs(names));
         if i.len() != n.len() {
             return Err(p.err(
                 ids,
-                "You must supply the same number of ids and names parameters",
+                format_args!("You must supply the same number of {of} ids and names parameters"),
             ));
         }
         Ok(i.into_iter().map(|i| i as i32).zip(n).collect())
     };
-    m.block_names.extend(pairs("block_id", "block_name")?);
+    m.block_names
+        .extend(pairs("block_id", "block_name", "block")?);
     m.boundary_names
-        .extend(pairs("boundary_id", "boundary_name")?);
+        .extend(pairs("boundary_id", "boundary_name", "boundary")?);
+    if p.bool("construct_side_list_from_node_list")? {
+        modify::side_sets_from_node_sets(&mut m);
+    }
+    m.node_sets_from_side_sets();
+    if p.bool("second_order")? {
+        m = modify::second_order(&m);
+        m.node_sets_from_side_sets();
+    }
     for _ in 0..levels {
         m = modify::refine(&m, |t, i, x| mrs_fe::geometric(t, i, x).0)
             .map_err(|e| e.at(p.loc_of("uniform_refine")))?;
@@ -463,6 +470,13 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
             .at(p.loc_of("coord_type")));
         }
     };
+    if let (Coord::Rz(_), Some(e)) = (&coord, m.types.iter().position(|t| t.dim() == 3)) {
+        return Err(Error::input(format!(
+            "An RZ coordinate system was requested for subdomain {} which contains 3D elements",
+            m.subdomain[e]
+        ))
+        .at(p.loc_of("coord_type")));
+    }
     Ok((m, coord))
 }
 

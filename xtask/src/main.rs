@@ -4,6 +4,7 @@ mod corpus;
 mod parity;
 mod plan;
 mod registry;
+mod system;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         ["corpus", "compare-hit", hit] => corpus::compare_with_upstream(hit),
         ["registry", "scan"] => registry::scan(),
         ["parity", "schema", upstream, ours] => parity::schema(upstream, ours),
+        ["parity", "system", dirs @ ..] => system::compare(dirs),
         ["parity", reports @ ..] => parity::track(reports),
         ["plan", rest @ ..] => plan::plan(rest),
         ["oracle", "build", stages @ ..] => {
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
                  registry scan           regenerate the table of upstream object names\n\
                  parity REPORT..         write docs/PARITY.md from runner reports; fail on new failures\n\
                  parity schema UP OURS   compare `moose_test-opt --json` with `moose-rs --json`\n\
+                 parity system DIR..     compare residuals and Jacobians with the reference build\n\
                  plan [--top N]          rank the next port bundles\n\
                  oracle build [stage..]  build the pinned upstream MOOSE into ./oracle"
             );

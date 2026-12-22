@@ -13,19 +13,21 @@
 mod aux;
 mod bcs;
 mod build;
+mod fields;
 mod functions;
 mod ics;
 mod kernels;
 mod materials;
 mod postprocessors;
+mod scalars;
 mod testapp;
 
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Props, common_params, find_class, registry,
+    Base, Build, Builder, Class, EXEC, Env, Field, Props, common_params, find_class, registry,
 };
 pub use functions::{Constant, Function, FunctionRef, inline_function};
 pub use ics::Ic;
-pub use postprocessors::{General, Postprocessor, PpRef, Reduce, Sampler};
+pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 
 use mrs_ad::{Dual, Scalar};
 use mrs_mesh::Point;
@@ -38,6 +40,12 @@ pub struct Ctx<'a> {
     pub step: usize,
     /// Latest postprocessor values, indexed by [`PpRef::Slot`].
     pub pps: &'a [f64],
+    /// Postprocessor values at the end of the previous step, of the one before, and at the start.
+    pub pps_old: &'a [f64],
+    pub pps_older: &'a [f64],
+    pub pps_initial: &'a [f64],
+    /// Values of the scalar unknowns and of the scalar auxiliary variables.
+    pub scalars: [&'a [f64]; 2],
 }
 
 /// A field variable at a point.
@@ -66,6 +74,8 @@ pub struct Qp<'a, T> {
     pub vars: &'a [VarQp<T>],
     pub aux: &'a [VarQp<f64>],
     pub props: &'a [T],
+    /// Time derivatives of the gradients of the unknowns; empty unless an object asked for them.
+    pub grad_dots: &'a [[T; 3]],
 }
 
 impl<T: Scalar> Qp<'_, T> {
@@ -91,6 +101,15 @@ impl<T: Scalar> Qp<'_, T> {
             Coupled::Sol(i) => self.vars[i].dot,
             Coupled::Aux(i) => T::cst(self.aux[i].dot),
             Coupled::Const(_) => T::default(),
+        }
+    }
+    /// Time derivative of the gradient; the object must have been built with
+    /// [`Build::grad_dot`].
+    #[inline(always)]
+    pub fn grad_dot(&self, c: Coupled) -> [T; 3] {
+        match c {
+            Coupled::Sol(i) => self.grad_dots[i],
+            _ => [T::default(); 3],
         }
     }
     #[inline(always)]
@@ -177,6 +196,7 @@ pub struct QpBatch<T> {
     pub vars: Vec<VarQp<T>>,
     pub aux: Vec<VarQp<f64>>,
     pub props: Vec<T>,
+    pub grad_dots: Vec<[T; 3]>,
 }
 
 impl<T: Scalar> QpBatch<T> {
@@ -207,6 +227,11 @@ impl<T: Scalar> QpBatch<T> {
             vars: &self.vars[q * self.n_vars..(q + 1) * self.n_vars],
             aux: &self.aux[q * self.n_aux..(q + 1) * self.n_aux],
             props: &self.props[q * self.n_props..(q + 1) * self.n_props],
+            grad_dots: if self.grad_dots.is_empty() {
+                &[]
+            } else {
+                &self.grad_dots[q * self.n_vars..(q + 1) * self.n_vars]
+            },
         }
     }
 }
@@ -271,4 +296,4 @@ macro_rules! object_safe {
         })*
     };
 }
-object_safe!(real: f64, d4: Dual<4>, d8: Dual<8>, d16: Dual<16>, d32: Dual<32>);
+object_safe!(real: f64, d4: Dual<4>, d8: Dual<8>, d16: Dual<16>, d32: Dual<32>, d64: Dual<64>);

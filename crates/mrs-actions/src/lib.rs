@@ -10,20 +10,23 @@
 
 pub mod graph;
 mod mesh;
+mod periodic;
 mod run;
 mod schema;
 
 pub use schema::{ported_classes, schema};
 
 use mrs_assembly::{Assembler, MaterialTerm, NodalTerm, Physics, Term};
-use mrs_core::{Error, Result};
+use mrs_core::{Error, ErrorKind, Result};
 use mrs_dof::{DofMap, VarSpec};
 use mrs_exec::{AuxTerm, Exec, Executioner, IcTerm, PpTerm, Problem};
 use mrs_fe::{Family, FeType};
 use mrs_hit::Node;
 use mrs_mesh::Mesh;
-use mrs_objects::{Base, Build, Builder, Coupled, Env, find_class};
+use mrs_objects::WeakObj;
+use mrs_objects::{Base, Build, Builder, Coupled, Env, Field, find_class};
 use mrs_params::{InputParameters, unknown_object};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,6 +38,9 @@ pub struct Options {
     pub refinements: usize,
     /// Accept unused parameters.
     pub allow_unused: bool,
+    /// Treat warnings, or uses of deprecated input, as errors.
+    pub error_on_warning: bool,
+    pub error_on_deprecated: bool,
 }
 
 /// Access to the input tree with the context that parameters need.
@@ -43,6 +49,8 @@ pub(crate) struct Reader<'a> {
     pub dir: PathBuf,
     pub refinements: usize,
     pub allow_unused: bool,
+    /// Unused parameters. They are reported last, so that other errors come first, as in MOOSE.
+    pub unused: RefCell<Vec<Error>>,
 }
 
 impl<'a> Reader<'a> {
@@ -89,10 +97,31 @@ impl<'a> Reader<'a> {
     pub fn read(&self, p: &mut InputParameters, block: &Node, path: &str) -> Result<()> {
         if self.allow_unused {
             let mut b = block.clone();
+            for f in b.fields().filter(|f| !p.declares(f.name())) {
+                if !matches!(f.name(), "type" | "active" | "inactive") {
+                    println!("*** Warning ***\nunused parameter '{path}/{}'\n", f.name());
+                }
+            }
             b.children.retain(|c| !c.is_field() || p.declares(c.name()));
             return p.read(&b, path, self.root.find("GlobalParams"));
         }
-        p.read(block, path, self.root.find("GlobalParams"))
+        p.path = path.to_string();
+        let known = |n: &str| p.declares(n) || matches!(n, "type" | "active" | "inactive");
+        let mut stray = Vec::new();
+        for f in block.fields().filter(|f| !known(f.name())) {
+            let e = p.unused(f.name(), &f.loc);
+            if e.kind == ErrorKind::NotPorted {
+                return Err(e);
+            }
+            stray.push(e);
+        }
+        if stray.is_empty() {
+            return p.read(block, path, self.root.find("GlobalParams"));
+        }
+        let mut b = block.clone();
+        b.children.retain(|c| !c.is_field() || known(c.name()));
+        self.unused.borrow_mut().append(&mut stray);
+        p.read(&b, path, self.root.find("GlobalParams"))
     }
 
     /// Reads a block that has no class.
@@ -110,10 +139,8 @@ impl<'a> Reader<'a> {
             for b in self.active(block)? {
                 let path = format!("{name}/{}", b.name());
                 if name == "BCs" && b.name() == "Periodic" {
-                    return Err(Error::not_ported(
-                        "periodic boundary conditions are not ported yet",
-                    )
-                    .at(&b.loc));
+                    // read by `periodic::read`
+                    continue;
                 }
                 let class = b.str("type").ok_or_else(|| {
                     Error::input(format!("missing required parameter '{path}/type'")).at(&b.loc)
@@ -134,7 +161,10 @@ impl<'a> Reader<'a> {
 
     /// Residual objects fill the default vectors and matrices; other tags are not ported.
     fn check_tags(&self, c: &mrs_objects::Class, p: &InputParameters) -> Result<()> {
-        if !matches!(c.base, Base::Kernel | Base::IntegratedBc | Base::NodalBc) {
+        if !matches!(
+            c.base,
+            Base::Kernel | Base::IntegratedBc | Base::NodalBc | Base::ScalarKernel
+        ) {
             return Ok(());
         }
         let kind = if c.time { "TIME" } else { "NONTIME" };
@@ -156,10 +186,10 @@ impl<'a> Reader<'a> {
             }
             let tags: Vec<String> = p.strs(param).iter().map(|t| t.to_uppercase()).collect();
             if tags.is_empty() && param == "vector_tags" {
-                let k = if c.base == Base::Kernel {
-                    "Kernel"
-                } else {
-                    "BC"
+                let k = match c.base {
+                    Base::Kernel => "Kernel",
+                    Base::ScalarKernel => "ScalarKernel",
+                    _ => "BC",
                 };
                 return Err(p.obj_err(format_args!(
                     "MUST provide at least one vector_tag for {k}: {}",
@@ -185,7 +215,7 @@ impl<'a> Reader<'a> {
         let c = find_class(class).ok_or_else(|| unknown_object(class, block, &b.loc))?;
         if !bases.contains(&c.base) {
             return Err(
-                Error::input(format!("'{class}' cannot be used in the [{block}] block")).at(&b.loc),
+                Error::input(format!("Task {block} is not registered to build {} derived objects: '{class}' cannot be used in the [{block}] block", c.base.name())).at(&b.loc),
             );
         }
         let mut p = c.params();
@@ -215,7 +245,9 @@ struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 17] = [
+const BLOCKS: [&str; 19] = [
+    "ScalarKernels",
+    "AuxScalarKernels",
     "GlobalParams",
     "Mesh",
     "Variables",
@@ -245,6 +277,14 @@ pub fn build(
 ) -> Result<(Problem, Executioner)> {
     for s in root.sections() {
         let empty = s.sections().next().is_none() && s.fields().next().is_none();
+        if s.name() == "DeprecatedBlock" {
+            // syntax of the test application that only exists to be refused
+            return Err(Error::input(format!(
+                "Input file block '{}' has been deprecated.",
+                s.name()
+            ))
+            .at(&s.loc));
+        }
         if s.name() == "NodalNormals" {
             return Err(
                 Error::not_ported("the [NodalNormals] system is not ported yet").at(&s.loc),
@@ -254,7 +294,6 @@ pub fn build(
             let known = matches!(
                 s.name(),
                 "Adaptivity"
-                    | "AuxScalarKernels"
                     | "Bounds"
                     | "Constraints"
                     | "Contact"
@@ -264,6 +303,8 @@ pub fn build(
                     | "Covariance"
                     | "Dampers"
                     | "DGKernels"
+                    | "FVGradientMethods"
+                    | "Testing"
                     | "DiracKernels"
                     | "Distributions"
                     | "Executors"
@@ -293,19 +334,23 @@ pub fn build(
                     | "Positions"
                     | "Reporters"
                     | "Samplers"
-                    | "ScalarKernels"
                     | "Times"
                     | "Transfers"
                     | "UserObjects"
                     | "VectorPostprocessors"
                     | "DeprecatedBlock"
+                    | "MoreAuxVariables"
+                    | "BadKernels"
+                    | "CheckMeshMetaData"
+                    | "ConvectionDiffusion"
+                    | "ProjectedStatefulMaterialStorage"
                     | "TimeSteppers"
             );
             let e = if known {
                 Error::not_ported(format!("the [{}] system is not ported yet", s.name()))
             } else {
                 Error::input(format!(
-                    "section '[{}]' does not have an associated \"Action\".\nDid you misspell it?",
+                    "section '[{}]' does not have an associated Action; you likely misspelled the Action/section name or the app you are running does not support this Action/syntax",
                     s.name()
                 ))
             };
@@ -317,6 +362,7 @@ pub fn build(
         dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
         refinements: options.refinements,
         allow_unused: options.allow_unused,
+        unused: RefCell::default(),
     };
     if let Some(b) = root.find("Application").or(root
         .find("Problem")
@@ -329,35 +375,56 @@ pub fn build(
     let (mesh, coord) = mesh::build(&r)?;
     let mesh = Arc::new(mesh);
 
-    // variables and the initial conditions written inside their blocks
-    let mut inline_ics = Vec::new();
-    let solution = variables(&r, &mesh, "Variables", &mut inline_ics)?;
-    let aux = variables(&r, &mesh, "AuxVariables", &mut inline_ics)?;
+    // variables, and the objects written inside their blocks
+    let mut inline = Vec::new();
+    let (solution, fields) = variables(&r, &mesh, "Variables", &mut inline)?;
+    let (aux, aux_fields) = variables(&r, &mesh, "AuxVariables", &mut inline)?;
     if let Some(v) = aux
         .iter()
         .find(|v| solution.iter().any(|s| s.name == v.name))
     {
         return Err(Error::input(format!(
-            "Variable '{}' is declared both as a nonlinear and as an auxiliary variable",
+            "Cannot have an auxiliary variable and a solver variable with the same name: {}",
             v.name
         )));
     }
 
     let functions = r.objects("Functions", &[Base::Function])?;
     let kernels = r.objects("Kernels", &[Base::Kernel])?;
+    let scalar_kernels = r.objects("ScalarKernels", &[Base::ScalarKernel])?;
+    let mut aux_scalars = r.objects("AuxScalarKernels", &[Base::AuxScalarKernel])?;
     let bcs = r.objects("BCs", &[Base::IntegratedBc, Base::NodalBc])?;
     let materials = r.objects("Materials", &[Base::Material])?;
-    let aux_kernels = r.objects("AuxKernels", &[Base::AuxKernel])?;
+    let mut aux_kernels = r.objects("AuxKernels", &[Base::AuxKernel])?;
     let postprocessors = r.objects("Postprocessors", &[Base::Postprocessor])?;
-    let mut ics = r.objects("ICs", &[Base::Ic])?;
-    ics.extend(inline_ics);
+    let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
+    for i in inline
+        .into_iter()
+        .filter(|i| i.p.bool("enable").unwrap_or(true))
+    {
+        match i.class.base {
+            Base::AuxKernel => aux_kernels.push(i),
+            Base::AuxScalarKernel => aux_scalars.push(i),
+            _ => ics.push(i),
+        }
+    }
 
     let names = |v: &[VarSpec]| v.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     let mut env = Env {
         solution: names(&solution),
         aux: names(&aux),
+        fields: fields
+            .into_iter()
+            .map(|(n, k, v)| (n, (k, v.map(Coupled::Sol).collect())))
+            .chain(
+                aux_fields
+                    .into_iter()
+                    .map(|(n, k, v)| (n, (k, v.map(Coupled::Aux).collect()))),
+            )
+            .collect(),
         postprocessors: postprocessors.iter().map(|p| p.p.name.clone()).collect(),
         dir: r.dir.clone(),
+        dim: mesh.dim,
         ..Env::default()
     };
     build_functions(&functions, &mut env)?;
@@ -370,10 +437,15 @@ pub fn build(
     let mut requests: Vec<(String, String, Vec<i32>)> = Vec::new();
     let declared = build_materials(&materials, &mesh, &mut env, &mut physics, &mut requests)?;
 
-    for k in &kernels {
+    for (k, comp) in components(&kernels, &mut env)? {
         let mut b = Build::new(&k.p, &mut env);
+        b.comp = comp;
         let v = own_variable(&b, true)?;
         let ids = object_blocks(&k.p, &mesh, &solution[v])?;
+        if let Builder::Lumped = k.class.build {
+            physics.lumped.push((k.p.name.clone(), v, ids));
+            continue;
+        }
         let Builder::Weak(make) = k.class.build else {
             return Err(wrong(k));
         };
@@ -383,16 +455,21 @@ pub fn build(
                 .into_iter()
                 .map(|u| (u, k.p.name.clone(), ids.clone())),
         );
-        physics.kernels.push(Term {
-            name: k.p.name.clone(),
-            obj,
-            var: v,
-            ids,
-            time: k.class.time,
-        });
+        physics.kernels.extend(terms(k, v, obj, b.extra, &ids)?);
     }
-    for k in &bcs {
+    for (k, comp) in components(&scalar_kernels, &mut env)? {
         let mut b = Build::new(&k.p, &mut env);
+        b.comp = comp;
+        let v = own_variable(&b, true)?;
+        let Builder::Weak(make) = k.class.build else {
+            return Err(wrong(k));
+        };
+        let obj = make(&mut b)?;
+        physics.scalars.extend(terms(k, v, obj, vec![], &[])?);
+    }
+    for (k, comp) in components(&bcs, &mut env)? {
+        let mut b = Build::new(&k.p, &mut env);
+        b.comp = comp;
         let v = own_variable(&b, true)?;
         let ids = boundaries(&k.p, &mesh)?.ok_or_else(|| {
             Error::input(format!(
@@ -415,13 +492,7 @@ pub fn build(
                         .into_iter()
                         .map(|u| (u, k.p.name.clone(), blocks.clone())),
                 );
-                physics.side_bcs.push(Term {
-                    name: k.p.name.clone(),
-                    obj,
-                    var: v,
-                    ids,
-                    time: k.class.time,
-                });
+                physics.side_bcs.extend(terms(k, v, obj, b.extra, &ids)?);
             }
             Builder::Nodal(make) => {
                 if !solution[v].fe.is_nodal() {
@@ -441,13 +512,35 @@ pub fn build(
             _ => return Err(wrong(k)),
         }
     }
-    let aux_terms = build_aux(&aux_kernels, &mesh, &aux, &mut env, &mut requests)?;
-    let (pp_terms, pp_order) =
-        build_postprocessors(&postprocessors, &mesh, &mut env, &mut requests)?;
-    let ic_terms = build_ics(&ics, &mesh, &solution, &aux, &mut env)?;
+    // scalar variables first, as in MOOSE
+    let mut aux_terms = build_aux(&aux_scalars, &mesh, &aux, &mut env, &mut requests)?;
+    aux_terms.extend(build_aux(
+        &aux_kernels,
+        &mesh,
+        &aux,
+        &mut env,
+        &mut requests,
+    )?);
+    let (pp_terms, pp_order) = build_postprocessors(
+        &postprocessors,
+        &mesh,
+        (&solution, &aux),
+        &mut env,
+        &mut requests,
+    )?;
+    let ic_terms = build_ics(&ics, &mesh, &solution, &aux, &pp_terms, &mut env)?;
     physics.n_props = env.props.n;
+    physics.grad_dot = env.grad_dot;
+    let check = r
+        .root
+        .find("Problem")
+        .and_then(|p| p.str("material_coverage_check"));
+    if check.is_none_or(|c| ["true", "on"].contains(&c.to_ascii_lowercase().as_str())) {
+        material_coverage(&physics, &mesh)?;
+    }
     check_properties(&declared, &requests)?;
 
+    let ties = periodic::read(&r, &mesh, &solution, &env)?;
     let run = run::read(&r, options, &env)?;
     if run.coverage {
         coverage(&physics, &solution, &mesh)?;
@@ -457,13 +550,14 @@ pub fn build(
     let order = solution
         .iter()
         .chain(&aux)
+        .filter(|v| !v.fe.is_scalar())
         .map(|v| v.fe.default_quadrature_order())
         .max()
         .unwrap_or(1);
     let (qo, qs) = run.quadrature;
     let asm = Assembler::new(
         mesh.clone(),
-        DofMap::new(&mesh, solution)?,
+        DofMap::tied(&mesh, solution, &ties)?,
         DofMap::new(&mesh, aux)?,
         qo.unwrap_or(order),
         qs.unwrap_or(order),
@@ -475,10 +569,48 @@ pub fn build(
     problem.ics = ic_terms;
     problem.options = run.solver;
     problem.outputs = run::outputs(&r, file)?;
+    // a vector or array variable is shown or hidden with all its components
+    let names = |list: &mut Vec<String>| {
+        for (n, (_, v)) in &env.fields {
+            if list.contains(n) {
+                list.extend(v.iter().filter_map(|c| match *c {
+                    Coupled::Sol(i) => env.solution.get(i).cloned(),
+                    Coupled::Aux(i) => env.aux.get(i).cloned(),
+                    Coupled::Const(_) => None,
+                }));
+            }
+        }
+    };
+    for o in &mut problem.outputs {
+        names(&mut o.hide);
+        if let Some(s) = &mut o.show {
+            names(s);
+        }
+    }
     if !options.allow_unused {
-        // last, so that errors of the objects come first, as in MOOSE
-        if let Some(f) = root.fields().find(|f| !used.contains(f.name())) {
-            return Err(Error::input(format!("unused parameter '{}'", f.name())).at(&f.loc));
+        let mut all = r.unused.take();
+        for f in root.fields().filter(|f| !used.contains(f.name())) {
+            all.push(Error::input(format!("unused parameter '{}'", f.name())).at(&f.loc));
+        }
+        if !all.is_empty() {
+            let text: Vec<String> = all.iter().map(Error::to_string).collect();
+            return Err(Error::input(text.join("\n")));
+        }
+    }
+    for name in env.functions.keys() {
+        if mrs_objects::inline_function(name).is_some() {
+            env.warnings.push(format!("Function name '{name}' can be interpreted as a parsed function expression. This can be problematic."));
+        }
+    }
+    for (list, error) in [
+        (&env.warnings, options.error_on_warning),
+        (&env.deprecated, options.error_on_deprecated),
+    ] {
+        for w in list {
+            if error {
+                return Err(Error::input(w));
+            }
+            println!("*** Warning ***\n{w}\n");
         }
     }
     Ok((problem, run.executioner))
@@ -488,8 +620,45 @@ fn wrong(i: &Item) -> Error {
     i.p.obj_err("the class was registered with the wrong constructor")
 }
 
+/// The term of an object on its own variable `var`, and those on other variables.
+fn terms(
+    i: &Item,
+    var: usize,
+    obj: Box<dyn WeakObj>,
+    extra: Vec<(Coupled, Box<dyn WeakObj>)>,
+    ids: &[i32],
+) -> Result<Vec<Term>> {
+    std::iter::once((Coupled::Sol(var), obj))
+        .chain(extra)
+        .map(|(v, obj)| match v {
+            Coupled::Sol(var) => Ok(Term {
+                name: i.p.name.clone(),
+                obj,
+                var,
+                ids: ids.to_vec(),
+                time: i.class.time,
+            }),
+            _ => Err(i
+                .p
+                .obj_err("the coupled scalar variable must be a nonlinear variable")),
+        })
+        .collect()
+}
+
+/// The objects, once per component of the variable they act on.
+fn components<'a>(items: &'a [Item], env: &mut Env) -> Result<Vec<(&'a Item, usize)>> {
+    let mut out = Vec::new();
+    for i in items {
+        let b = Build::new(&i.p, env);
+        b.check_field(i.class.field)?;
+        out.extend((0..b.count()?).map(|c| (i, c)));
+    }
+    Ok(out)
+}
+
 /// Index of the variable an object acts on.
 fn own_variable(b: &Build, solution: bool) -> Result<usize> {
+    let name = b.p.str("variable")?;
     match (b.variable()?, solution) {
         (Coupled::Sol(i), true) | (Coupled::Aux(i), false) => Ok(i),
         (Coupled::Const(_), _) => Err(b
@@ -497,11 +666,11 @@ fn own_variable(b: &Build, solution: bool) -> Result<usize> {
             .err("variable", "a variable name is needed here, not a number")),
         (_, true) => Err(b.p.err(
             "variable",
-            "must be a nonlinear variable, not an auxiliary one",
+            format_args!("No solver variable named {name} found. Did you specify an auxiliary variable when you meant to specify a solver variable?"),
         )),
         (_, false) => Err(b.p.err(
             "variable",
-            "must be an auxiliary variable, not a nonlinear one",
+            format_args!("Variable '{name}' does not exist in this system"),
         )),
     }
 }
@@ -512,11 +681,11 @@ fn object_blocks(p: &InputParameters, mesh: &Mesh, var: &VarSpec) -> Result<Vec<
         .resolve_blocks(&p.strs("block"))
         .map_err(|e| e.at(p.loc_of("block")))?;
     if p.is_set("block") {
-        if let Some(b) = ids.iter().find(|&&b| !var.on_block(b)) {
-            return Err(p.obj_err(format_args!(
-                "the variable '{}' is not defined on block {b}",
-                var.name
-            )));
+        if ids.iter().any(|&b| !var.on_block(b)) {
+            return Err(p.err(
+                "block",
+                format_args!("The 'block' parameter of the object '{}' must be a subset of the 'block' parameter of the variable '{}'", p.name, var.name),
+            ));
         }
     } else {
         ids.retain(|&b| var.on_block(b));
@@ -542,8 +711,19 @@ fn side_blocks(mesh: &Mesh, ids: &[i32]) -> Vec<i32> {
     v
 }
 
-fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result<Vec<VarSpec>> {
+/// Name, kind and range of components of a vector or array variable.
+type Fields = Vec<(String, Field, std::ops::Range<usize>)>;
+
+/// Reads a block of variables. Vector and array variables become one scalar variable per
+/// component, named as MOOSE writes them to Exodus files.
+fn variables(
+    r: &Reader,
+    mesh: &Mesh,
+    name: &str,
+    inline: &mut Vec<Item>,
+) -> Result<(Vec<VarSpec>, Fields)> {
     let mut out: Vec<VarSpec> = Vec::new();
+    let mut fields = Fields::new();
     for block in r.root.sections().filter(|s| s.name() == name) {
         for b in r.active(block)? {
             let path = format!("{name}/{}", b.name());
@@ -552,6 +732,8 @@ fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result
                     "MooseVariable",
                     "MooseVariableConstMonomial",
                     "MooseVariableBase",
+                    "VectorMooseVariable",
+                    "ArrayMooseVariable",
                 ]
                 .contains(&t.as_str())
             {
@@ -565,26 +747,75 @@ fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result
                 ))
                 .at(p.loc_of(param))
             };
+            let family = p.option("family")?;
+            let scalar = family == "SCALAR";
             let order = match p.option("order")?.as_str() {
+                // the number of components
+                o if scalar => schema::ORDERS
+                    .split_whitespace()
+                    .position(|n| n == o)
+                    .ok_or_else(|| not_yet("order"))?,
                 "CONSTANT" => 0,
                 "FIRST" => 1,
                 "SECOND" => 2,
                 _ => return Err(not_yet("order")),
             };
-            let fe = match (p.option("family")?.as_str(), order) {
+            let vector = family.strip_suffix("_VEC");
+            let fe = match (vector.unwrap_or(&family), order) {
                 ("LAGRANGE", 1 | 2) => FeType {
                     family: Family::Lagrange,
-                    order,
+                    order: order as u8,
                 },
                 ("MONOMIAL", _) => FeType {
                     family: Family::Monomial,
-                    order,
+                    order: order as u8,
                 },
+                ("SCALAR", _) => FeType::SCALAR,
                 ("LAGRANGE", _) => return Err(not_yet("order")),
                 _ => return Err(not_yet("family")),
             };
-            if p.uint("components")? != 1 || p.strs("initial_condition").len() > 1 {
-                return Err(not_yet("components"));
+            let count = p.uint("components")?;
+            if count == 0 {
+                return Err(p.err("components", "Number of components must be positive"));
+            }
+            // names of the components; none for a standard variable
+            let (kind, ends): (Field, Vec<String>) = if vector.is_some() {
+                if count > 1 {
+                    return Err(p.err(
+                        "components",
+                        "a vector variable cannot have several components",
+                    ));
+                }
+                let ends = ["_x", "_y", "_z"][..mesh.dim].iter();
+                (Field::Vector, ends.map(|s| s.to_string()).collect())
+            } else if scalar {
+                let n = if order == 1 { 0..0 } else { 0..order };
+                (Field::Scalar, n.map(|i| format!("_{i}")).collect())
+            } else if count > 1 || p.bool("array")? {
+                let ends = if p.is_set("array_var_component_names") {
+                    p.strs("array_var_component_names")
+                } else {
+                    (0..count).map(|i| i.to_string()).collect()
+                };
+                if ends.len() != count {
+                    return Err(Error::input(format!(
+                        "{path}/array_var_component_names: Must be the same size as 'components' (size {count}) for array variable '{}'",
+                        b.name()
+                    ))
+                    .at(p.loc_of("array_var_component_names")));
+                }
+                let ends = ends.iter().map(|s| format!("_{s}")).collect();
+                (Field::Array, ends)
+            } else {
+                (Field::Standard, Vec::new())
+            };
+            let scaling = if p.is_set("scaling") {
+                p.reals("scaling")?
+            } else {
+                vec![1.0; count]
+            };
+            if scaling.len() != count {
+                return Err(p.obj_err("Size of 'scaling' is not consistent"));
             }
             if p.bool("fv")? {
                 return Err(not_yet("fv"));
@@ -603,24 +834,24 @@ fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result
             } else {
                 None
             };
-            if out.iter().any(|v| v.name == b.name()) {
+            if out.iter().any(|v| v.name == b.name()) || fields.iter().any(|f| f.0 == b.name()) {
                 return Err(
                     Error::input(format!("Variable '{}' already exists", b.name())).at(&b.loc),
                 );
             }
             // an initial value, or an [InitialCondition] sub-block
-            let own = |ics: &mut Vec<Item>, node: &Node, class: &str| -> Result<()> {
-                let mut item = r.item(
-                    node,
-                    &format!("{path}/InitialCondition"),
-                    class,
-                    "ICs",
-                    &[Base::Ic],
-                );
+            let own = |out: &mut Vec<Item>, node: &Node, class: &str, block: &str| -> Result<()> {
+                let (system, base, end) = match (block, scalar) {
+                    ("AuxKernel", _) => ("AuxKernels", Base::AuxKernel, "aux"),
+                    ("AuxScalarKernel", _) => ("AuxScalarKernels", Base::AuxScalarKernel, "aux"),
+                    (_, true) => ("ICs", Base::ScalarIc, "ic"),
+                    _ => ("ICs", Base::Ic, "ic"),
+                };
+                let mut item = r.item(node, &format!("{path}/{block}"), class, system, &[base]);
                 if let Ok(i) = &mut item {
-                    i.p.name = format!("{}_ic", b.name());
+                    i.p.name = format!("{}_{end}", b.name());
                 }
-                ics.push(item?);
+                out.push(item?);
                 Ok(())
             };
             let node = |extra: &str| -> Result<Node> {
@@ -630,11 +861,41 @@ fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result
                 n.loc = b.loc.clone();
                 Ok(n)
             };
-            if let Some(v) = p.get("initial_condition") {
-                own(ics, &node(&format!("value = '{v}'\n"))?, "ConstantIC")?;
+            if p.is_set("initial_condition") {
+                let v = p.strs("initial_condition");
+                let (class, text) = match kind {
+                    Field::Vector if v.len() == 3 => (
+                        "VectorConstantIC",
+                        format!(
+                            "x_value = {}\ny_value = {}\nz_value = {}\n",
+                            v[0], v[1], v[2]
+                        ),
+                    ),
+                    Field::Array if v.len() == count => {
+                        ("ArrayConstantIC", format!("value = '{}'\n", v.join(" ")))
+                    }
+                    Field::Scalar if v.len() == 1 => {
+                        ("ScalarConstantIC", format!("value = '{}'\n", v[0]))
+                    }
+                    Field::Scalar if v.len() == order => {
+                        ("ScalarComponentIC", format!("values = '{}'\n", v.join(" ")))
+                    }
+                    Field::Standard if v.len() == 1 => {
+                        ("ConstantIC", format!("value = '{}'\n", v[0]))
+                    }
+                    _ => {
+                        return Err(p.err(
+                            "initial_condition",
+                            "Size of 'initial_condition' is not consistent",
+                        ));
+                    }
+                };
+                own(inline, &node(&text)?, class, "InitialCondition")?;
             }
             for s in b.sections() {
-                if s.name() != "InitialCondition" {
+                let aux = name == "AuxVariables"
+                    && s.name() == ["AuxKernel", "AuxScalarKernel"][usize::from(scalar)];
+                if s.name() != "InitialCondition" && !aux {
                     return Err(
                         Error::input(format!("unexpected section '{path}/{}'", s.name()))
                             .at(&s.loc),
@@ -642,22 +903,42 @@ fn variables(r: &Reader, mesh: &Mesh, name: &str, ics: &mut Vec<Item>) -> Result
                 }
                 let class = s.str("type").ok_or_else(|| {
                     Error::input(format!(
-                        "missing required parameter '{path}/InitialCondition/type'"
+                        "missing required parameter '{path}/{}/type'",
+                        s.name()
                     ))
                     .at(&s.loc)
                 })?;
                 let mut n = s.clone();
                 n.children.extend(node("")?.children);
-                own(ics, &n, &class)?;
+                own(inline, &n, &class, s.name())?;
             }
-            out.push(VarSpec {
-                name: b.name().to_string(),
+            if ends.is_empty() {
+                if scalar {
+                    fields.push((b.name().to_string(), kind, out.len()..out.len() + 1));
+                }
+                out.push(VarSpec {
+                    name: b.name().to_string(),
+                    fe,
+                    blocks,
+                    vector: false,
+                    scaling: scaling[0],
+                });
+                continue;
+            }
+            let first = out.len();
+            // libMesh gives the only component of a vector variable in 1D no suffix
+            let bare = kind == Field::Vector && ends.len() == 1;
+            out.extend(ends.iter().enumerate().map(|(i, e)| VarSpec {
+                name: format!("{}{}", b.name(), if bare { "" } else { e }),
                 fe,
-                blocks,
-            });
+                blocks: blocks.clone(),
+                vector: kind == Field::Vector,
+                scaling: *scaling.get(i).unwrap_or(&scaling[0]),
+            }));
+            fields.push((b.name().to_string(), kind, first..out.len()));
         }
     }
-    Ok(out)
+    Ok((out, fields))
 }
 
 /// Indices of the objects in `names` that the parameters of `p` refer to.
@@ -789,6 +1070,23 @@ fn build_materials(
     Ok(declared)
 }
 
+/// When a block has a material, every block needs one.
+fn material_coverage(ph: &Physics, mesh: &Mesh) -> Result<()> {
+    let has = |b: &i32| ph.materials.iter().any(|m| m.blocks.contains(b));
+    let bare: Vec<i32> = mesh.blocks().into_iter().filter(|b| !has(b)).collect();
+    if ph.materials.is_empty() || bare.is_empty() {
+        return Ok(());
+    }
+    let ids: String = bare.iter().map(|b| format!("{b} ")).collect();
+    let names: Vec<&str> = (bare.iter())
+        .map(|b| mesh.block_names.get(b).map_or("", String::as_str))
+        .collect();
+    Err(Error::input(format!(
+        "The following blocks from your input mesh do not contain an active material: {ids}(names: {})\nWhen ANY mesh block contains a Material object, all blocks must contain a Material object.",
+        names.join(", ")
+    )))
+}
+
 /// Every property that is read must be declared on the same block.
 fn check_properties(
     declared: &[(Vec<String>, Vec<i32>)],
@@ -832,8 +1130,9 @@ fn build_aux(
     requests: &mut Vec<(String, String, Vec<i32>)>,
 ) -> Result<Vec<AuxTerm>> {
     let mut terms = Vec::new();
-    for i in items {
+    for (i, comp) in components(items, env)? {
         let mut b = Build::new(&i.p, env);
+        b.comp = comp;
         let var = own_variable(&b, false)?;
         let blocks = object_blocks(&i.p, mesh, &aux[var])?;
         let bnd = boundaries(&i.p, mesh)?;
@@ -872,29 +1171,43 @@ fn build_aux(
         });
     }
     // a kernel runs after the kernels that compute the auxiliary variables it reads
-    let names: Vec<String> = aux.iter().map(|v| v.name.clone()).collect();
+    let names: Vec<String> = aux
+        .iter()
+        .map(|v| v.name.clone())
+        .chain(env.fields.keys().cloned())
+        .collect();
     let deps: Vec<Vec<usize>> = items
         .iter()
         .enumerate()
         .map(|(k, i)| {
             let read = references(&i.p, &names, &["variable"]);
-            (0..terms.len())
-                .filter(|&j| j != k && read.contains(&terms[j].var))
+            (0..items.len())
+                .filter(|&j| {
+                    let own = items[j].p.get("variable").unwrap_or_default();
+                    j != k && read.iter().any(|&n| names[n] == own.trim())
+                })
                 .collect()
         })
         .collect();
     let order = graph::order("AuxKernels", &located(items), &deps)?;
-    let mut terms: Vec<Option<AuxTerm>> = terms.into_iter().map(Some).collect();
-    Ok(order.into_iter().filter_map(|i| terms[i].take()).collect())
+    // stable, so that the components keep their order
+    terms.sort_by_key(|t: &AuxTerm| {
+        order
+            .iter()
+            .position(|&i| items[i].p.name == t.name)
+            .unwrap_or(usize::MAX)
+    });
+    Ok(terms)
 }
 
 fn build_postprocessors(
     items: &[Item],
     mesh: &Mesh,
+    (solution, aux): (&[VarSpec], &[VarSpec]),
     env: &mut Env,
     requests: &mut Vec<(String, String, Vec<i32>)>,
 ) -> Result<(Vec<PpTerm>, Vec<usize>)> {
-    use mrs_objects::Postprocessor as P;
+    use mrs_objects::{General, Postprocessor as P};
     let mut terms = Vec::new();
     for i in items {
         let mut b = Build::new(&i.p, env);
@@ -903,6 +1216,9 @@ fn build_postprocessors(
         };
         let obj = make(&mut b)?;
         let bnd = boundaries(&i.p, mesh)?;
+        if matches!(obj, P::Nodal(..)) && bnd.is_some() && i.p.is_set("block") {
+            return Err(i.p.err("boundary", format_args!("Attempted to restrict the object '{}' to a boundary, but the object is already restricted by block(s)", i.p.name)));
+        }
         if matches!(obj, P::Side(..)) && bnd.is_none() {
             return Err(Error::input(format!(
                 "missing required parameter '{}/boundary'",
@@ -921,6 +1237,22 @@ fn build_postprocessors(
                 .into_iter()
                 .map(|u| (u, i.p.name.clone(), at.clone())),
         );
+        // as MOOSE's check of the block restriction
+        let on = |v: Coupled| match v {
+            Coupled::Sol(v) => Some(&solution[v]),
+            Coupled::Aux(v) => Some(&aux[v]),
+            Coupled::Const(_) => None,
+        };
+        // without `block` it runs on the whole mesh, also when its variable does not
+        let inside = matches!(obj, P::Volume(..)) || matches!(obj, P::Nodal(..)) && bnd.is_none();
+        if inside && i.p.is_set("variable") {
+            let v = Build::new(&i.p, b.env).own()?;
+            if let Some(v) = v.first().and_then(|&v| on(v))
+                && blocks.iter().any(|&b| !v.on_block(b))
+            {
+                return Err(i.p.err("block", format_args!("The 'block' parameter of the object '{}' must be a subset of the 'block' parameter of the variable '{}'", i.p.name, v.name)));
+            }
+        }
         let pps = b.pps;
         let outputs =
             i.p.strs("outputs")
@@ -937,6 +1269,20 @@ fn build_postprocessors(
             outputs,
         });
     }
+    for (t, i) in terms.iter().zip(items) {
+        if let P::General(General::Change { initial: true, .. }) = t.obj {
+            for (who, k) in [("dependent post-processor", t.pps.first()), ("", None)] {
+                let on = k.map_or(t.on, |&k| terms[k].on);
+                if !on.has(Exec::INITIAL) {
+                    let who = match k {
+                        Some(&k) => format!("{who} ('{}')", terms[k].name),
+                        None => format!("ChangeOverTimePostprocessor ('{}')", t.name),
+                    };
+                    return Err(i.p.obj_err(format_args!("When 'change_with_respect_to_initial' is specified to be true, 'execute_on' for the {who} must include 'initial'")));
+                }
+            }
+        }
+    }
     let deps: Vec<Vec<usize>> = terms.iter().map(|t: &PpTerm| t.pps.clone()).collect();
     let order = graph::order("Postprocessors", &located(items), &deps)?;
     Ok((terms, order))
@@ -947,11 +1293,13 @@ fn build_ics(
     mesh: &Mesh,
     solution: &[VarSpec],
     aux: &[VarSpec],
+    pps: &[PpTerm],
     env: &mut Env,
 ) -> Result<Vec<IcTerm>> {
     let mut out: Vec<IcTerm> = Vec::new();
-    for i in items {
+    for (i, comp) in components(items, env)? {
         let mut b = Build::new(&i.p, env);
+        b.comp = comp;
         let var = b.variable()?;
         let spec = match var {
             Coupled::Sol(v) => &solution[v],
@@ -977,12 +1325,24 @@ fn build_ics(
             return Err(wrong(i));
         };
         let obj = make(&mut b)?;
+        let slots = b.pps;
+        if let Some(p) = slots
+            .iter()
+            .map(|&s| &pps[s])
+            .find(|p| !p.on.has(Exec::INITIAL))
+        {
+            return Err(i.p.obj_err(format_args!(
+                "The 'execute_on' parameter for the '{}' postprocessor must include 'initial'!",
+                p.name
+            )));
+        }
         out.push(IcTerm {
             name: i.p.name.clone(),
             obj,
             var,
             blocks,
             boundaries: bnd,
+            pps: slots,
         });
     }
     Ok(out)
@@ -990,14 +1350,17 @@ fn build_ics(
 
 /// MOOSE's check that blocks and variables have kernels.
 fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh) -> Result<()> {
-    if vars.is_empty() {
+    let field = |v: &&VarSpec| !v.fe.is_scalar();
+    if !vars.iter().any(|v| field(&v)) {
         return Ok(());
     }
     let lack: Vec<i32> = mesh
         .blocks()
         .into_iter()
         .filter(|&b| {
-            vars.iter().any(|v| v.on_block(b)) && !ph.kernels.iter().any(|k| k.ids.contains(&b))
+            vars.iter().filter(field).any(|v| v.on_block(b))
+                && !ph.kernels.iter().any(|k| k.ids.contains(&b))
+                && !ph.lumped.iter().any(|k| k.2.contains(&b))
         })
         .collect();
     if !lack.is_empty() {
@@ -1009,7 +1372,9 @@ fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh) -> Result<()> {
         )));
     }
     let mut lack: Vec<&str> = (0..vars.len())
+        .filter(|&v| field(&&vars[v]))
         .filter(|v| !ph.kernels.iter().any(|k| k.var == *v))
+        .filter(|v| !ph.lumped.iter().any(|k| k.1 == *v))
         .map(|v| vars[v].name.as_str())
         .collect();
     lack.sort_unstable();

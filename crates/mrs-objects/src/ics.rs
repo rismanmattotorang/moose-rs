@@ -4,9 +4,9 @@
 
 //! Initial conditions, ported from `framework/src/ics`.
 
-use crate::Ctx;
 use crate::build::{Base, Build, Builder, Class};
 use crate::functions::FunctionRef;
+use crate::{Ctx, PpRef};
 use mrs_core::Result;
 use mrs_mesh::Point;
 use mrs_params::{InputParameters, Ty};
@@ -44,6 +44,34 @@ fn function(b: &mut Build) -> R {
     Ok(Box::new(FunctionIc(
         b.function("function")?,
         b.p.real("scaling_factor")?,
+    )))
+}
+
+/// `IntegralPreservingFunctionIC`: a function scaled to a given integral.
+struct Normalized(FunctionRef, f64, PpRef);
+impl Ic for Normalized {
+    fn value(&self, c: &Ctx, p: &Point) -> f64 {
+        self.1 * self.0.value(c, p) / self.2.get(c)
+    }
+}
+fn p_normalized() -> InputParameters {
+    p_function()
+        .req(
+            "integral",
+            Ty::Str,
+            "Postprocessor providing the integral of the function, for normalization",
+        )
+        .req(
+            "magnitude",
+            Ty::Real,
+            "Desired magnitude of the initial condition upon integration",
+        )
+}
+fn normalized(b: &mut Build) -> R {
+    Ok(Box::new(Normalized(
+        b.function("function")?,
+        b.p.real("magnitude")?,
+        b.pp("integral")?,
     )))
 }
 
@@ -145,5 +173,6 @@ const fn i(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> 
 pub(crate) const CLASSES: &[Class] = &[
     i("ConstantIC", p_constant, constant),
     i("FunctionIC", p_function, function),
+    i("IntegralPreservingFunctionIC", p_normalized, normalized),
     i("BoundingBoxIC", p_box, bounding_box),
 ];

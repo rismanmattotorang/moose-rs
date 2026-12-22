@@ -7,10 +7,47 @@
 use crate::mesh;
 use mrs_params::{InputParameters, Ty};
 
-const ORDERS: &str = "CONSTANT FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH";
+pub(crate) const ORDERS: &str =
+    "CONSTANT FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH";
 const FAMILIES: &str = "LAGRANGE MONOMIAL HERMITE SCALAR HIERARCHIC CLOUGH XYZ SZABAB BERNSTEIN \
      L2_LAGRANGE L2_HIERARCHIC NEDELEC_ONE LAGRANGE_VEC MONOMIAL_VEC RAVIART_THOMAS \
      RATIONAL_BERNSTEIN SIDE_HIERARCHIC L2_HIERARCHIC_VEC L2_LAGRANGE_VEC L2_RAVIART_THOMAS";
+
+/// Parameters of a sub-block of `[BCs/Periodic]`.
+pub(crate) fn periodic() -> InputParameters {
+    InputParameters::new()
+        .opt(
+            "variable",
+            Ty::Strs,
+            "Variable(s) to apply periodic boundary conditions to; if unset, apply to all field variables.",
+        )
+        .opt(
+            "auto_direction",
+            Ty::Strs,
+            "If using a generated mesh, the dimension(s) you want to mark as periodic.",
+        )
+        .opt("primary", Ty::Str, "Boundary associated with the primary boundary.")
+        .opt(
+            "secondary",
+            Ty::Str,
+            "Boundary associated with the secondary boundary.",
+        )
+        .opt(
+            "translation",
+            Ty::Point,
+            "Vector that translates coordinates on the primary boundary to coordinates on the secondary boundary.",
+        )
+        .opt(
+            "transform_func",
+            Ty::Strs,
+            "Functions that specify the transformation",
+        )
+        .opt(
+            "inv_transform_func",
+            Ty::Strs,
+            "Functions that specify the inverse transformation",
+        )
+}
 
 pub(crate) fn variable() -> InputParameters {
     InputParameters::new()
@@ -48,8 +85,23 @@ pub(crate) fn variable() -> InputParameters {
             false,
             "True to make this variable a finite volume variable",
         )
-        .ignored(&[
+        .def(
+            "array",
+            Ty::Bool,
+            false,
+            "True to make this variable an array variable regardless of number of components.",
+        )
+        .opt(
+            "array_var_component_names",
+            Ty::Strs,
+            "Only for use with array variables, allows setting custom names for each component.",
+        )
+        .opt(
             "scaling",
+            Ty::Reals,
+            "Specifies a scaling factor to apply to this variable",
+        )
+        .ignored(&[
             "outputs",
             "use_dual",
             "implicit",
@@ -61,8 +113,6 @@ pub(crate) fn variable() -> InputParameters {
             "initial_from_file_var",
             "initial_from_file_timestep",
             "solver_sys",
-            "array",
-            "array_var_component_names",
             "disable_p_refinement",
         ])
 }

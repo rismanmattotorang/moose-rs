@@ -17,5 +17,6 @@ mrs-core.workspace = true
 mrs-hit.workspace = true
 mrs-io.workspace = true
 rayon.workspace = true
+fancy-regex.workspace = true
 regex.workspace = true
 serde_json.workspace = true

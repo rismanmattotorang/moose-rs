@@ -17,6 +17,10 @@ pub struct VarSpec {
     pub name: String,
     pub fe: FeType,
     pub blocks: Option<Vec<i32>>,
+    /// Component of a vector variable, which libMesh numbers apart from other variables.
+    pub vector: bool,
+    /// Factor of the rows of the variable, except those of nodal conditions.
+    pub scaling: f64,
 }
 
 impl VarSpec {
@@ -32,16 +36,50 @@ pub struct DofMap {
     /// Per variable: dof of each node (nodal families) or first dof of each element.
     start: Vec<Vec<u32>>,
     pub n_dofs: usize,
+    /// Number of unknowns that belong to nodes and elements. Those of scalar variables follow.
+    pub n_local: usize,
 }
 
 impl DofMap {
     pub fn new(mesh: &Mesh, vars: Vec<VarSpec>) -> mrs_core::Result<Self> {
+        Self::tied(mesh, vars, &[])
+    }
+
+    /// A numbering in which the node pairs `ties[v]` share the unknown of variable `v`, as
+    /// periodic boundary conditions require.
+    pub fn tied(
+        mesh: &Mesh,
+        vars: Vec<VarSpec>,
+        ties: &[Vec<(u32, u32)>],
+    ) -> mrs_core::Result<Self> {
+        // the lowest node of each group of tied nodes, by variable
+        let lead: Vec<Vec<u32>> = (ties.iter())
+            .map(|t| {
+                if t.is_empty() {
+                    return Vec::new();
+                }
+                let mut p: Vec<u32> = (0..mesh.n_nodes() as u32).collect();
+                let root = |p: &[u32], mut i: u32| {
+                    while p[i as usize] != i {
+                        i = p[i as usize];
+                    }
+                    i
+                };
+                for &(a, b) in t {
+                    let (a, b) = (root(&p, a), root(&p, b));
+                    p[a.max(b) as usize] = a.min(b);
+                }
+                (0..p.len() as u32).map(|i| root(&p, i)).collect()
+            })
+            .collect();
         let mut start: Vec<Vec<u32>> = vars
             .iter()
             .map(|v| {
                 vec![
                     NONE;
-                    if v.fe.is_nodal() {
+                    if v.fe.is_scalar() {
+                        1
+                    } else if v.fe.is_nodal() {
                         mesh.n_nodes()
                     } else {
                         mesh.n_elems()
@@ -51,6 +89,9 @@ impl DofMap {
             .collect();
         // mark the carriers, then number node by node so that coupled unknowns stay adjacent
         for (v, s) in vars.iter().zip(&mut start) {
+            if v.fe.is_scalar() {
+                continue;
+            }
             for e in 0..mesh.n_elems() {
                 if !v.on_block(mesh.subdomain[e]) {
                     continue;
@@ -73,8 +114,16 @@ impl DofMap {
         }
         let mut n = 0u32;
         for i in 0..mesh.n_nodes() {
-            for (v, s) in vars.iter().zip(&mut start) {
+            for (k, (v, s)) in vars.iter().zip(&mut start).enumerate() {
                 if v.fe.is_nodal() && s[i] != NONE {
+                    let first = lead
+                        .get(k)
+                        .and_then(|l| l.get(i))
+                        .map_or(i, |&l| l as usize);
+                    if first < i && s[first] != NONE {
+                        s[i] = s[first];
+                        continue;
+                    }
                     s[i] = n;
                     n += 1;
                 }
@@ -82,15 +131,22 @@ impl DofMap {
         }
         for e in 0..mesh.n_elems() {
             for (v, s) in vars.iter().zip(&mut start) {
-                if !v.fe.is_nodal() && s[e] != NONE {
+                if !v.fe.is_nodal() && !v.fe.is_scalar() && s[e] != NONE {
                     s[e] = n;
                     n += v.fe.n_dofs(mesh.types[e]) as u32;
                 }
             }
         }
+        // scalar unknowns come last, so that they can be kept out of the colouring
+        let n_local = n as usize;
+        for (_, s) in (vars.iter().zip(&mut start)).filter(|(v, _)| v.fe.is_scalar()) {
+            s[0] = n;
+            n += 1;
+        }
         Ok(Self {
             vars,
             start,
+            n_local,
             n_dofs: n as usize,
         })
     }
@@ -99,9 +155,14 @@ impl DofMap {
         self.vars.iter().position(|v| v.name == name)
     }
 
-    /// Dof of a nodal variable at a node.
+    /// Dof of a nodal variable at a node; a scalar variable has the same one everywhere.
     pub fn node_dof(&self, var: usize, node: u32) -> Option<usize> {
-        match self.start[var][node as usize] {
+        let at = if self.vars[var].fe.is_scalar() {
+            0
+        } else {
+            node as usize
+        };
+        match self.start[var][at] {
             NONE => None,
             d => Some(d as usize),
         }
@@ -114,7 +175,9 @@ impl DofMap {
             return;
         }
         let (n, s) = (v.fe.n_dofs(mesh.types[e]), &self.start[var]);
-        if v.fe.is_nodal() {
+        if v.fe.is_scalar() {
+            out.push(s[0]);
+        } else if v.fe.is_nodal() {
             out.extend(mesh.elem(e)[..n].iter().map(|&i| s[i as usize]));
         } else {
             out.extend(s[e]..s[e] + n as u32);
@@ -137,6 +200,55 @@ impl DofMap {
         out
     }
 
+    /// Position of every dof in the numbering that libMesh gives a serial mesh: consecutive
+    /// variables of one kind form a group, and each group is numbered element by element.
+    /// Used to compare matrices with MOOSE.
+    pub fn upstream_order(&self, mesh: &Mesh) -> Vec<u32> {
+        let mut to = vec![NONE; self.n_dofs];
+        let mut next = 0;
+        let same =
+            |a: &VarSpec, b: &VarSpec| a.fe == b.fe && a.blocks == b.blocks && a.vector == b.vector;
+        let mut from = 0;
+        while from < self.vars.len() {
+            if self.vars[from].fe.is_scalar() {
+                from += 1;
+                continue;
+            }
+            let n = (self.vars[from..].iter())
+                .take_while(|v| same(&self.vars[from], v))
+                .count();
+            for e in 0..mesh.n_elems() {
+                let lists: Vec<Vec<u32>> = (from..from + n)
+                    .map(|v| {
+                        let mut d = Vec::new();
+                        self.elem_dofs(mesh, v, e, &mut d);
+                        d
+                    })
+                    .collect();
+                let nodal = self.vars[from].fe.is_nodal();
+                let count = lists[0].len();
+                // nodal: all variables of a node together; else all dofs of a variable together
+                let (outer, inner) = if nodal { (count, n) } else { (n, count) };
+                for a in 0..outer {
+                    for b in 0..inner {
+                        let (i, v) = if nodal { (a, b) } else { (b, a) };
+                        let d = lists[v][i] as usize;
+                        if to[d] == NONE {
+                            to[d] = next;
+                            next += 1;
+                        }
+                    }
+                }
+            }
+            from += n;
+        }
+        for d in &mut to[self.n_local..] {
+            *d = next;
+            next += 1;
+        }
+        to
+    }
+
     /// Compressed row pattern (row pointers, sorted columns) of the fully coupled system.
     pub fn sparsity(&self, mesh: &Mesh) -> (Vec<usize>, Vec<u32>) {
         let mut rows: Vec<Vec<u32>> = (0..self.n_dofs as u32).map(|i| vec![i]).collect();
@@ -157,7 +269,7 @@ impl DofMap {
         (ptr, cols)
     }
 
-    /// Partition of the elements into classes that share no degree of freedom.
+    /// Partition of the elements into classes that share no degree of freedom below `n_local`.
     ///
     /// Greedy in element order, hence deterministic. [`is_valid_coloring`] states the property
     /// that lock-free assembly relies on.
@@ -170,7 +282,8 @@ impl DofMap {
             used.fill(0);
             let base = colors.len();
             rest.retain(|&e| {
-                let d = self.all_elem_dofs(mesh, e as usize);
+                let mut d = self.all_elem_dofs(mesh, e as usize);
+                d.retain(|&i| (i as usize) < self.n_local);
                 let taken = d.iter().fold(0, |m, &i| m | used[i as usize]);
                 let c = (!taken).trailing_zeros() as usize;
                 if c == 128 {
@@ -188,7 +301,8 @@ impl DofMap {
     }
 }
 
-/// True when every element occurs exactly once and no two elements of a colour share a dof.
+/// True when every element occurs exactly once and no two elements of a colour share a dof
+/// other than scalar unknowns, which the scatter must treat apart.
 pub fn is_valid_coloring(dofs: &DofMap, mesh: &Mesh, colors: &[Vec<u32>]) -> bool {
     let mut seen = vec![false; mesh.n_elems()];
     let mut owner = vec![usize::MAX; dofs.n_dofs];
@@ -197,7 +311,10 @@ pub fn is_valid_coloring(dofs: &DofMap, mesh: &Mesh, colors: &[Vec<u32>]) -> boo
             if std::mem::replace(&mut seen[e as usize], true) {
                 return false;
             }
-            for d in dofs.all_elem_dofs(mesh, e as usize) {
+            let mut d = dofs.all_elem_dofs(mesh, e as usize);
+            d.sort_unstable();
+            d.dedup();
+            for d in d.into_iter().filter(|&d| (d as usize) < dofs.n_local) {
                 if std::mem::replace(&mut owner[d as usize], c) == c {
                     return false;
                 }
@@ -228,6 +345,8 @@ mod tests {
             name: name.into(),
             fe,
             blocks,
+            vector: false,
+            scaling: 1.0,
         };
         let p2 = FeType {
             family: Family::Lagrange,

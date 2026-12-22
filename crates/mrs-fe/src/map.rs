@@ -111,7 +111,7 @@ impl Table {
         for q in 0..nq {
             let geo = &self.geo[q * n..(q + 1) * n];
             let (x, jac) = jacobian(geo, coords);
-            let (det, inv) = invert(&jac, d);
+            let (det, inv) = inverse(&jac, d);
             if det.is_nan() || det <= 0.0 {
                 return false;
             }
@@ -153,6 +153,30 @@ fn cross(a: Point, b: Point) -> Point {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+/// Measure and inverse of the map of an element of dimension `d`. An element that does not lie in
+/// the leading coordinates, such as a line in a plane, has the pseudo-inverse and the square root
+/// of the metric determinant.
+fn inverse(m: &[[f64; 3]; 3], d: usize) -> (f64, [[f64; 3]; 3]) {
+    let outside = (d..3).any(|j| m[j][..d].iter().any(|&x| x != 0.0));
+    if d == 3 || !(outside || d == 1 && m[0][0] < 0.0) {
+        return invert(m, d);
+    }
+    let mut metric = [[0.0; 3]; 3];
+    for a in 0..d {
+        for b in 0..d {
+            metric[a][b] = (0..3).map(|j| m[j][a] * m[j][b]).sum();
+        }
+    }
+    let (g, up) = invert(&metric, d);
+    let mut inv = [[0.0; 3]; 3];
+    for k in 0..d {
+        for j in 0..3 {
+            inv[k][j] = (0..d).map(|b| up[k][b] * m[j][b]).sum();
+        }
+    }
+    (g.sqrt(), inv)
 }
 
 /// Determinant and inverse of the leading `d x d` block.
@@ -197,7 +221,7 @@ pub fn map_point(t: ElemType, coords: &[Point], r: [f64; 3]) -> Point {
 /// Values and physical gradients of the basis `fe` at a reference point.
 pub fn eval_at(fe: FeType, t: ElemType, coords: &[Point], r: [f64; 3]) -> Vec<(f64, Point)> {
     let geo: Vec<_> = (0..t.n_nodes()).map(|i| geometric(t, i, r)).collect();
-    let inv = invert(&jacobian(&geo, coords).1, t.dim()).1;
+    let inv = inverse(&jacobian(&geo, coords).1, t.dim()).1;
     (0..fe.n_dofs(t))
         .map(|i| {
             let (v, d) = shape(fe, t, i, r);
@@ -219,17 +243,23 @@ pub fn inverse_map(t: ElemType, coords: &[Point], p: Point, tol: f64) -> Option<
     for _ in 0..30 {
         let geo: Vec<_> = (0..t.n_nodes()).map(|i| geometric(t, i, r)).collect();
         let (x, jac) = jacobian(&geo, coords);
-        let (det, inv) = invert(&jac, d);
+        let (det, inv) = inverse(&jac, d);
         if det == 0.0 || !det.is_finite() {
             return None;
         }
         let mut step: f64 = 0.0;
         for k in 0..d {
-            let s: f64 = (0..d).map(|j| inv[k][j] * (p[j] - x[j])).sum();
+            let s: f64 = (0..3).map(|j| inv[k][j] * (p[j] - x[j])).sum();
             r[k] += s;
             step = step.max(s.abs());
         }
         if step < 1e-12 {
+            // a line or surface in space must also pass through the point
+            let outside = (d..3).any(|j| jac[j][..d].iter().any(|&v| v != 0.0));
+            let gap = (0..3).map(|j| (p[j] - x[j]).powi(2)).sum::<f64>().sqrt();
+            if outside && gap > tol * det.powf(1.0 / d as f64) {
+                return None;
+            }
             done = true;
             break;
         }
@@ -306,5 +336,27 @@ mod tests {
         let s = inverse_map(ElemType::Quad4, &c, x, 1e-9).unwrap();
         assert!((0..2).all(|k| (r[k] - s[k]).abs() < 1e-12));
         assert!(inverse_map(ElemType::Quad4, &c, [5., 5., 0.], 1e-9).is_none());
+    }
+}
+
+#[cfg(test)]
+mod embedded {
+    use super::*;
+
+    #[test]
+    fn a_line_in_space_has_its_length_and_the_gradient_along_it() {
+        let x = [[1.0, 0.0, 2.0], [0.0, 2.0, 4.0]]; // length 3
+        let mut g = QpGeom::default();
+        assert!(Table::volume(ElemType::Edge2, 2).reinit(&x, &mut g));
+        assert!((g.jxw.iter().sum::<f64>() - 3.0).abs() < 1e-14);
+        // d/ds of the second shape function is 1/3 along the unit tangent (-1, 2, 2) / 3
+        let fe = FeType::P1;
+        let d = eval_at(fe, ElemType::Edge2, &x, [0.3, 0.0, 0.0])[1].1;
+        for (a, b) in d.iter().zip([-1.0, 2.0, 2.0]) {
+            assert!((a - b / 9.0).abs() < 1e-14);
+        }
+        let middle = [0.5, 1.0, 3.0];
+        assert!(inverse_map(ElemType::Edge2, &x, middle, 1e-8).is_some());
+        assert!(inverse_map(ElemType::Edge2, &x, [0.5, 1.0, 3.1], 1e-8).is_none());
     }
 }

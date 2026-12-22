@@ -17,6 +17,25 @@ use mrs_objects::Coupled;
 impl Problem {
     /// Sets the fields from the initial conditions, boundary-restricted ones last.
     pub fn apply_ics(&mut self) -> Result<()> {
+        let mut first: Vec<usize> = self.ics.iter().flat_map(|i| i.pps.clone()).collect();
+        let mut k = 0;
+        while k < first.len() {
+            first.extend(self.pps[first[k]].pps.clone());
+            k += 1;
+        }
+        for i in self.pp_order.clone() {
+            if first.contains(&i) {
+                self.fields.pps[i] = self.postprocessor(i)?;
+            }
+        }
+        for &i in self.ics.iter().flat_map(|i| &i.pps) {
+            if self.fields.pps[i].abs() < 1e-6 {
+                let name = &self.pps[i].name;
+                return Err(Error::input(format!(
+                    "The integral of '{name}' cannot be zero!"
+                )));
+            }
+        }
         let mut u = std::mem::take(&mut self.fields.u);
         let mut aux = std::mem::take(&mut self.fields.aux);
         let mut result = Ok(());
@@ -54,6 +73,12 @@ impl Problem {
         let mesh = self.asm.mesh();
         let ctx = self.fields.ctx();
         let fe = map.vars[v].fe;
+        if fe.is_scalar() {
+            if let Some(d) = map.node_dof(v, 0) {
+                x[d] = ic.obj.value(&ctx, &[0.0; 3]);
+            }
+            return Ok(());
+        }
         if let Some(b) = &ic.boundaries {
             if !fe.is_nodal() {
                 return Err(Error::input(format!(

@@ -51,6 +51,10 @@ pub struct SolverOptions {
     pub jacobian_test: JacobianTest,
     /// Takes at least one iteration (`-snes_force_iteration`).
     pub force_iteration: bool,
+    /// Says why a linear solve ended (`-ksp_converged_reason`).
+    pub linear_reason: bool,
+    /// Writes the first assembled system to this file, for comparison with MOOSE.
+    pub dump_system: Option<std::path::PathBuf>,
     /// False for `Problem/solve = false`.
     pub solve: bool,
 }
@@ -71,6 +75,8 @@ impl Default for SolverOptions {
             linear_problem: false,
             jacobian_test: JacobianTest::Off,
             force_iteration: false,
+            linear_reason: false,
+            dump_system: None,
             solve: true,
         }
     }
@@ -82,7 +88,7 @@ const DIRECT_BELOW: f64 = 2e7;
 const DIRECT_LIMIT: f64 = 3e10;
 /// Relative accuracy asked of GMRES. Tighter than MOOSE's default so that the linear solver
 /// does not show in comparisons with reference results.
-const KRYLOV_TOL: f64 = 1e-9;
+const KRYLOV_TOL: f64 = 1e-12;
 
 /// The implicit system of one time step.
 pub(crate) struct System {
@@ -132,15 +138,50 @@ impl Problem {
             Some(j) => {
                 self.asm.jacobian(&self.physics, &st, Parts::ALL, r, j)?;
                 old(r);
+                self.add_lumped(r, Some(j), false);
+                self.scale_rows(r, Some(j));
                 self.asm.nodal_bcs(&self.physics, &st, r, Some(j));
             }
             None => {
                 self.asm.residual(&self.physics, &st, Parts::ALL, r)?;
                 old(r);
+                self.add_lumped(r, None, false);
+                self.scale_rows(r, None);
                 self.asm.nodal_bcs(&self.physics, &st, r, None);
             }
         }
         Ok(())
+    }
+
+    /// Adds the lumped time derivatives, or the absolute values of the summands.
+    fn add_lumped(&self, r: &mut [f64], j: Option<&mut Csr>, abs: bool) {
+        for &(d, m) in &self.lumped {
+            let v = m * self.fields.u_dot[d];
+            r[d] += if abs { v.abs() } else { v };
+        }
+        if let Some(j) = j {
+            for &(d, m) in &self.lumped {
+                if let Some(k) = j.find(d, d) {
+                    let v = m * self.fields.dudot;
+                    j.val[k] += if abs { v.abs() } else { v };
+                }
+            }
+        }
+    }
+
+    /// Applies the scaling factors of the variables.
+    fn scale_rows(&self, r: &mut [f64], j: Option<&mut Csr>) {
+        if self.row_scale.is_empty() {
+            return;
+        }
+        r.iter_mut().zip(&self.row_scale).for_each(|(r, s)| *r *= s);
+        if let Some(j) = j {
+            for (i, s) in self.row_scale.iter().enumerate() {
+                j.val[j.ptr[i]..j.ptr[i + 1]]
+                    .iter_mut()
+                    .for_each(|v| *v *= s);
+            }
+        }
     }
 
     /// Solves for the current time. `Ok(false)` means that the iteration did not converge.
@@ -160,8 +201,12 @@ impl Problem {
         let (mut r, mut trial) = (vec![0.0; n], vec![0.0; n]);
         self.evaluate(sys, &mut r, Some(&mut jac))?;
         let r0 = norm(&r);
+        if let Some(f) = self.options.dump_system.take() {
+            self.dump(&f, &r, &jac)?;
+        }
         let mut rnorm = r0;
-        let perm = jac.rcm();
+        let dofs = self.asm.dofs();
+        let perm = jac.rcm(dofs.n_dofs - dofs.n_local);
         let nonlinear = self.aux.iter().any(|a| a.on.has(Exec::NONLINEAR))
             || self.pps.iter().any(|p| p.on.has(Exec::NONLINEAR));
         // residual evaluations, and the length of the last update
@@ -257,6 +302,45 @@ impl Problem {
         }
     }
 
+    /// Writes residual and Jacobian in libMesh's numbering, one entry per line with the sum of
+    /// the absolute values of its summands: `r row value scale` and `j row column value scale`.
+    fn dump(&self, file: &std::path::Path, r: &[f64], jac: &Csr) -> Result<()> {
+        use std::fmt::Write;
+        let st = self.fields.state();
+        let (mut sr, mut sj) = (vec![0.0; r.len()], self.asm.matrix());
+        self.asm.scales(&self.physics, &st, &mut sr, &mut sj)?;
+        self.add_lumped(&mut sr, Some(&mut sj), true);
+        self.scale_rows(&mut sr, Some(&mut sj));
+        // rows of nodal conditions hold a difference of field values
+        let mut rows = vec![0.0; r.len()];
+        let mut one = jac.clone();
+        one.val.fill(f64::NAN);
+        self.asm
+            .nodal_bcs(&self.physics, &st, &mut rows, Some(&mut one));
+        let to = self.asm.dofs().upstream_order(self.asm.mesh());
+        let mut s = String::new();
+        for i in 0..r.len() {
+            let nodal = jac.ptr[i] < jac.ptr[i + 1] && !one.val[jac.ptr[i]].is_nan();
+            let size = if nodal {
+                self.fields.u[i].abs().max(1.0)
+            } else {
+                // the fields are themselves sums over the unknowns, so the products of matrix
+                // and unknowns count as summands too
+                let k = jac.ptr[i]..jac.ptr[i + 1];
+                let products = k.map(|k| sj.val[k] * self.fields.u[jac.col[k] as usize].abs());
+                sr[i] + products.sum::<f64>()
+            };
+            let _ = writeln!(s, "r {} {:e} {size:e}", to[i], r[i]);
+            for k in jac.ptr[i]..jac.ptr[i + 1] {
+                let size = if nodal { 1.0 } else { sj.val[k] };
+                let c = to[jac.col[k] as usize];
+                let _ = writeln!(s, "j {} {c} {:e} {size:e}", to[i], jac.val[k]);
+            }
+        }
+        std::fs::write(file, s)
+            .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))
+    }
+
     /// Replaces `b` by the solution of `a x = b`.
     fn linear_solve(&mut self, a: &Csr, perm: &[u32], b: &mut [f64]) -> Result<()> {
         let cost = a.profile_cost(perm);
@@ -286,6 +370,9 @@ impl Problem {
         Lu::new(a, perm)?.solve(b);
         self.linear_its += 1;
         if b.iter().all(|x| x.is_finite()) {
+            if self.options.linear_reason {
+                self.say("  Linear solve converged due to CONVERGED_ITS iterations 1");
+            }
             Ok(())
         } else {
             Err(Error::solve("the linear solution is not finite"))

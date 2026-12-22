@@ -7,7 +7,10 @@
 
 use crate::build::{Base, Build, Builder, Class};
 use crate::functions::{Function, FunctionRef};
-use crate::{Coupled, Ctx, Flux, Ic, Nodal, NodalObj, PpRef, Qp, Weak, WeakObj};
+use crate::{
+    Coupled, Ctx, Flux, General, Ic, Material, MaterialObj, Nodal, NodalObj, Postprocessor, PpRef,
+    Qp, Weak, WeakObj,
+};
 use mrs_ad::Scalar;
 use mrs_core::Result;
 use mrs_mesh::Point;
@@ -319,6 +322,206 @@ fn zero(_: &mut Build) -> Result<Box<dyn Ic>> {
     Ok(Box::new(Zero))
 }
 
+/// `MMSDiffusion`: diffusion with the coefficient of a manufactured solution.
+struct MmsDiffusion(Coupled, bool);
+impl Weak for MmsDiffusion {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let z = if self.1 { q.p[2] } else { 1.0 };
+        let u = (std::f64::consts::PI * q.p[0] * q.p[1] * z * c.t).sin();
+        Flux::flux(q.grad(self.0).map(|g| g * (u * u - 2.0 * u + 2.0)))
+    }
+}
+fn mms_diffusion(b: &mut Build) -> Obj {
+    Ok(Box::new(MmsDiffusion(b.variable()?, b.env.dim == 3)))
+}
+
+/// `EFieldAdvection`: -(grad test, s m E u).
+struct EField(Coupled, [Coupled; 3], f64);
+impl Weak for EField {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let u = q.val(self.0);
+        Flux::flux(self.1.map(|e| -(q.val(e) * u * self.2)))
+    }
+}
+fn p_efield() -> InputParameters {
+    none()
+        .def(
+            "efield",
+            Ty::Strs,
+            "1 1 1",
+            "The electric field responsible for charge advection",
+        )
+        .def(
+            "charge",
+            Ty::Enum("positive negative"),
+            "positive",
+            "Whether our primary variable is positive or negatively charged.",
+        )
+        .def("mobility", Ty::Real, 1, "The mobility of the charge")
+}
+fn efield(b: &mut Build) -> Obj {
+    let given = b.components("efield")?;
+    if given.len() < 3 {
+        b.warn("You supplied less than 3 arguments for the default vector value for variable efield. Did you accidently leave something off? We are going to assign 0s, assuming this was intentional.".into());
+    }
+    let mut e = [Coupled::Const(0.0); 3];
+    e.iter_mut().zip(given).for_each(|(e, c)| *e = c);
+    let sign = if b.p.option("charge")? == "POSITIVE" {
+        1.0
+    } else {
+        -1.0
+    };
+    Ok(Box::new(EField(
+        b.variable()?,
+        e,
+        sign * b.p.real("mobility")?,
+    )))
+}
+
+/// `DefaultPostprocessorDiffusion`: diffusion with a postprocessor as coefficient.
+struct PpDiffusion(Coupled, PpRef);
+impl Weak for PpDiffusion {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let k = self.1.get(c);
+        Flux::flux(q.grad(self.0).map(|g| g * k))
+    }
+}
+fn p_pp_diffusion() -> InputParameters {
+    none().def(
+        "pps_name",
+        Ty::Str,
+        0.1,
+        "The name of the postprocessor we are going to use",
+    )
+}
+fn pp_diffusion(b: &mut Build) -> Obj {
+    let k = b.pp("pps_name")?;
+    Ok(Box::new(PpDiffusion(b.variable()?, k)))
+}
+
+/// `Advection0`: -(test, v . grad u) with a velocity linear in x and y.
+struct Advection0(Coupled, [f64; 6]);
+impl Weak for Advection0 {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let ([x, y, _], g) = (q.p, q.grad(self.0));
+        let [a, b, c, d, e, f] = self.1;
+        Flux::source(-(g[0] * (a + b * x + c * y) + g[1] * (d + e * x + f * y)))
+    }
+}
+const VELOCITY: [&str; 6] = ["Au", "Bu", "Cu", "Av", "Bv", "Cv"];
+fn p_advection0() -> InputParameters {
+    (VELOCITY.into_iter()).fold(none(), |p, n| {
+        p.def(n, Ty::Real, 1, "Coefficient of the velocity")
+    })
+}
+fn advection0(b: &mut Build) -> Obj {
+    let mut v = [0.0; 6];
+    for (v, n) in v.iter_mut().zip(VELOCITY) {
+        *v = b.p.real(n)?;
+    }
+    Ok(Box::new(Advection0(b.variable()?, v)))
+}
+
+/// `ValueTest`, `GenericValueTest`: (test, -u).
+fn value_test(b: &mut Build) -> Obj {
+    Ok(Box::new(CoupledValue(b.variable()?)))
+}
+
+/// `TypesMaterial`: constants of every tensor order.
+struct Types(Vec<f64>);
+impl Material for Types {
+    fn eval<T: Scalar>(&self, _: &Ctx, _: &Qp<T>, out: &mut [T]) {
+        out.iter_mut()
+            .zip(&self.0)
+            .for_each(|(o, &v)| *o = T::cst(v));
+    }
+}
+fn p_types() -> InputParameters {
+    none().def(
+        "std_vec_prop_entry1",
+        Ty::Real,
+        8,
+        "Select a custom entry for _std_vec_prop[_qp](1)",
+    )
+}
+fn types(b: &mut Build) -> Result<Box<dyn MaterialObj>> {
+    let entry = b.p.real("std_vec_prop_entry1")?;
+    // digits of the index in base three, the last one with weight 0.1
+    let tensor = |order: u32| -> Vec<f64> {
+        (0..3usize.pow(order))
+            .map(|n| {
+                (0..order).fold(0.0, |s, k| {
+                    let digit = (n / 3usize.pow(order - 1 - k) % 3) as f64;
+                    if k + 1 == order {
+                        s + 0.1 * digit
+                    } else {
+                        s + digit * 10f64.powi((order - 2 - k) as i32)
+                    }
+                })
+            })
+            .collect()
+    };
+    let mut all = Vec::new();
+    for (name, v) in [
+        ("real_prop", vec![1.0]),
+        ("stdvec_prop", vec![9.0, entry]),
+        ("realvec_prop", vec![6.0, 5.0, 4.0]),
+        ("real_gradient_prop", vec![0.0, 1.0, 2.0]),
+        (
+            "tensor_prop",
+            vec![11.0, 0.0, 0.0, 0.0, 22.0, 0.0, 0.0, 0.0, 33.0],
+        ),
+        ("rank_two_tensor_prop", tensor(2)),
+        ("rank_three_tensor_prop", tensor(3)),
+        ("rank_four_tensor_prop", tensor(4)),
+    ] {
+        b.declare(name, v.len())?;
+        all.extend(v);
+    }
+    Ok(Box::new(Types(all)))
+}
+
+/// `TestPostprocessor`: values that depend on its own earlier values.
+fn p_test_pp() -> InputParameters {
+    none()
+        .req(
+            "test_type",
+            Ty::Enum("grow use_older_value report_old custom_execute_on"),
+            "The type of test to perform",
+        )
+        .def(
+            "report_name",
+            Ty::Str,
+            0,
+            "The name of the postprocessor value to report",
+        )
+}
+fn test_pp(b: &mut Build) -> Result<Postprocessor> {
+    let own = b.env.postprocessors.iter().position(|n| *n == b.p.name);
+    let own = own.map_or(PpRef::Const(0.0), PpRef::Slot);
+    let of: Box<dyn Fn(&Ctx) -> f64 + Send + Sync> = match b.p.option("test_type")?.as_str() {
+        "GROW" => Box::new(move |c| match c.step {
+            0 => 1.0,
+            _ => own.of(c.pps_old) + 1.0,
+        }),
+        "USE_OLDER_VALUE" => Box::new(move |c| match c.step {
+            0 => 1.0,
+            _ => own.of(c.pps_old) + own.of(c.pps_older),
+        }),
+        "REPORT_OLD" => {
+            let p = b.pp("report_name")?;
+            Box::new(move |c| p.of(c.pps_old))
+        }
+        _ => {
+            return Err(mrs_core::Error::not_ported(
+                "test_type = custom_execute_on is not ported yet",
+            )
+            .at(b.p.loc_of("test_type")));
+        }
+    };
+    Ok(Postprocessor::General(General::Of(of)))
+}
+
 const fn kernel(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> Obj) -> Class {
     Class::new(name, Base::Kernel, p, Builder::Weak(b))
 }
@@ -332,6 +535,29 @@ pub(crate) const CLASSES: &[Class] = &[
     kernel("ADFluxDivergence", p_flux_divergence, flux_divergence),
     kernel("ADCoupledConvection", p_convection, convection),
     kernel("FuncCoefDiffusion", p_func_coef, func_coef),
+    kernel("MMSDiffusion", none, mms_diffusion),
+    kernel("EFieldAdvection", p_efield, efield),
+    kernel(
+        "DefaultPostprocessorDiffusion",
+        p_pp_diffusion,
+        pp_diffusion,
+    ),
+    kernel("Advection0", p_advection0, advection0),
+    kernel("ValueTest", none, value_test),
+    kernel("GenericValueTest", none, value_test),
+    kernel("ADGenericValueTest", none, value_test),
+    Class::new(
+        "TypesMaterial",
+        Base::Material,
+        p_types,
+        Builder::Material(types),
+    ),
+    Class::new(
+        "TestPostprocessor",
+        Base::Postprocessor,
+        p_test_pp,
+        Builder::Postprocessor(test_pp),
+    ),
     side("InflowBC", p_inflow, inflow),
     side("WeakGradientBC", none, weak_gradient),
     side("PostprocessorNeumannBC", p_pp_neumann, pp_neumann),

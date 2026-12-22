@@ -109,6 +109,14 @@ impl Weak for BodyForce {
     }
 }
 
+/// `MatBodyForce`, `ADMatBodyForce`: a body force times a material property.
+struct MatBodyForce(BodyForce, Prop);
+impl Weak for MatBodyForce {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        Flux::source(self.0.eval(c, q).source * q.prop(self.1))
+    }
+}
+
 /// `CoupledForce`, `MatCoupledForce` and AD versions: (test, -sum c_j p_j v_j).
 struct CoupledForce(Vec<(Coupled, f64, Prop)>);
 impl Weak for CoupledForce {
@@ -144,12 +152,14 @@ enum Quantity {
 }
 enum Velocity {
     Gradient(Coupled),
+    Vars([Coupled; 3]),
     Prop(usize),
 }
 impl Weak for ConservativeAdvection {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
         let v = match self.velocity {
             Velocity::Gradient(c) => q.grad(c),
+            Velocity::Vars(v) => v.map(|c| q.val(c)),
             Velocity::Prop(o) => [q.props[o], q.props[o + 1], q.props[o + 2]],
         };
         let u = match self.quantity {
@@ -172,7 +182,7 @@ impl Weak for NullKernel {
 fn none() -> InputParameters {
     InputParameters::new()
 }
-fn diffusion(b: &mut Build) -> Obj {
+pub(crate) fn diffusion(b: &mut Build) -> Obj {
     Ok(Box::new(Diffusion(b.variable()?)))
 }
 
@@ -326,13 +336,32 @@ fn p_body_force() -> InputParameters {
             "A postprocessor whose value is multiplied by the body force",
         )
 }
-fn body_force(b: &mut Build) -> Obj {
+fn force(b: &mut Build) -> Result<BodyForce> {
     let pp = b.pp("postprocessor")?;
-    Ok(Box::new(BodyForce {
+    Ok(BodyForce {
         value: b.p.real("value")?,
         f: b.function("function")?,
         pp,
-    }))
+    })
+}
+fn body_force(b: &mut Build) -> Obj {
+    Ok(Box::new(force(b)?))
+}
+fn p_mat_body_force() -> InputParameters {
+    p_body_force().req(
+        "material_property",
+        Ty::Str,
+        "Material property defining the body force",
+    )
+    .opt(
+        "coupled_variables",
+        Ty::Strs,
+        "Vector of variables that the property depends on; the Jacobian here is exact without it",
+    )
+}
+fn mat_body_force(b: &mut Build) -> Obj {
+    let p = b.prop("material_property")?;
+    Ok(Box::new(MatBodyForce(force(b)?, p)))
 }
 
 fn p_coupled_force() -> InputParameters {
@@ -350,7 +379,7 @@ fn p_coupled_force() -> InputParameters {
         )
 }
 fn own_v_error(b: &Build) -> mrs_core::Error {
-    b.p.err("v", "Coupled variable 'v' needs to be different from 'variable', consider using Reaction or somethig similar")
+    b.p.err("v", "Coupled variable 'v' needs to be different from 'variable' with CoupledForce / ADCoupledForce, consider using Reaction or somethig similar")
 }
 fn coupled_force(b: &mut Build) -> Obj {
     let v = b.coupled("v")?;
@@ -504,19 +533,42 @@ fn p_advection() -> InputParameters {
             Ty::Str,
             "Velocity vector given as a material",
         )
-        .unported(&["velocity_variable", "velocity"])
+        .opt(
+            "velocity_variable",
+            Ty::Strs,
+            "Velocity vector given as a variable",
+        )
+        .opt(
+            "velocity",
+            Ty::Strs,
+            "Deprecated name of 'velocity_variable'; of 'velocity_material' in the AD version.",
+        )
+}
+fn ad_advection(b: &mut Build) -> Obj {
+    advect(b, true)
 }
 fn advection(b: &mut Build) -> Obj {
+    advect(b, false)
+}
+fn advect(b: &mut Build, ad: bool) -> Obj {
     if b.p.option("upwinding_type")? != "NONE" {
         return Err(
             Error::not_ported("full upwinding is not ported yet").at(b.p.loc_of("upwinding_type"))
         );
     }
-    let (g, m) = (
-        b.p.is_set("velocity_as_variable_gradient"),
-        b.p.is_set("velocity_material"),
-    );
-    if g == m {
+    let old = b.p.is_set("velocity");
+    if old {
+        let new = if ad {
+            "velocity_material"
+        } else {
+            "velocity_variable"
+        };
+        b.deprecated(format!("'velocity' has been deprecated and will be removed on 12/31/2025. Please use '{new}' instead."));
+    }
+    let g = b.p.is_set("velocity_as_variable_gradient");
+    let m = b.p.is_set("velocity_material") || ad && old;
+    let v = b.p.is_set("velocity_variable") || !ad && old;
+    if usize::from(g) + usize::from(m) + usize::from(v) != 1 {
         return Err(b.p.err(
             "velocity_material",
             "One and only one of the following input variables must be specified: velocity_variable, \
@@ -532,8 +584,16 @@ fn advection(b: &mut Build) -> Obj {
             ));
         }
         Velocity::Gradient(v)
+    } else if v {
+        let name = if old { "velocity" } else { "velocity_variable" };
+        let mut v = [Coupled::Const(0.0); 3];
+        v.iter_mut()
+            .zip(b.components(name)?)
+            .for_each(|(v, c)| *v = c);
+        Velocity::Vars(v)
     } else {
-        let name = b.p.str("velocity_material")?;
+        let name =
+            b.p.str(if old { "velocity" } else { "velocity_material" })?;
         Velocity::Prop(b.prop_slot(&name, 3)?)
     };
     let quantity = if b.p.is_set("advected_quantity") {
@@ -594,6 +654,15 @@ pub(crate) const CLASSES: &[Class] = &[
     k("CoupledTimeDerivative", p_coupled_time, coupled_time),
     k("ADCoupledTimeDerivative", p_coupled_time, coupled_time),
     k("ConservativeAdvection", p_advection, advection),
-    k("ADConservativeAdvection", p_advection, advection),
+    k("ADConservativeAdvection", p_advection, ad_advection),
+    k("MatBodyForce", p_mat_body_force, mat_body_force),
+    k("ADMatBodyForce", p_mat_body_force, mat_body_force),
+    Class::new(
+        "MassLumpedTimeDerivative",
+        Base::Kernel,
+        none,
+        Builder::Lumped,
+    )
+    .timed(),
     k("NullKernel", p_null, null),
 ];

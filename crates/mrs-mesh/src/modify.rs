@@ -105,6 +105,97 @@ fn add_sides(m: &mut Mesh, sides: Vec<(u32, u8)>, id: i32, name: &str) {
 }
 
 /// Adds nodes to node set `id`.
+/// Makes a side set of every node set: the sides all of whose nodes are in it. A side set of the
+/// same number keeps its sides.
+pub fn side_sets_from_node_sets(m: &mut Mesh) {
+    let mut found: Vec<(i32, (u32, u8))> = Vec::new();
+    for (&id, set) in &m.node_sets {
+        let mut inside = vec![false; m.n_nodes()];
+        set.iter().for_each(|&n| inside[n as usize] = true);
+        for e in 0..m.n_elems() {
+            for s in 0..m.types[e].n_sides() {
+                if m.side_nodes(e, s).iter().all(|&n| inside[n as usize]) {
+                    found.push((id, (e as u32, s as u8)));
+                }
+            }
+        }
+    }
+    let known = m.side_sets.clone();
+    for (id, side) in found {
+        if known.get(&id).is_none_or(|k| !k.contains(&side)) {
+            m.side_sets.entry(id).or_default().push(side);
+        }
+    }
+}
+
+/// Replaces every element by the full second-order one with straight edges. Node sets keep the
+/// nodes they have.
+pub fn second_order(m: &Mesh) -> Mesh {
+    use crate::ElemType::*;
+    let mut out = m.clone();
+    out.types.clear();
+    let mut lists: Vec<Vec<u32>> = Vec::new();
+    let mut known = std::collections::HashMap::<Vec<u32>, u32>::new();
+    for e in 0..m.n_elems() {
+        let old = m.types[e];
+        let t = match old.linear() {
+            Edge2 => Edge3,
+            Tri3 => Tri6,
+            Quad4 => Quad9,
+            Tet4 => Tet10,
+            Hex8 => Hex27,
+            t => t,
+        };
+        let mut nodes = m.elem(e).to_vec();
+        let n = t.n_vertices();
+        for i in nodes.len()..t.n_nodes() {
+            // the vertices whose mean is the new node
+            let r = t.node_ref(i);
+            let simplex = matches!(t, Tri6 | Tet10);
+            let on: Vec<usize> = if simplex {
+                (0..n * n)
+                    .map(|k| [k / n, k % n])
+                    .find(|[a, b]| {
+                        let (p, q) = (t.node_ref(*a), t.node_ref(*b));
+                        a < b && (0..3).all(|k| (p[k] + q[k] - 2.0 * r[k]).abs() < 1e-12)
+                    })
+                    .map_or(Vec::new(), |v| v.to_vec())
+            } else {
+                (0..n)
+                    .filter(|&v| {
+                        let p = t.node_ref(v);
+                        (0..t.dim()).all(|k| r[k] == 0.0 || r[k] == p[k])
+                    })
+                    .collect()
+            };
+            let mut key: Vec<u32> = on.iter().map(|&v| nodes[v]).collect();
+            key.sort_unstable();
+            let next = out.nodes.len() as u32;
+            let id = *known.entry(key.clone()).or_insert(next);
+            if id == next {
+                let mean = |k: usize| {
+                    let sum: f64 = key.iter().map(|&v| m.nodes[v as usize][k]).sum();
+                    sum / key.len() as f64
+                };
+                out.nodes.push([mean(0), mean(1), mean(2)]);
+            }
+            nodes.push(id);
+        }
+        out.types.push(t);
+        lists.push(nodes);
+    }
+    let mut fresh = Mesh::new(m.dim);
+    fresh.nodes = out.nodes;
+    fresh.block_names = out.block_names;
+    fresh.boundary_names = out.boundary_names;
+    fresh.side_sets = out.side_sets;
+    fresh.node_sets = out.node_sets;
+    for (e, nodes) in lists.iter().enumerate() {
+        fresh.add_elem(out.types[e], nodes, m.subdomain[e]);
+    }
+    fresh
+}
+
 pub fn add_node_set(m: &mut Mesh, nodes: Vec<u32>, id: i32, name: &str) {
     let set = m.node_sets.entry(id).or_default();
     set.extend(nodes);
@@ -157,7 +248,7 @@ mod tests {
 
     #[test]
     fn node_and_side_counts() {
-        use ElemType::*;
+        use crate::ElemType::*;
         for (d, t, nodes, elems, sides) in [
             (1, Edge2, 4, 3, 1),
             (1, Edge3, 7, 3, 1),

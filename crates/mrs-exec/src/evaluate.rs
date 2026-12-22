@@ -9,14 +9,15 @@ use mrs_assembly::Scratch;
 use mrs_core::{Error, Result};
 use mrs_fe::{eval_at, inverse_map};
 use mrs_mesh::Point;
-use mrs_objects::{Coupled, General, Postprocessor, Qp, Reduce, Sampler};
+use mrs_objects::{Coupled, General, OnLine, Postprocessor, Qp, Reduce, Sampler};
 
 /// Accumulates samples according to a [`Reduce`].
 struct Acc {
     how: Reduce,
     sum: f64,
     measure: f64,
-    extreme: Option<f64>,
+    /// Key and value.
+    extreme: Option<(f64, f64)>,
 }
 impl Acc {
     fn new(how: Reduce) -> Self {
@@ -28,12 +29,16 @@ impl Acc {
         }
     }
     fn add(&mut self, v: f64, w: f64) {
+        self.add_keyed(v, v, w);
+    }
+    /// For extremes: the value `v` where `key` is largest or smallest.
+    fn add_keyed(&mut self, key: f64, v: f64, w: f64) {
         self.sum += v * w;
         self.measure += w;
         self.extreme = Some(match (self.how, self.extreme) {
-            (Reduce::Max, Some(m)) => m.max(v),
-            (Reduce::Min, Some(m)) => m.min(v),
-            _ => v,
+            (Reduce::Max, Some(m)) if m >= (key, v) => m,
+            (Reduce::Min, Some(m)) if m <= (key, v) => m,
+            _ => (key, v),
         });
     }
     fn finish(self) -> f64 {
@@ -42,8 +47,8 @@ impl Acc {
             Reduce::Average => self.sum / self.measure,
             Reduce::Root => self.sum.sqrt(),
             // the start values of MOOSE's extreme-value postprocessors
-            Reduce::Max => self.extreme.unwrap_or(-f64::MAX),
-            Reduce::Min => self.extreme.unwrap_or(f64::MAX),
+            Reduce::Max => self.extreme.map_or(-f64::MAX, |e| e.1),
+            Reduce::Min => self.extreme.map_or(f64::MAX, |e| e.1),
         }
     }
 }
@@ -67,6 +72,7 @@ impl Problem {
         for before in [true, false] {
             for i in self.pp_order.clone() {
                 if early[i] == before && self.pps[i].on.has(flag) {
+                    self.remember(i);
                     self.fields.pps[i] = self.postprocessor(i)?;
                 }
             }
@@ -75,6 +81,27 @@ impl Problem {
             }
         }
         Ok(())
+    }
+
+    /// Updates the memory of a postprocessor that keeps some.
+    fn remember(&mut self, i: usize) {
+        let Postprocessor::General(g) = &self.pps[i].obj else {
+            return;
+        };
+        let ctx = self.fields.ctx();
+        let [a, b] = self.fields.memory[i];
+        self.fields.memory[i] = match g {
+            General::TimeExtreme { of, how, .. } => {
+                let v = how.of(of.get(&ctx));
+                let best = how.better(a, v);
+                [best, if best == v { ctx.t } else { b }]
+            }
+            // failures counted before the current step, and that step
+            General::Failures { .. } if b != ctx.step as f64 => {
+                [self.fields.failures as f64, ctx.step as f64]
+            }
+            _ => return,
+        };
     }
 
     /// Evaluates the auxiliary kernels scheduled on `flag`.
@@ -91,13 +118,21 @@ impl Problem {
         result
     }
 
+    /// The context while the auxiliary solution is being computed in `aux`.
+    fn ctx_with<'a>(&'a self, aux: &'a [f64]) -> mrs_objects::Ctx<'a> {
+        let mut c = self.fields.ctx();
+        c.scalars[1] = aux.get(self.fields.scalars[1]..).unwrap_or(&[]);
+        c
+    }
+
     fn aux_kernel(&self, k: usize, aux: &mut [f64], s: &mut Scratch<f64>) -> Result<()> {
         let a = &self.aux[k];
         let mesh = self.asm.mesh();
         let map = self.asm.aux();
-        let ctx = self.fields.ctx();
-        if map.vars[a.var].fe.is_nodal() {
+        let fe = map.vars[a.var].fe;
+        if fe.is_nodal() || fe.is_scalar() {
             let nodes: Vec<u32> = match &a.boundaries {
+                _ if fe.is_scalar() => vec![0],
                 Some(b) => b
                     .iter()
                     .filter_map(|b| mesh.node_sets.get(b))
@@ -118,13 +153,19 @@ impl Problem {
                 };
                 self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
                 let q = Qp {
-                    p: mesh.nodes[n as usize],
+                    p: if fe.is_scalar() {
+                        [0.0; 3]
+                    } else {
+                        mesh.nodes[n as usize]
+                    },
                     normal: [0.0; 3],
                     vars: &v,
                     aux: &w,
                     props: &[],
+                    grad_dots: &[],
                 };
-                aux[d] = a.obj.value(&ctx, &q);
+                let value = a.obj.value(&self.ctx_with(aux), &q);
+                aux[d] = value;
             }
             return Ok(());
         }
@@ -152,6 +193,7 @@ impl Problem {
                 ..self.fields.state()
             };
             self.asm.reinit(&self.physics, &st, e, side, s)?;
+            let ctx = self.ctx_with(aux);
             let mut acc = Acc::new(Reduce::Average);
             for q in 0..s.batch.len() {
                 acc.add(a.obj.value(&ctx, &s.batch.at(q)), s.geom.jxw[q]);
@@ -185,7 +227,8 @@ impl Problem {
         for (e, side) in places {
             self.asm.reinit(&self.physics, &st, e, side, &mut s)?;
             for q in 0..s.batch.len() {
-                acc.add(f.at(&ctx, &s.batch.at(q)), s.geom.jxw[q]);
+                let at = s.batch.at(q);
+                acc.add_keyed(f.key(&ctx, &at), f.at(&ctx, &at), s.geom.jxw[q]);
             }
         }
         Ok(acc.finish())
@@ -242,12 +285,13 @@ impl Problem {
                         vars: &v,
                         aux: &w,
                         props: &[],
+                        grad_dots: &[],
                     };
-                    acc.add(f.at(&ctx, &q), 1.0);
+                    acc.add_keyed(f.key(&ctx, &q), f.at(&ctx, &q), 1.0);
                 }
                 Ok(acc.finish())
             }
-            Postprocessor::General(g) => self.general(g, &p.name, &p.blocks),
+            Postprocessor::General(g) => self.general(g, i),
         }
     }
 
@@ -264,7 +308,8 @@ impl Problem {
         }
     }
 
-    fn general(&self, g: &General, name: &str, blocks: &[i32]) -> Result<f64> {
+    fn general(&self, g: &General, i: usize) -> Result<f64> {
+        let (name, blocks) = (&self.pps[i].name, &self.pps[i].blocks);
         let mesh = self.asm.mesh();
         let ctx = self.fields.ctx();
         let value = |v: Coupled, d: usize| match v {
@@ -286,6 +331,18 @@ impl Problem {
                     "No element located at {at:?} in PointValue Postprocessor named: {name}"
                 ))
             })?,
+            General::Scalar(v, exact) => {
+                let (m, i) = match *v {
+                    Coupled::Sol(i) => (self.asm.dofs(), i),
+                    Coupled::Aux(i) => (self.asm.aux(), i),
+                    Coupled::Const(c) => return Ok(c),
+                };
+                let u = m.node_dof(i, 0).map_or(0.0, |d| value(*v, d));
+                match exact {
+                    Some(f) => (u - f.value(&ctx, &[0.0; 3])).abs(),
+                    None => u,
+                }
+            }
             General::NodeValue { v, node, scale } => {
                 if *node >= mesh.n_nodes() {
                     return Err(Error::input(format!(
@@ -321,6 +378,19 @@ impl Problem {
                 }
                 n as f64
             }
+            General::Receiver { .. } => ctx.pps[i],
+            General::Of(f) => f(&ctx),
+            General::TimeExtreme { time, .. } => self.fields.memory[i][usize::from(*time)],
+            General::Failures { current } => {
+                let before = if *current {
+                    self.fields.memory[i][0]
+                } else {
+                    0.0
+                };
+                self.fields.failures as f64 - before
+            }
+            General::Change { of, .. } => g.change(*of, &ctx),
+            General::OnLine(l) => self.on_line(l, name)?,
             General::NumElements => mesh.n_elems() as f64,
             General::NumNodes => mesh.n_nodes() as f64,
             General::TimestepSize => ctx.dt,
@@ -339,6 +409,57 @@ impl Problem {
                 expr.eval(&a)
             }
         })
+    }
+
+    /// Distance from the start of a line at which a variable takes a value, by bisection.
+    fn on_line(&self, l: &OnLine, name: &str) -> Result<f64> {
+        let fail = |text: String| {
+            if l.required {
+                Err(Error::solve(format!(
+                    "The following error occurred in the Postprocessor '{name}' of type FindValueOnLine.\n\n{text}"
+                )))
+            } else {
+                Ok(l.default)
+            }
+        };
+        let at = |s: f64| -> Result<f64> {
+            let p = std::array::from_fn(|k| s * (l.end[k] - l.start[k]) + l.start[k]);
+            self.sample(l.v, p)?.ok_or_else(|| {
+                Error::solve("No element found at the current search point. Please make sure the sampling line stays inside the mesh completely.")
+            })
+        };
+        let (left, right) = (at(0.0)?, at(1.0)?);
+        let (low, high) = (left.min(right), left.max(right));
+        let target = l.target;
+        if target < low {
+            return fail(format!(
+                "Target value {target:.4e} is less than the minimum sampled value {low:.4e}"
+            ));
+        }
+        if target > high {
+            return fail(format!(
+                "Target value {target:.4e} is greater than the maximum sampled value {high:.4e}"
+            ));
+        }
+        let (mut a, mut b, mut value) = (0.0, 1.0, 0.0);
+        for _ in 0..l.depth {
+            let s = (a + b) / 2.0;
+            value = at(s)?;
+            if (value - target).abs() <= l.tol {
+                let length: f64 = (0..3).map(|k| (l.end[k] - l.start[k]).powi(2)).sum();
+                return Ok(s * length.sqrt());
+            }
+            let to_the_left = if left < right {
+                target < value
+            } else {
+                target > value
+            };
+            if to_the_left { b = s } else { a = s }
+        }
+        fail(format!(
+            "Target value {target:.4e} not found on line within tolerance.\nLast sample: {value:.4e}, difference from target: {:.4e}",
+            (target - value).abs()
+        ))
     }
 
     /// Value of a variable at a point; `None` outside the mesh.

@@ -44,6 +44,11 @@ impl Function for Constant {
 enum Symbol {
     Pp(PpRef),
     Function(FunctionRef),
+    /// A scalar unknown, or a scalar auxiliary variable (1), by its position.
+    Scalar(usize, usize),
+}
+fn scalar(c: &Ctx, system: usize, i: usize) -> f64 {
+    c.scalars[system].get(i).copied().unwrap_or(0.0)
 }
 
 /// `ParsedFunction`: an interpreted expression of x, y, z, t and named symbols.
@@ -58,6 +63,7 @@ impl Parsed {
         a.push(Dual::seed(c.t, 3, 1.0));
         a.extend(self.symbols.iter().map(|s| match s {
             Symbol::Pp(r) => Dual::cst(r.get(c)),
+            Symbol::Scalar(s, i) => Dual::cst(scalar(c, *s, *i)),
             Symbol::Function(f) => {
                 let g = f.gradient(c, p);
                 Dual {
@@ -76,6 +82,7 @@ impl Function for Parsed {
         a[..4].copy_from_slice(&[p[0], p[1], p[2], c.t]);
         let of = |s: &Symbol| match s {
             Symbol::Pp(r) => r.get(c),
+            Symbol::Scalar(s, i) => scalar(c, *s, *i),
             Symbol::Function(f) => f.value(c, p),
         };
         let n = 4 + self.symbols.len();
@@ -126,13 +133,19 @@ fn symbols(b: &mut Build) -> Result<(Vec<String>, Vec<Symbol>)> {
         if ["x", "y", "z", "t"].contains(&n.as_str()) {
             return Err(b.p.err(
                 "symbol_names",
-                "x, y, z, and t cannot be used in 'symbol_names'",
+                "The variables \"x, y, z, and t\" in the ParsedFunction are pre-declared for use and must not be declared in \"symbol_names\"",
             ));
         }
         out.push(if let Ok(r) = b.pp_named("symbol_values", v) {
             Symbol::Pp(r)
         } else if let Some(f) = b.env.functions.get(v) {
             Symbol::Function(f.clone())
+        } else if let Some((s, i)) = b.scalar_position(v) {
+            Symbol::Scalar(s, i)
+        } else if b.is_variable(v) {
+            return Err(b.p.obj_err(format_args!(
+                "The only variables supported by ParsedFunction are scalar variables, and var '{v}' is not scalar."
+            )));
         } else {
             return Err(b.p.err(
                 "symbol_values",
@@ -375,9 +388,9 @@ fn table(b: &Build) -> Result<Table> {
     } else if set("xy_data") {
         let v = p.reals("xy_data")?;
         if v.len() % 2 != 0 {
-            return Err(p.err(
-                "xy_data",
-                "Length of data provided in 'xy_data' must be a multiple of 2.",
+            return err(&format!(
+                "In {}: Length of data provided in 'xy_data' must be a multiple of 2.",
+                p.name
             ));
         }
         (
@@ -388,7 +401,10 @@ fn table(b: &Build) -> Result<Table> {
         return err("Unknown X-Y data source. Are you missing a parameter? Did you misspell one?");
     };
     if x.len() != y.len() {
-        return err("Lengths of x and y data do not match.");
+        return err(&format!(
+            "In {}: Lengths of x and y data do not match.",
+            p.name
+        ));
     }
     if x.is_empty() {
         return err("The table has no data.");
@@ -415,7 +431,10 @@ fn table_file(b: &Build) -> Result<(Vec<f64>, Vec<f64>)> {
     let text = std::fs::read_to_string(&path).map_err(|e| {
         p.err(
             "data_file",
-            format_args!("Error opening file {}: {e}", path.display()),
+            format_args!(
+                "Unable to open file \"{}\". Check to make sure that it exists and that you have read permission. ({e})",
+                path.display()
+            ),
         )
     })?;
     let mut header: Vec<String> = Vec::new();
@@ -461,6 +480,7 @@ fn table_file(b: &Build) -> Result<(Vec<f64>, Vec<f64>)> {
             .map(|j| lines.iter().map(|l| l[j]).collect())
             .collect()
     };
+    let of = if by_row { "rows" } else { "columns" };
     let pick = |title: &str, index: &str| -> Result<Vec<f64>> {
         let i = if p.is_set(title) {
             let t = p.str(title)?;
@@ -472,14 +492,34 @@ fn table_file(b: &Build) -> Result<(Vec<f64>, Vec<f64>)> {
             p.uint(index)?
         };
         data.get(i).cloned().ok_or_else(|| {
+            let name = p.get("data_file").unwrap_or_default();
             p.err(
-                "data_file",
-                format_args!("the file has no data at index {i}"),
+                index,
+                format_args!(
+                    "Index out-of-range of the available data in '{name}', which contains {} {of} of data.",
+                    data.len()
+                ),
             )
         })
     };
-    if p.bool("xy_in_file_only")? && data.len() != 2 {
-        return Err(p.err("data_file", format_args!("Read more than two rows/columns of data from file. Did you mean to use \"xy_in_file_only = false\"? (found {})", data.len())));
+    let only_two = p.bool("xy_in_file_only")? && !p.is_set("x_title") && !p.is_set("y_title");
+    if only_two && data.len() > 2 {
+        return Err(p.obj_err(format_args!(
+            "In {}: Read more than two {of} of data from file '{}'.  Did you mean to use \"format = {}\" or set \"xy_in_file_only\" to false?",
+            p.name,
+            p.str("data_file")?,
+            if by_row { "columns" } else { "rows" }
+        )));
+    }
+    if !p.is_set("x_title")
+        && !p.is_set("y_title")
+        && p.uint("x_index_in_file")? == p.uint("y_index_in_file")?
+        && p.uint("x_index_in_file")? < data.len()
+    {
+        return Err(p.obj_err(format_args!(
+            "In {}: 'x_index_in_file' and 'y_index_in_file' are set to the same value.",
+            p.name
+        )));
     }
     Ok((
         pick("x_title", "x_index_in_file")?,
@@ -795,6 +835,145 @@ const fn f(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> 
     Class::new(name, Base::Function, p, Builder::Function(b))
 }
 
+/// `PiecewiseMultilinear`: linear interpolation on a grid in up to four of x, y, z and t.
+struct Grid {
+    /// Coordinate (3 for time) and abscissae of every axis.
+    axes: Vec<(usize, Vec<f64>)>,
+    /// Values, the first axis running fastest.
+    values: Vec<f64>,
+    epsilon: f64,
+}
+impl Grid {
+    fn sample(&self, t: f64, p: &Point) -> f64 {
+        // the cell, and the weight of its upper end, on every axis
+        let cell: Vec<(usize, usize, f64)> = (self.axes.iter())
+            .map(|(a, x)| {
+                let v = if *a == 3 { t } else { p[*a] };
+                let n = x.len() - 1;
+                if v <= x[0] {
+                    (0, 0, 0.0)
+                } else if v >= x[n] {
+                    (n, n, 0.0)
+                } else {
+                    let up = x.partition_point(|&g| g < v);
+                    let low = if x[up] == v { up } else { up - 1 };
+                    let h = x[up] - x[low];
+                    (low, up, if h > 0.0 { (v - x[low]) / h } else { 0.0 })
+                }
+            })
+            .collect();
+        let mut sum = 0.0;
+        for corner in 0..1usize << cell.len() {
+            let (mut weight, mut at, mut step) = (1.0, 0, 1);
+            for (k, (low, up, w)) in cell.iter().enumerate() {
+                let upper = corner >> k & 1 == 1;
+                weight *= if upper { *w } else { 1.0 - w };
+                at += step * if upper { up } else { low };
+                step *= self.axes[k].1.len();
+            }
+            if weight != 0.0 {
+                sum += weight * self.values[at];
+            }
+        }
+        sum
+    }
+    fn parse(text: &str) -> std::result::Result<(Vec<(usize, Vec<f64>)>, Vec<f64>), String> {
+        let real = |l: &str| -> std::result::Result<Vec<f64>, String> {
+            let words = l.split(' ').filter(|w| !w.is_empty());
+            let read: std::result::Result<Vec<f64>, _> =
+                words.map(|w| w.trim().parse::<f64>()).collect();
+            read.map_err(|_| {
+                format!("GriddedData: Failed to convert string into Real when reading line {l}")
+            })
+        };
+        let (mut axes, mut values, mut data) = (Vec::new(), Vec::new(), false);
+        let mut lines = (text.lines()).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        while let Some(l) = lines.next() {
+            let axis = ["AXIS X", "AXIS Y", "AXIS Z", "AXIS T"];
+            if let Some(a) = axis.iter().position(|n| *n == l) {
+                axes.push((a, lines.next().map_or(Ok(Vec::new()), real)?));
+                continue;
+            }
+            if data {
+                values.extend(real(l)?);
+            }
+            data |= l == "DATA";
+        }
+        if axes.is_empty() {
+            return Err("No valid AXIS lines found by GriddedData".into());
+        }
+        if let Some(i) = axes.iter().position(|a| a.1.is_empty()) {
+            return Err(format!("Axis {i} in your GriddedData has zero size"));
+        }
+        let n = (axes.iter()).fold(1usize, |n, a| n.saturating_mul(a.1.len()));
+        if n != values.len() {
+            return Err(format!(
+                "According to AXIS statements in GriddedData, number of data points is {n} but {} function values were read from file",
+                values.len()
+            ));
+        }
+        for (i, (_, x)) in axes.iter().enumerate() {
+            if let Some(w) = x.windows(2).find(|w| !(w[0] < w[1])) {
+                return Err(format!(
+                    "PiecewiseMultiInterpolation needs monotonically-increasing axis data.  Axis {i} contains non-monotonicity at value {}",
+                    w[1]
+                ));
+            }
+        }
+        let mut names: Vec<usize> = axes.iter().map(|a| a.0).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|w| w[0] == w[1]) {
+            return Err("PiecewiseMultiInterpolation needs the AXES to be independent.  Check the AXIS lines in your data file.".into());
+        }
+        Ok((axes, values))
+    }
+}
+impl Function for Grid {
+    fn value(&self, c: &Ctx, p: &Point) -> f64 {
+        self.sample(c.t, p)
+    }
+    fn gradient(&self, c: &Ctx, p: &Point) -> Point {
+        let mut g = [0.0; 3];
+        for &(a, _) in self.axes.iter().filter(|a| a.0 < 3) {
+            let mut q = *p;
+            q[a] += self.epsilon;
+            g[a] = (self.sample(c.t, &q) - self.sample(c.t, p)) / self.epsilon;
+        }
+        g
+    }
+    fn time_derivative(&self, c: &Ctx, p: &Point) -> f64 {
+        (self.sample(c.t + self.epsilon, p) - self.sample(c.t, p)) / self.epsilon
+    }
+}
+fn p_grid() -> InputParameters {
+    InputParameters::new()
+        .opt(
+            "data_file",
+            Ty::Str,
+            "File holding data for use with PiecewiseMultiInterpolation.",
+        )
+        .def(
+            "epsilon",
+            Ty::Real,
+            1e-12,
+            "Finite differencing parameter for gradient and time derivative",
+        )
+}
+fn grid(b: &mut Build) -> R {
+    let name = b.p.str("data_file")?;
+    let text = std::fs::read_to_string(b.env.dir.join(&name)).map_err(|_| {
+        b.p.obj_err(format_args!(
+            "Error opening file '{name}' from GriddedData."
+        ))
+    })?;
+    let (axes, values) = Grid::parse(&text).map_err(|e| b.p.obj_err(e))?;
+    Ok(Arc::new(Grid {
+        axes,
+        values,
+        epsilon: b.p.real("epsilon")?,
+    }))
+}
+
 pub(crate) const CLASSES: &[Class] = &[
     f("ParsedFunction", p_parsed, parsed),
     f("ParsedGradFunction", p_parsed_grad, parsed_grad),
@@ -805,4 +984,5 @@ pub(crate) const CLASSES: &[Class] = &[
     f("LinearCombinationFunction", p_combination, combination),
     f("CompositeFunction", p_composite, composite),
     f("PeriodicFunction", p_periodic, periodic),
+    f("PiecewiseMultilinear", p_grid, grid),
 ];

@@ -160,7 +160,7 @@ impl Mesh {
                     Ok(id)
                 }
                 _ => Err(Error::input(format!(
-                    "Boundary '{n}' does not exist in the mesh"
+                    "the following side sets or node sets do not exist on the mesh: {n}"
                 ))),
             })
             .collect()

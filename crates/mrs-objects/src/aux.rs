@@ -12,7 +12,7 @@ use mrs_expr::Expr;
 use mrs_params::{InputParameters, Ty};
 
 type R = Result<Box<dyn Aux>>;
-fn none() -> InputParameters {
+pub(crate) fn none() -> InputParameters {
     InputParameters::new()
 }
 

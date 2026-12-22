@@ -168,3 +168,125 @@ fn parameters_follow_the_declarations_of_moose() {
     );
     assert_eq!(e.unwrap().kind, ErrorKind::NotPorted);
 }
+
+const SQUARE: &str = "[Mesh]\ntype=GeneratedMesh\ndim=2\nnx=6\nny=6\n[]\n";
+
+#[test]
+fn a_multiplier_holds_the_average() {
+    // the constraint of `AverageValueConstraint` with the multiplier in the field equation
+    let input = format!(
+        "{SQUARE}[Variables]\n[l]\nfamily=SCALAR\n[]\n[]
+        [Kernels]\n[d]\ntype=Diffusion\nvariable=u\n[]\n[f]\ntype=BodyForce\nvariable=u\nfunction='x-0.5'\n[]
+        [m]\ntype=ScalarLagrangeMultiplier\nvariable=u\nlambda=l\n[]\n[]
+        [ScalarKernels]\n[c]\ntype=AverageValueConstraint\nvariable=l\npp_name=i\nvalue=2.5\n[]\n[]
+        [Postprocessors]\n[i]\ntype=ElementIntegralVariablePostprocessor\nvariable=u\nexecute_on=LINEAR\n[]
+        [a]\ntype=ElementAverageValue\nvariable=u\n[]\n[]{STEADY}"
+    );
+    let p = run(&input).unwrap();
+    close(pp(&p, "a"), 2.5);
+}
+
+#[test]
+fn row_scaling_does_not_change_the_solution() {
+    let solve = |scaling: &str| {
+        let p = run(&format!(
+            "[Variables]\n[u]\n{scaling}[]\n[]
+            [Kernels]\n[d]\ntype=Diffusion\nvariable=u\n[]\n[r]\ntype=Reaction\nvariable=u\n[]\n[]
+            [BCs]\n[l]\ntype=DirichletBC\nvariable=u\nboundary=left\nvalue=1\n[]\n[]{STEADY}"
+        ));
+        p.unwrap()
+    };
+    let (a, b) = (solve(""), solve("scaling=1e-6\n"));
+    for (x, y) in a.fields.u.iter().zip(&b.fields.u) {
+        close(*x, *y);
+    }
+    // the residual of the first iterate is dominated by the unscaled boundary row or scaled rows
+    assert!(b.history[0] < a.history[0]);
+}
+
+#[test]
+fn periodic_boundaries_carry_the_same_values() {
+    let p = run(&format!(
+        "{SQUARE}[Kernels]\n[d]\ntype=Diffusion\nvariable=u\n[]\n[r]\ntype=Reaction\nvariable=u\n[]
+        [f]\ntype=BodyForce\nvariable=u\nfunction='x*x+y'\n[]\n[]
+        [BCs]\n[Periodic]\n[all]\nvariable=u\nauto_direction='x y'\n[]\n[]\n[]
+        [Postprocessors]\n[l]\ntype=SideAverageValue\nvariable=u\nboundary=left\n[]
+        [r]\ntype=SideAverageValue\nvariable=u\nboundary=right\n[]
+        [a]\ntype=ElementAverageValue\nvariable=u\n[]\n[]{STEADY}"
+    ))
+    .unwrap();
+    close(pp(&p, "l"), pp(&p, "r"));
+    // without flux through the boundary the average is that of the source
+    close(pp(&p, "a"), 1.0 / 3.0 + 0.5);
+    assert_eq!(p.fields.u.len(), 36);
+}
+
+#[test]
+fn functions_read_scalar_variables() {
+    let p = run(&format!(
+        "[AuxVariables]\n[s]\nfamily=SCALAR\ninitial_condition=4\n[]\n[]
+        [Functions]\n[f]\ntype=ParsedFunction\nexpression='a*2'\nsymbol_names=a\nsymbol_values=s\n[]\n[]
+        [Kernels]\n[r]\ntype=Reaction\nvariable=u\n[]\n[f]\ntype=BodyForce\nvariable=u\nfunction=f\n[]\n[]
+        [Postprocessors]\n[a]\ntype=ElementAverageValue\nvariable=u\n[]\n[]{STEADY}"
+    ))
+    .unwrap();
+    close(pp(&p, "a"), 8.0);
+}
+
+#[test]
+fn postprocessors_remember_earlier_steps() {
+    let p = run(&format!(
+        "{SQUARE}[Kernels]\n[t]\ntype=TimeDerivative\nvariable=u\n[]\n[]
+        [Postprocessors]
+        [g]\ntype=TestPostprocessor\ntest_type=grow\nexecute_on='INITIAL TIMESTEP_END'\n[]
+        [change]\ntype=ChangeOverTimePostprocessor\npostprocessor=g\n[]
+        [total]\ntype=ChangeOverTimePostprocessor\npostprocessor=g\nchange_with_respect_to_initial=true
+        execute_on='INITIAL TIMESTEP_END'\n[]
+        [most]\ntype=TimeExtremeValue\npostprocessor=g\n[]
+        [when]\ntype=TimeExtremeValue\npostprocessor=g\noutput_type=time\n[]
+        [sum]\ntype=LinearCombinationPostprocessor\npp_names='g most'\npp_coefs='2 -1'\nb=3\n[]\n[]
+        [Executioner]\ntype=Transient\nnum_steps=4\ndt=0.5\n[]"
+    ))
+    .unwrap();
+    for (name, value) in [
+        ("g", 5.0),
+        ("change", 1.0),
+        ("total", 4.0),
+        ("most", 5.0),
+        ("when", 2.0),
+        ("sum", 8.0),
+    ] {
+        close(pp(&p, name), value);
+    }
+}
+
+#[test]
+fn lumped_mass_keeps_the_total() {
+    // u' = -u from a constant state: both masses give u0 / (1 + dt)
+    let p = run(&format!(
+        "{SQUARE}[Kernels]\n[t]\ntype=MassLumpedTimeDerivative\nvariable=u\n[]
+        [r]\ntype=Reaction\nvariable=u\n[]\n[]
+        [ICs]\n[i]\ntype=ConstantIC\nvariable=u\nvalue=3\n[]\n[]
+        [Postprocessors]\n[a]\ntype=ElementAverageValue\nvariable=u\n[]\n[]
+        [Executioner]\ntype=Transient\nnum_steps=1\ndt=0.5\n[]"
+    ))
+    .unwrap();
+    close(pp(&p, "a"), 2.0);
+}
+
+#[test]
+fn a_postprocessor_stays_on_the_blocks_of_its_variable() {
+    let input = "[Mesh]\n[g]\ntype=GeneratedMeshGenerator\ndim=1\nnx=4\n[]
+        [b]\ntype=SubdomainBoundingBoxGenerator\ninput=g\nblock_id=1\nbottom_left='0 0 0'\ntop_right='0.5 0 0'\n[]\n[]
+        [AuxVariables]\n[v]\nblock=1\ninitial_condition=2\n[]\n[]
+        [Variables]\n[u]\n[]\n[]
+        [Kernels]\n[r]\ntype=Reaction\nvariable=u\n[]\n[]
+        [Postprocessors]\n[a]\ntype=ElementAverageValue\nvariable=v\nBLOCK[]\n[]
+        [Executioner]\ntype=Steady\n[]";
+    let e = run(&input.replace("BLOCK", "")).err().unwrap();
+    assert!(e.to_string().contains("must be a subset"), "{e}");
+    close(
+        pp(&run(&input.replace("BLOCK", "block=1\n")).unwrap(), "a"),
+        2.0,
+    );
+}

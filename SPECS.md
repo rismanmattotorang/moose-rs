@@ -1028,7 +1028,8 @@ No Rust MOOSE extension, no Rust binding to MOOSE or libMesh, no Exodus II crate
 | `rmcp` 3.16 | Apache-2.0 | **Adopt** | Model Context Protocol server |
 | `inventory`, `linkme` | MIT/Apache-2.0 | **Not used** (v1.1) | An explicit class table does the same without link-time tricks |
 | `rayon` 1.10 | MIT/Apache-2.0 | **Adopt** (v1.1) | Threads inside a colour of the assembly. Alternative: `std::thread::scope`, which starts threads for every colour |
-| `regex` 1.11 | MIT/Apache-2.0 | **Adopt** (v1.1) | `expect_err`, `expect_out` patterns of the specs; linear-time, so hostile patterns cannot hang. Alternative: `fancy-regex` (backtracking), only if a spec needs look-around |
+| `regex` 1.11 | MIT/Apache-2.0 | **Adopt** (v1.1) | `expect_err`, `expect_out` patterns of the specs; linear-time, so hostile patterns cannot hang. |
+| `fancy-regex` 0.17 | MIT | **Adopt** (v1.2) | Fallback for the few spec patterns with back-references or look-around, which `regex` refuses by design. It is built on `regex`, maintained, and limits its backtracking steps. Used by the test runner only |
 | `serde_json` 1 | MIT/Apache-2.0 | **Adopt** (v1.1) | Schema dump and reports |
 | `bindgen`, `cxx` | BSD-3 / MIT/Apache-2.0 | **Adopt** | PETSc (C) and libMesh (C++) interfaces |
 | `tower-lsp-server` | MIT/Apache-2.0 | **Adopt** | Language server (`tower-lsp` is unmaintained) |

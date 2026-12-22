@@ -5,7 +5,7 @@
 # libMesh, PETSc and WASP submodules are fetched at the commits *MOOSE itself pins*
 # (these differ from the reading copies in vendors/libmesh and vendors/petsc).
 #
-# usage: scripts/oracle-build.sh [stage...]     stages: sources petsc libmesh wasp moose
+# usage: scripts/oracle-build.sh [stage...]     stages: sources petsc solvers libmesh wasp moose
 # env:   ORACLE_JOBS (default 2), ORACLE_NICE (default 10)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,6 +32,17 @@ stage_petsc() {   # reduced package set: hypre only, no Fortran packages
   cd "$PETSC_DIR"
   ./configure --with-debugging=0 --with-shared-libraries=1 --with-cxx-dialect=C++17 \
     --with-fc=0 --with-mpi=1 --with-openmp=0 --with-x=0 --with-ssl=0 --download-hypre=1
+  make MAKE_NP="$JOBS" all
+}
+# The same PETSc with the direct solvers and partitioners that some specs ask for, in an arch of
+# its own. The binaries built against arch-moose use it with
+#   DYLD_LIBRARY_PATH (Linux: LD_LIBRARY_PATH) = oracle/moose/petsc/arch-full/lib
+stage_solvers() {
+  cd "$PETSC_DIR"; export PETSC_ARCH=arch-full
+  ./configure --with-debugging=0 --with-shared-libraries=1 --with-cxx-dialect=C++17 \
+    --with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90 --with-clean=1 --with-openmp=0 --with-x=0 --with-ssl=0 --download-hypre=1 \
+    --download-metis=1 --download-parmetis=1 --download-scalapack=1 --download-mumps=1 \
+    --download-superlu_dist=1
   make MAKE_NP="$JOBS" all
 }
 stage_libmesh() { # Apple's clang has no OpenMP; the last option given to configure wins
