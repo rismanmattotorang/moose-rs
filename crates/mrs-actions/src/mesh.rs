@@ -7,14 +7,14 @@
 use crate::generators::{
     self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
 };
-use crate::{Reader, graph};
+use crate::{Reader, extruding, graph, joining};
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
 use mrs_hit::Node;
 use mrs_mesh::{self as modify, Box3, ElemType, Mesh};
 use mrs_params::{InputParameters, Ty, unknown_object};
 
-const ELEMS: &str = "EDGE EDGE2 EDGE3 EDGE4 QUAD QUAD4 QUAD8 QUAD9 TRI TRI3 TRI6 TRI7 HEX HEX8 HEX20 \
+pub(crate) const ELEMS: &str = "EDGE EDGE2 EDGE3 EDGE4 QUAD QUAD4 QUAD8 QUAD9 TRI TRI3 TRI6 TRI7 HEX HEX8 HEX20 \
      HEX27 TET TET4 TET10 TET14 PRISM PRISM6 PRISM15 PRISM18 PRISM20 PRISM21 PYRAMID PYRAMID5 \
      PYRAMID13 PYRAMID14 PYRAMID18 QUADSHELL4 QUADSHELL8 QUADSHELL9 TRISHELL3 HEX32 C0POLYGON";
 
@@ -279,6 +279,11 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Strs,
                 "Subdomains that will not change subdomain/block",
             )
+            .opt(
+                "included_subdomains",
+                Ty::Strs,
+                "Subdomains that may change subdomain/block",
+            )
             .unported(&["excluded_subdomain_ids", "extra_element_integer_names"]),
         "SideSetsBetweenSubdomainsGenerator" => by_normal(on_boundaries(choosing(input())))
             .req(
@@ -361,7 +366,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Strs,
                 "The new names/IDs of the boundaries",
             ),
-        _ => generators::schema(class)?,
+        _ => generators::schema(class)
+            .or_else(|| joining::schema(class))
+            .or_else(|| extruding::schema(class))?,
     };
     p.class = class.to_string();
     Some(p)
@@ -413,13 +420,13 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
     if !generators.is_empty() && ["GeneratedMesh", "FileMesh"].contains(&class.as_str()) {
         return Err(Error::input(format!("Mesh Generators present but the [Mesh] block is set to construct a \"{class}\" mesh, which does not use Mesh Generators in constructing the mesh.")).at(&block.loc));
     }
-    if let Some(b) = generators
-        .iter()
-        .find(|b| b.name() == "BatchMeshGeneratorAction")
-    {
-        let text = "the [Mesh/BatchMeshGeneratorAction] system is not ported yet";
-        return Err(Error::not_ported(text).at(&b.loc));
+    let is_batch = |b: &&&Node| b.name() == "BatchMeshGeneratorAction";
+    let mut batches = Vec::new();
+    for b in generators.iter().filter(is_batch) {
+        batches.extend(crate::batch::expand(r, b)?);
     }
+    generators.retain(|b| !is_batch(&b));
+    generators.extend(&batches);
     let p = read(r, block, &class, "Mesh")?;
     let levels = p.uint("uniform_refine")? + r.refinements;
     if levels > 10 {
@@ -578,7 +585,10 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
     let mut deps = Vec::new();
     for p in &ps {
         let mut on = Vec::new();
-        for param in ["input", "inputs"].into_iter().filter(|n| p.declares(n)) {
+        for param in ["input", "inputs", "extrusion_curve"]
+            .into_iter()
+            .filter(|n| p.declares(n))
+        {
             for i in p.strs(param) {
                 on.push(find(p, param, &i)?);
             }
@@ -622,7 +632,14 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     if generators::CLASSES.contains(&p.class.as_str()) {
         return generators::run(r, p, inputs);
     }
-    let mut m = inputs.into_iter().next().unwrap_or_default();
+    if joining::CLASSES.contains(&p.class.as_str()) {
+        return joining::run(r, p, inputs);
+    }
+    let mut inputs = inputs.into_iter();
+    let mut m = inputs.next().unwrap_or_default();
+    if extruding::CLASSES.contains(&p.class.as_str()) {
+        return extruding::run(p, m, inputs.collect());
+    }
     let single = |param: &str| -> Result<String> {
         match &p.strs(param)[..] {
             [one] => Ok(one.clone()),
@@ -678,10 +695,9 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
         ),
         "ParsedSubdomainMeshGenerator" => {
             let e = parsed(p, "combinatorial_geometry", &["x", "y", "z"])?;
-            let skip = generators::blocks(p, &m, "excluded_subdomains")?.unwrap_or_default();
             let id = p.int("block_id")? as i32;
-            for k in 0..m.n_elems() {
-                if !skip.contains(&m.subdomain[k]) && e(&m.centroid(k)) != 0.0 {
+            for k in joining::changeable(p, &m)? {
+                if e(&m.centroid(k)) != 0.0 {
                     m.subdomain[k] = id;
                 }
             }

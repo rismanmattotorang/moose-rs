@@ -150,10 +150,30 @@ pub fn second_order(m: &Mesh) -> Mesh {
     fresh.side_sets = out.side_sets;
     fresh.node_sets = out.node_sets;
     fresh.joined = out.joined;
+    fresh.parents = out.parents;
     for (e, nodes) in lists.iter().enumerate() {
         fresh.add_elem(out.types[e], nodes, m.subdomain[e]);
     }
     fresh
+}
+
+/// Replaces every element by one with fewer nodes of the same shape. Nodes that no element has
+/// afterwards are dropped.
+pub fn reduce(m: &Mesh, to: impl Fn(crate::ElemType) -> crate::ElemType) -> Mesh {
+    let mut out = Mesh::new(m.dim);
+    out.nodes.clone_from(&m.nodes);
+    for e in 0..m.n_elems() {
+        let t = to(m.types[e]);
+        out.add_elem(t, &m.elem(e)[..t.n_nodes()], m.subdomain[e]);
+    }
+    out.side_sets.clone_from(&m.side_sets);
+    out.node_sets.clone_from(&m.node_sets);
+    out.joined.clone_from(&m.joined);
+    out.parents.clone_from(&m.parents);
+    let mut out = crate::delete_elements(&out, &vec![false; m.n_elems()], None);
+    out.block_names.clone_from(&m.block_names);
+    out.boundary_names.clone_from(&m.boundary_names);
+    out
 }
 
 pub fn add_node_set(m: &mut Mesh, nodes: Vec<u32>, id: i32, name: &str) {

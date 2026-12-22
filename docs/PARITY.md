@@ -15,17 +15,17 @@ MPI, optional libraries, or a test that did not pass.
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
 | kernels | 152 | 1 | 91 | 18 | 262 |
 | materials | 111 | 0 | 136 | 19 | 266 |
-| mesh | 23 | 1 | 85 | 33 | 142 |
-| meshgenerators | 171 | 0 | 608 | 102 | 881 |
+| mesh | 30 | 1 | 78 | 33 | 142 |
+| meshgenerators | 280 | 0 | 499 | 102 | 881 |
 | misc | 113 | 3 | 139 | 75 | 330 |
 | modules/heat_transfer | 55 | 1 | 203 | 52 | 311 |
 | outputs | 44 | 1 | 180 | 69 | 294 |
 | postprocessors | 97 | 14 | 120 | 10 | 241 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
-| userobjects | 64 | 0 | 136 | 21 | 221 |
+| userobjects | 66 | 0 | 134 | 21 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1211** | **23** | **2039** | **498** | **3771** |
+| **Total** | **1329** | **23** | **1921** | **498** | **3771** |
 
 ## Known failures
 

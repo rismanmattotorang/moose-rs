@@ -8,8 +8,11 @@
 //! name is an input error, a known MOOSE feature without implementation is a `NotPorted` error.
 #![forbid(unsafe_code)]
 
+mod batch;
+mod extruding;
 mod generators;
 pub mod graph;
+mod joining;
 mod matout;
 mod mesh;
 mod periodic;
@@ -57,6 +60,8 @@ pub(crate) struct Reader<'a> {
     pub allow_unused: bool,
     /// Unused parameters. They are reported last, so that other errors come first, as in MOOSE.
     pub unused: RefCell<Vec<Error>>,
+    /// Warnings of the mesh generators.
+    pub warnings: RefCell<Vec<String>>,
 }
 
 /// Every ported class of the framework and of the modules.
@@ -76,6 +81,7 @@ impl<'a> Reader<'a> {
             refinements: options.refinements,
             allow_unused: options.allow_unused,
             unused: RefCell::default(),
+            warnings: RefCell::default(),
         }
     }
 }
@@ -400,6 +406,7 @@ pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) 
     if let Some(e) = r.unused.borrow().first() {
         return Err(e.clone());
     }
+    warn(&r.warnings.borrow(), options.error_on_warning)?;
     let path = match to {
         Some(t) => r.dir.join(t),
         None => {
@@ -445,6 +452,7 @@ pub fn build(
         );
     }
     let (mesh, coord) = mesh::build(&r)?;
+    warn(&r.warnings.borrow(), options.error_on_warning)?;
     let mesh = Arc::new(mesh);
 
     // variables, and the objects written inside their blocks
@@ -903,14 +911,20 @@ pub fn build(
         (&env.warnings, options.error_on_warning),
         (&env.deprecated, options.error_on_deprecated),
     ] {
-        for w in list {
-            if error {
-                return Err(Error::input(w));
-            }
-            println!("*** Warning ***\n{w}\n");
-        }
+        warn(list, error)?;
     }
     Ok((problem, run.executioner))
+}
+
+/// Prints warnings, or fails with the first one.
+fn warn(list: &[String], error: bool) -> Result<()> {
+    for w in list {
+        if error {
+            return Err(Error::input(w));
+        }
+        println!("*** Warning ***\n{w}\n");
+    }
+    Ok(())
 }
 
 fn wrong(i: &Item) -> Error {

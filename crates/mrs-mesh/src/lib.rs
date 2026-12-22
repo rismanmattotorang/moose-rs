@@ -9,18 +9,24 @@
 #![forbid(unsafe_code)]
 
 mod combine;
+mod disc;
 mod elem;
+mod extrude;
 mod generate;
 mod modify;
 mod refine;
 mod sides;
+mod stitch;
 
 pub use combine::*;
+pub use disc::{Disc, quarter_disc};
 pub use elem::ElemType;
+pub use extrude::{Extruded, Layers, extrude, section_order, wall};
 pub use generate::{Box3, generate, rectilinear};
 pub use modify::*;
 pub use refine::refine;
 pub use sides::{SideFilter, outward_normal};
+pub use stitch::{Stitch, renumber_boundary, smooth, stitch, stitch_row};
 
 use mrs_core::{Error, Result};
 use std::collections::BTreeMap;
@@ -46,6 +52,8 @@ pub struct Mesh {
     pub boundary_names: BTreeMap<i32, String>,
     /// Pairs of side sets that touch without common nodes; their sides are neighbours.
     pub joined: Vec<(i32, i32)>,
+    /// Elements made from a side of another element, with that element.
+    pub parents: BTreeMap<u32, u32>,
 }
 
 impl Mesh {

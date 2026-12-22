@@ -100,6 +100,7 @@ ADVectorRobinBC
 ADVectorTimeDerivative
 AStableDirk4
 ActuallyExplicitEuler
+AdvancedExtruderGenerator
 Advection0
 AlphaCED
 AnisoHeatConduction
@@ -129,6 +130,7 @@ AverageValueConstraint
 BDF2
 BadStatefulMaterial
 BlockDeletionGenerator
+BlockToMeshConverterGenerator
 BodyForce
 BoundaryDeletionGenerator
 BoundaryIntegralValueConstraint
@@ -149,6 +151,7 @@ CoeffParamDiffusion
 CombinedVectorPostprocessor
 CombinerGenerator
 CompositeFunction
+ConcentricCircleMeshGenerator
 ConjugateHeatTransfer
 ConservativeAdvection
 ConservativeAdvectionBC
@@ -201,6 +204,7 @@ ElementAverageMaterialProperty
 ElementAverageTimeDerivative
 ElementAverageValue
 ElementExtremeValue
+ElementGenerator
 ElementH1Error
 ElementH1SemiError
 ElementIntegralArrayVariablePostprocessor
@@ -210,6 +214,7 @@ ElementL1Error
 ElementL2Error
 ElementL2Norm
 ElementMaterialSampler
+ElementOrderConversionGenerator
 ElementValueSampler
 ElementVariablesDifferenceMax
 ElementVectorL2Error
@@ -229,6 +234,7 @@ FEProblem
 FileMesh
 FileMeshGenerator
 FindValueOnLine
+FlipSidesetGenerator
 FuncCoefDiffusion
 FunctionArrayAux
 FunctionAux
@@ -303,6 +309,7 @@ LineFunctionSampler
 LineValueSampler
 LinearCombinationFunction
 LinearCombinationPostprocessor
+LowerDBlockFromSidesetGenerator
 MMSDiffusion
 MTBC
 MTMaterial
@@ -320,6 +327,7 @@ MaterialRealAux
 MaterialRealTensorValueAux
 MaterialRealVectorValueAux
 MeshCollectionGenerator
+MeshExtruderGenerator
 MeshGeneratorMesh
 MooseVariable
 NanKernel
@@ -357,11 +365,14 @@ ParsedGenerateNodeset
 ParsedGenerateSideset
 ParsedGradFunction
 ParsedMaterial
+ParsedNodeTransformGenerator
 ParsedODEKernel
 ParsedPostprocessor
+ParsedSubdomainIDsGenerator
 ParsedSubdomainMeshGenerator
 ParsedVectorAux
 ParsedVectorFunction
+PatternedMeshGenerator
 PenaltyDirichletBC
 PenaltyInterfaceDiffusion
 PenaltyInterfaceDiffusionDot
@@ -410,6 +421,7 @@ SideSetHeatTransferKernel
 SideSetHeatTransferMaterial
 SideSetsAroundSubdomainGenerator
 SideSetsBetweenSubdomainsGenerator
+SideSetsFromAllNormalsGenerator
 SideSetsFromBoundingBoxGenerator
 SideSetsFromNormalsGenerator
 SideSetsFromPointsGenerator
@@ -422,11 +434,13 @@ SpatialUserObjectAux
 SpatialUserObjectVectorPostprocessor
 SpecificHeatConductionTimeDerivative
 SphericalAverage
+StackGenerator
 Stateful
 StatefulMaterial
 StatefulSpatialTest
 StatefulTest
 Steady
+StitchMeshGenerator
 SubdomainBoundingBoxGenerator
 SubdomainIDGenerator
 SubdomainPerElementGenerator

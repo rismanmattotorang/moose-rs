@@ -124,6 +124,31 @@ fn resolve_links(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Copies the files of other test directories that inputs name by a path with `..`.
+fn copy_named(from: &Path, to: &Path) -> Result<()> {
+    for e in std::fs::read_dir(from).map_err(|e| io(from, e))?.flatten() {
+        let p = e.path();
+        if p.is_dir() && !p.is_symlink() {
+            copy_named(&p, &to.join(e.file_name()))?;
+        }
+        if p.extension().is_none_or(|x| x != "i") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(&p).map_err(|e| io(&p, e))?).into_owned();
+        let words = text.split(|c: char| c.is_whitespace() || "'\"=".contains(c));
+        for w in words.filter(|w| w.starts_with("../")) {
+            let (source, copy) = (from.join(w), to.join(w));
+            if source.is_file() && !copy.exists() {
+                if let Some(d) = copy.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
+                }
+                std::fs::copy(&source, &copy).map_err(|e| io(&copy, e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs all tests below `paths`, which are relative to the upstream root.
 pub fn run(paths: &[PathBuf], cfg: &Config) -> Result<Vec<Record>> {
     let mut files = Vec::new();
@@ -162,6 +187,10 @@ pub fn run(paths: &[PathBuf], cfg: &Config) -> Result<Vec<Record>> {
             }
             copied.push(d);
         }
+    }
+    for d in &copied {
+        let rel = d.strip_prefix(&cfg.root).unwrap_or(d);
+        copy_named(d, &cfg.work.join(rel))?;
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(cfg.jobs)

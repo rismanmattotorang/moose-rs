@@ -38,6 +38,9 @@ pub fn append(m: &mut Mesh, other: &Mesh, blocks: i32, boundaries: i32) {
     let pairs = other.joined.iter();
     m.joined
         .extend(pairs.map(|(a, b)| (a + boundaries, b + boundaries)));
+    let parents = other.parents.iter();
+    m.parents
+        .extend(parents.map(|(e, of)| (e + elems, of + elems)));
 }
 
 /// Removes elements and the nodes that only they have. The sides of the remaining elements at
@@ -101,6 +104,10 @@ pub fn delete_elements(m: &Mesh, gone: &[bool], cut: Option<(i32, &str)>) -> Mes
         .map(|(b, n)| (*b, n.clone()))
         .collect();
     out.joined = m.joined.clone();
+    let parents = (m.parents.iter()).map(|(&e, &of)| (elem[e as usize], elem[of as usize]));
+    out.parents = parents
+        .filter(|(e, of)| *e != u32::MAX && *of != u32::MAX)
+        .collect();
     out
 }
 

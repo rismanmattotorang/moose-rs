@@ -13,14 +13,14 @@ use mrs_mesh::{self as modify, Annulus, Break, Mesh, Point, SideFilter};
 use mrs_params::{InputParameters, Ty};
 
 /// Parameters of every generator, except its inputs.
-fn source() -> InputParameters {
+pub(crate) fn source() -> InputParameters {
     InputParameters::new()
         .ignored(&["show_info", "save_with_name"])
         .unported(&["output", "nemesis"])
 }
 
 /// Parameters of generators with an expression.
-fn parsing(p: InputParameters) -> InputParameters {
+pub(crate) fn parsing(p: InputParameters) -> InputParameters {
     p.opt(
         "constant_names",
         Ty::Strs,
@@ -74,7 +74,7 @@ pub(crate) fn on_boundaries(p: InputParameters) -> InputParameters {
         "A set of boundary names or ids whose sides will be excluded from the new sidesets",
     )
 }
-fn on_blocks(p: InputParameters) -> InputParameters {
+pub(crate) fn on_blocks(p: InputParameters) -> InputParameters {
     p.opt("included_subdomains", Ty::Strs, "A set of subdomain names or ids whose sides will be included in the new sidesets")
         .opt("included_neighbors", Ty::Strs, "A set of neighboring subdomain names or ids. A face is only added if the subdomain id of the neighbor is in this set")
 }
@@ -115,8 +115,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .opt("block_id", Ty::Int, "The block to be deleted.")
             .def("operation", Ty::Enum("remove keep"), "remove", "Whether to remove or keep the listed blocks")
             .opt("new_boundary", Ty::Str, "optional boundary name to assign to the cut surface")
-            // concerns elements that know the element they lie on; these are not ported
-            .ignored(&["delete_exteriors"]),
+            .def("delete_exteriors", Ty::Bool, true, "Whether to delete lower-d elements whose interior parents are deleted"),
         "BoundaryDeletionGenerator" => input()
             .req("boundary_names", Ty::Strs, "The boundaries to be deleted / kept")
             .def("operation", Ty::Enum("keep remove"), "remove", "Whether to remove or keep the listed boundaries"),
@@ -259,7 +258,7 @@ pub(crate) fn parsed(
 }
 
 /// Points of a list of coordinates.
-fn points(p: &InputParameters, param: &str) -> Result<Vec<Point>> {
+pub(crate) fn points(p: &InputParameters, param: &str) -> Result<Vec<Point>> {
     let v = p.reals(param)?;
     if v.len() % 3 != 0 {
         let text =
@@ -433,9 +432,14 @@ pub(crate) fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<
                 }
             };
             let remove = p.option("operation")? == "REMOVE";
-            let gone: Vec<bool> = (m.subdomain.iter())
+            let mut gone: Vec<bool> = (m.subdomain.iter())
                 .map(|b| ids.contains(b) == remove)
                 .collect();
+            if p.bool("delete_exteriors")? {
+                for (&e, &of) in &m.parents {
+                    gone[e as usize] |= gone[of as usize];
+                }
+            }
             if gone.iter().all(|&g| g) {
                 return Err(p.obj_err("no elements are left"));
             }
