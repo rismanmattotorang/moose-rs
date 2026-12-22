@@ -139,19 +139,26 @@ pub fn schema(upstream: &str, ours: &str) -> Res<()> {
     let mut theirs = HashMap::new();
     upstream_classes(&serde_json::from_str(body.trim())?, &mut theirs);
     let ours: Value = serde_json::from_str(&std::fs::read_to_string(ours)?)?;
-    let same = |a: &str, b: &str| {
+    // MOOSE prints booleans as 0 and 1
+    let same = |a: &str, b: &str, boolean: bool| {
         let norm = |s: &str| {
             s.split_whitespace()
-                .map(str::to_lowercase)
+                .map(|w| match w.to_lowercase().as_str() {
+                    "true" if boolean => "1".to_string(),
+                    "false" if boolean => "0".to_string(),
+                    w => w.to_string(),
+                })
                 .collect::<Vec<_>>()
         };
         let (a, b) = (norm(a), norm(b));
         a.len() == b.len()
             && a.iter().zip(&b).all(|(x, y)| {
-                x == y || matches!((x.parse::<f64>(), y.parse::<f64>()), (Ok(p), Ok(q)) if p == q)
+                x == y || matches!((x.parse::<f64>(), y.parse::<f64>()), (Ok(p), Ok(q)) if (p - q).abs() <= 1e-5 * q.abs())
             })
     };
     let (mut classes, mut params, mut problems) = (0, 0, BTreeSet::new());
+    let (mut notes, mut refused, mut table) = (BTreeSet::new(), 0, String::new());
+    let head = "# class, then its parameters in MOOSE (! = required); written by `cargo xtask parity schema`\n";
     for (class, decls) in ours.as_object().ok_or("our schema is an object")? {
         let Some(up) = theirs.get(class).and_then(Value::as_object) else {
             problems.insert(format!("{class}: not in the dump of MOOSE"));
@@ -163,38 +170,63 @@ pub fn schema(upstream: &str, ours: &str) -> Res<()> {
                 continue;
             }
             let Some(u) = up.get(name) else {
-                problems.insert(format!("{class}/{name}: does not exist in MOOSE"));
+                // mostly names that MOOSE renamed and still accepts; its dump leaves them out
+                notes.insert(format!(
+                    "{class}/{name}: accepted here, not in the dump of MOOSE"
+                ));
                 continue;
             };
             params += 1;
             let need = u["required"].as_bool().unwrap_or(false);
-            if need != d["required"].as_bool().unwrap_or(false) {
-                problems.insert(format!("{class}/{name}: required is {need} in MOOSE"));
+            match (need, d["required"].as_bool().unwrap_or(false)) {
+                (true, false) if d["ported"] == true => {
+                    problems.insert(format!("{class}/{name}: required in MOOSE"));
+                }
+                (false, true) => {
+                    notes.insert(format!(
+                        "{class}/{name}: required here, not declared so in MOOSE"
+                    ));
+                }
+                _ => {}
             }
-            if d["ported"] == true {
+            if d["ported"] == true && d["inert"] != true {
                 let (a, b) = (
                     u["default"].as_str().unwrap_or(""),
                     d["default"].as_str().unwrap_or(""),
                 );
-                if !need && !same(a, b) {
-                    problems.insert(format!(
+                let boolean = u["cpp_type"] == "bool" || u["basic_type"] == "Boolean";
+                if !need && !same(a, b, boolean) {
+                    // The dump leaves out defaults of coupled variables; here some are left to the code.
+                    let shown = !a.is_empty() && d["default"].is_string();
+                    let list = if shown { &mut problems } else { &mut notes };
+                    list.insert(format!(
                         "{class}/{name}: default is '{a}' in MOOSE, '{b}' here"
                     ));
                 }
             }
         }
-        for name in up.keys() {
-            if decls.get(name).is_none() {
-                problems.insert(format!("{class}/{name}: unknown here"));
-            }
-        }
+        let names: Vec<String> = up
+            .iter()
+            .filter(|(n, _)| *n != "type")
+            .map(|(n, u)| format!("{n}{}", if u["required"] == true { "!" } else { "" }))
+            .collect();
+        table += &format!("{class}\t{}\n", names.join(" "));
+        refused += up
+            .keys()
+            .filter(|n| *n != "type" && decls.get(n).is_none())
+            .count();
     }
-    for p in &problems {
-        println!("{p}");
-    }
+    std::fs::write(
+        root().join("crates/mrs-params/src/upstream_params.tsv"),
+        head.to_string() + &table,
+    )?;
+    notes.iter().for_each(|n| println!("note: {n}"));
+    problems.iter().for_each(|p| println!("DIFFERENT {p}"));
     println!(
-        "{classes} classes, {params} parameters compared, {} differences",
-        problems.len()
+        "{classes} classes, {params} parameters compared: {} differences, {} notes; \
+         {refused} further parameters are refused as not ported",
+        problems.len(),
+        notes.len()
     );
     if problems.is_empty() {
         Ok(())

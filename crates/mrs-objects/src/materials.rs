@@ -23,6 +23,10 @@ impl Material for Constants {
             .for_each(|(o, &v)| *o = T::cst(v));
     }
 }
+fn p_constant() -> InputParameters {
+    // constants do not depend on the point, so the upstream default has no effect
+    p_generic().only(&[("constant_on", "SUBDOMAIN")])
+}
 fn p_generic() -> InputParameters {
     InputParameters::new()
         .req(
@@ -225,12 +229,12 @@ const fn m(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> 
 }
 
 pub(crate) const CLASSES: &[Class] = &[
-    m("GenericConstantMaterial", p_generic, constant),
-    m("ADGenericConstantMaterial", p_generic, constant),
-    m("GenericConstantVectorMaterial", p_generic, constant_vector),
+    m("GenericConstantMaterial", p_constant, constant),
+    m("ADGenericConstantMaterial", p_constant, constant),
+    m("GenericConstantVectorMaterial", p_constant, constant_vector),
     m(
         "ADGenericConstantVectorMaterial",
-        p_generic,
+        p_constant,
         constant_vector,
     ),
     m("GenericFunctionMaterial", p_generic, functions),

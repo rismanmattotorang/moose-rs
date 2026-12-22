@@ -147,3 +147,24 @@ fn small_update_ends_the_iteration() {
     };
     assert!(its("0.5") < its("0"));
 }
+
+#[test]
+fn parameters_follow_the_declarations_of_moose() {
+    let err = |block: &str| run(&format!("[Problem]\nsolve=false\n[]\n{STEADY}{block}")).err();
+    // required by MOOSE for this class only
+    let e = err("[BCs]\n[b]\ntype=DirichletBC\nvariable=u\nvalue=1\n[]\n[]").unwrap();
+    assert!(
+        e.message
+            .contains("missing required parameter 'BCs/b/boundary'"),
+        "{e}"
+    );
+    // does not exist for this class, though its base has it here
+    let e =
+        err("[Postprocessors]\n[p]\ntype=ElementAverageValue\nvariable=u\nboundary=left\n[]\n[]");
+    assert!(e.unwrap().message.contains("unused parameter"));
+    // exists in MOOSE only
+    let e = err(
+        "[Kernels]\n[k]\ntype=Diffusion\nvariable=u\nsearch_method=nearest_node_connected_sides\n[]\n[]",
+    );
+    assert_eq!(e.unwrap().kind, ErrorKind::NotPorted);
+}

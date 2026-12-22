@@ -139,7 +139,7 @@ fn solve_params() -> InputParameters {
 
 fn constant_dt() -> InputParameters {
     InputParameters::new()
-        .def("dt", Ty::Real, 1.0, "Size of the time step")
+        .req("dt", Ty::Real, "Size of the time step")
         .def(
             "growth_factor",
             Ty::Real,

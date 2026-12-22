@@ -47,6 +47,8 @@ pub struct Param {
     pub unported: bool,
     /// Upstream uses the parameter, moose-rs accepts only its default.
     pub fixed: bool,
+    /// Accepted without any effect.
+    pub inert: bool,
     /// Condition on the value, such as `period_x>0`.
     pub range: Option<&'static str>,
 }
@@ -88,6 +90,7 @@ impl InputParameters {
             doc,
             unported: false,
             fixed: false,
+            inert: false,
             range: None,
         }
     }
@@ -125,12 +128,10 @@ impl InputParameters {
     /// Parameters that are accepted and deliberately have no effect.
     pub fn ignored(mut self, names: &[&'static str]) -> Self {
         for n in names {
-            self = self.push(Self::make(
-                n,
-                Ty::Str,
-                None,
-                "Accepted, no effect in moose-rs.",
-            ));
+            self = self.push(Param {
+                inert: true,
+                ..Self::make(n, Ty::Str, None, "Accepted, no effect in moose-rs.")
+            });
         }
         self
     }
@@ -168,6 +169,27 @@ impl InputParameters {
     pub fn plus(mut self, other: Self) -> Self {
         for d in other.decls {
             self = self.push(d);
+        }
+        self
+    }
+    /// Adapts the parameters that a base class declares for all its classes to what MOOSE has
+    /// for this one: some do not exist, and `boundary` is required for some.
+    pub fn as_upstream(mut self) -> Self {
+        const SHARED: [&str; 5] = [
+            "block",
+            "boundary",
+            "implicit",
+            "seed",
+            "use_displaced_mesh",
+        ];
+        if let Some(up) = upstream_params(&self.class) {
+            let has = |n: &str| up.iter().any(|u| u.trim_end_matches('!') == n);
+            self.decls
+                .retain(|d| !SHARED.contains(&d.name) || has(d.name));
+            if up.contains(&"boundary!") {
+                let b = self.decls.iter_mut().filter(|d| d.name == "boundary");
+                b.for_each(|d| d.required = true);
+            }
         }
         self
     }
@@ -210,6 +232,14 @@ impl InputParameters {
     }
 
     fn unused(&self, name: &str, loc: &Loc) -> Error {
+        let known = upstream_params(&self.class).unwrap_or_default();
+        if known.iter().any(|u| u.trim_end_matches('!') == name) {
+            return Error::not_ported(format!(
+                "parameter '{}/{name}' of '{}' is not ported yet",
+                self.path, self.class
+            ))
+            .at(loc);
+        }
         let near = self
             .decls
             .iter()
@@ -427,6 +457,15 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Parameters that MOOSE declares for a ported class; a `!` marks the required ones.
+fn upstream_params(class: &str) -> Option<Vec<&'static str>> {
+    include_str!("upstream_params.tsv")
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(c, _)| *c == class)
+        .map(|(_, p)| p.split(' ').collect())
 }
 
 /// Module of MOOSE that registers an object, if upstream has one of that name.

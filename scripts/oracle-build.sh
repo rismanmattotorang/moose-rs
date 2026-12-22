@@ -38,7 +38,13 @@ stage_libmesh() { # Apple's clang has no OpenMP; the last option given to config
   cd "$SRC" && ./scripts/update_and_rebuild_libmesh.sh --skip-submodule-update --with-thread-model=pthread
 }
 stage_wasp()    { cd "$SRC" && ./scripts/update_and_rebuild_wasp.sh --skip-submodule-update; }
-stage_moose()   { cd "$SRC/test" && make -j "$JOBS"; }
+stage_moose()   {
+  # Apple clang 17 insists on the keyword `template` in four generic loops; the meaning is the same.
+  # Only the build copy in ./oracle is changed.
+  sed -i.orig 's/_all_kernels_query\.clone()\.condition</_all_kernels_query.clone().template condition</' \
+    "$SRC"/framework/src/loops/Compute{Nodal,Elem}Aux{Bcs,Vars}Thread.C
+  cd "$SRC/test" && make -k -j "$JOBS"
+}
 
 [ $# -gt 0 ] || set -- sources petsc libmesh wasp moose
 for s in "$@"; do

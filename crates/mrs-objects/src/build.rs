@@ -256,7 +256,7 @@ impl Class {
     pub fn params(&self) -> InputParameters {
         let mut p = common_params(self.base).plus((self.params)());
         p.class = self.name.to_string();
-        p
+        p.as_upstream()
     }
 }
 

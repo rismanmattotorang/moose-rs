@@ -288,6 +288,9 @@ fn p_function() -> InputParameters {
         "The name of the function to integrate",
     )
 }
+fn p_volume_function() -> InputParameters {
+    none().req("function", Ty::Str, "The name of the function to integrate")
+}
 fn function_integral(b: &mut Build) -> R {
     Ok(Postprocessor::Volume(
         Box::new(FunctionValue(b.function("function")?)),
@@ -560,7 +563,11 @@ pub(crate) const CLASSES: &[Class] = &[
     p("SideAverageValue", p_var, side_average),
     p("SideDiffusiveFluxIntegral", p_flux, flux_integral),
     p("SideDiffusiveFluxAverage", p_flux, flux_average),
-    p("FunctionElementIntegral", p_function, function_integral),
+    p(
+        "FunctionElementIntegral",
+        p_volume_function,
+        function_integral,
+    ),
     p("FunctionSideIntegral", p_function, function_side_integral),
     p(
         "ElementIntegralMaterialProperty",

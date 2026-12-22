@@ -164,7 +164,7 @@ fn schema() -> String {
             .map(|d| {
                 let v = serde_json::json!({
                     "type": format!("{:?}", d.ty), "required": d.required, "default": d.default,
-                    "description": d.doc, "ported": !d.unported, "range": d.range,
+                    "description": d.doc, "ported": !d.unported, "inert": d.inert, "range": d.range,
                 });
                 (d.name.to_string(), v)
             })
