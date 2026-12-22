@@ -160,6 +160,7 @@ pub enum General {
     Scalar(Coupled, Option<FunctionRef>),
     NumNodes,
     TimestepSize,
+    Time,
     NonlinearIterations,
     LinearIterations,
     AverageElementSize,
@@ -521,9 +522,16 @@ fn p_function_value() -> InputParameters {
             Ty::Str,
             "The time at which to evaluate the function",
         )
-        .ignored(&["indirect_dependencies"])
+        .opt(
+            "indirect_dependencies",
+            Ty::Strs,
+            "Postprocessors the function reads, which are computed first",
+        )
 }
 fn function_value(b: &mut Build) -> R {
+    for n in b.p.strs("indirect_dependencies") {
+        b.pp_named("indirect_dependencies", &n)?;
+    }
     let names = b.p.strs("point");
     let mut point = [PpRef::Const(0.0); 3];
     if names.len() > 3 {
@@ -981,6 +989,9 @@ pub(crate) const CLASSES: &[Class] = &[
     p("NumElements", p_elems, elems),
     p("NumNodes", none, nodes),
     p("TimestepSize", none, dt),
+    p("TimePostprocessor", none, |_| {
+        Ok(Postprocessor::General(General::Time))
+    }),
     p("NumNonlinearIterations", p_its, nl_its),
     p("NumLinearIterations", none, l_its),
     p("AverageElementSize", none, elem_size),

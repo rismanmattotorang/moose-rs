@@ -10,12 +10,16 @@ mod evaluate;
 mod initial;
 mod output;
 mod solve;
+mod stages;
+mod stepping;
 mod transient;
 mod world;
 
 pub use output::{Format, Output};
 pub use solve::{JacobianTest, Linear, SolverOptions};
-pub use transient::{Executioner, Scheme, Steady, SteadyState, Stepper, Transient};
+pub use stages::{Explicit, MassSolve, Tableau};
+pub use stepping::{Adaptive, Rule, Sequence, Smallest, Stepper};
+pub use transient::{Executioner, Scheme, Steady, SteadyState, Transient};
 
 use mrs_assembly::{Assembler, Physics, State};
 use mrs_objects::{Aux, Coupled, Ctx, Held, Ic, Postprocessor};
@@ -136,6 +140,8 @@ pub struct Fields {
     /// First scalar unknown and first scalar auxiliary unknown.
     pub scalars: [usize; 2],
     pub t: f64,
+    /// Time at the beginning of the step.
+    pub t_old: f64,
     pub dt: f64,
     pub step: usize,
 }
@@ -275,6 +281,7 @@ impl Fields {
             aux: &self.aux,
             aux_dot: &self.aux_dot,
             history: self.history.as_ref(),
+            old: (&self.u_old, &self.aux_old, self.t_old),
         }
     }
 }

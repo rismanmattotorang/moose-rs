@@ -694,8 +694,15 @@ pub fn common_params(base: Base) -> InputParameters {
                 "The tag for the matrices this object should fill",
             )
             .ignored(&["seed"])
-            .only(&[("implicit", "true")])
             .unported(&TAGS)
+    };
+    let implicit = |p: InputParameters| {
+        p.def(
+            "implicit",
+            Bool,
+            true,
+            "Determines whether this object is calculated using an implicit or explicit form",
+        )
     };
     let block = |p: InputParameters| {
         p.opt(
@@ -712,12 +719,12 @@ pub fn common_params(base: Base) -> InputParameters {
         )
     };
     match base {
-        Base::Kernel => block(residual(p)),
+        Base::Kernel => implicit(block(residual(p))),
         Base::IntegratedBc => {
-            boundary(residual(p)).ignored(&["skip_execution_outside_variable_domain"])
+            implicit(boundary(residual(p))).ignored(&["skip_execution_outside_variable_domain"])
         }
-        Base::NodalBc => boundary(residual(p)),
-        Base::ScalarKernel => residual(p),
+        Base::NodalBc => boundary(residual(p)).only(&[("implicit", "true")]),
+        Base::ScalarKernel => residual(p).only(&[("implicit", "true")]),
         Base::ScalarIc => p
             .opt(
                 "variable",

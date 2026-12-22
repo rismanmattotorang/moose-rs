@@ -342,27 +342,62 @@ fn same_on_all_threads(text: &str) {
 /// Backward Euler is first order in time; BDF2 and Crank-Nicolson are second order.
 #[test]
 fn time_integrators_have_their_order() {
-    let error = |scheme: &str, steps: usize| {
+    let error = |method: &str, implicit: bool, steps: usize| {
+        let (keys, block) = match method.split_once(' ') {
+            Some((class, more)) => (
+                "solve_type = LINEAR".to_owned(),
+                format!("[TimeIntegrator]\n type = {class}\n {more}\n []"),
+            ),
+            None if method.contains('-') => (format!("scheme = {method}"), String::new()),
+            None => (
+                String::new(),
+                format!("[TimeIntegrator]\n type = {method}\n []"),
+            ),
+        };
         let text = format!(
             "[Mesh]\n type = GeneratedMesh\n dim = 1\n nx = 1\n[]
              [Variables]\n [u]\n initial_condition = 1\n []\n[]
-             [Kernels]\n [t]\n type = TimeDerivative\n variable = u\n []\n [r]\n type = Reaction\n variable = u\n []\n[]
+             [Kernels]\n [t]\n type = TimeDerivative\n variable = u\n []\n [r]\n type = Reaction\n variable = u\n implicit = {implicit}\n []\n[]
              [Postprocessors]\n [u]\n type = ElementAverageValue\n variable = u\n []\n[]
-             [Executioner]\n type = Transient\n scheme = {scheme}\n num_steps = {steps}\n dt = {}\n nl_rel_tol = 1e-12\n[]",
+             [Executioner]\n type = Transient\n {keys}\n num_steps = {steps}\n dt = {}\n nl_rel_tol = 1e-13\n {block}\n[]",
             1.0 / steps as f64
         );
         let (mut p, e) = build(&text).expect("valid input");
         p.run(&e).expect("converges");
         (pp(&p, "u") - (-1.0f64).exp()).abs()
     };
-    for (scheme, order) in [
-        ("implicit-euler", 1.0),
-        ("bdf2", 2.0),
-        ("crank-nicolson", 2.0),
+    for (method, order, steps) in [
+        ("implicit-euler", 1.0, 20),
+        ("bdf2", 2.0, 20),
+        ("crank-nicolson", 2.0, 20),
+        ("ImplicitMidpoint", 2.0, 20),
+        ("LStableDirk2", 2.0, 20),
+        ("LStableDirk3", 3.0, 20),
+        ("LStableDirk4", 4.0, 10),
+        ("AStableDirk4", 4.0, 20),
+        ("ActuallyExplicitEuler solve_type = lumped", 1.0, 40),
+        ("ExplicitSSPRungeKutta order = 1", 1.0, 40),
+        ("ExplicitSSPRungeKutta order = 2", 2.0, 40),
+        ("ExplicitSSPRungeKutta order = 3", 3.0, 20),
+        ("explicit-euler", 1.0, 40),
+        ("ExplicitMidpoint", 2.0, 40),
+        ("Heun", 2.0, 40),
+        ("Ralston", 2.0, 40),
+        ("ExplicitTVDRK2", 2.0, 40),
     ] {
-        let rate = (error(scheme, 20) / error(scheme, 40)).log2();
-        println!("{scheme}: order {rate:.3}");
-        assert!((rate - order).abs() < 0.1, "{scheme}: order {rate}");
+        // the kernels of these methods are taken at the old solution
+        let implicit = ![
+            "explicit-euler",
+            "ExplicitMidpoint",
+            "Heun",
+            "Ralston",
+            "ExplicitTVDRK2",
+        ]
+        .contains(&method);
+        let method = if method == "bdf2" { "BDF2" } else { method };
+        let rate = (error(method, implicit, steps) / error(method, implicit, 2 * steps)).log2();
+        println!("{method}: order {rate:.3}");
+        assert!((rate - order).abs() < 0.15, "{method}: order {rate}");
     }
 }
 

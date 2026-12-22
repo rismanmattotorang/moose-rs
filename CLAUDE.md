@@ -2,7 +2,7 @@
 
 moose-rs is a Rust port of the MOOSE multiphysics framework (idaholab/moose, LGPL-2.1), maintained by the Gaussian R&D Team. MOOSE is the anchor: its behaviour, input language and test corpus define correctness. FEniCSx is the lane for authoring custom solvers; openCFS is a coupled complementary solver.
 
-**Status: Phases 0 and 1 are done; Phase 2 is in progress** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`, stage `solvers` for MUMPS and SuperLU_DIST), the ported classes have schema parity, and first systems are compared entry by entry (`cargo xtask parity system`). Open from the first gates: the benchmark (H1).
+**Status: Phases 0 and 1 are done; Phase 2 is in progress** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`, stage `solvers` for MUMPS and SuperLU_DIST), the ported classes have schema parity, and first systems are compared entry by entry (`cargo xtask parity system`). The first speed comparison is in `docs/BENCHMARK.md` (`cargo xtask bench`).
 
 ## Read first
 
@@ -47,11 +47,12 @@ cargo xtask corpus roundtrip             # parse and write back every upstream i
 cargo xtask plan --top 10                # next port units from the dependency graph
 cargo xtask parity schema UP OURS        # compare two --json dumps
 cargo xtask parity system kernels bcs    # first residual and Jacobian against MOOSE, after a sweep
+cargo xtask bench 3                      # speed against ./oracle, macOS; about an hour
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours
 cargo +nightly fuzz run hit              # also: expr, exodus
 ```
 
-Not written yet: `cargo xtask bench`, Miri runs in CI, `cargo vet`.
+Not written yet: Miri runs in CI, `cargo vet`.
 
 ## Invariants
 
@@ -125,7 +126,7 @@ Work proceeds phase by phase (`SPECS.md` §11). A gate passes on measured eviden
 
 ## Known gaps to keep in mind
 
-* No benchmark of moose-rs exists; hypotheses H1–H6 are untested.
+* The only benchmark is one diffusion equation on one thread of one machine (`docs/BENCHMARK.md`). H1 is open for the full reference set; H2–H6 are untested.
 * Smiley Core has no embedding route, no encoder models and no molecular code; `mrs-fm` depends on extensions SX-1…SX-4 or on the ONNX back end.
 * No Rust binding to MOOSE, libMesh or Exodus II exists; `mrs-petsc-sys` and `mrs-libmesh-sys` are to be written here.
 * The licence combination (LGPL-2.1, LGPL-3.0-or-later, MIT, Apache-2.0) has not had legal review.

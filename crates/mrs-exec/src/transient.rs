@@ -6,14 +6,15 @@
 //! `TimeStepper.C`.
 
 use crate::solve::System;
-use crate::{Exec, Problem};
+use crate::stepping::Now;
+use crate::{Exec, Explicit, Problem, Stepper, Tableau};
 use mrs_assembly::Parts;
 use mrs_core::{Error, Result};
-use mrs_objects::{FunctionRef, General, Held, Postprocessor};
+use mrs_objects::{General, Held, Postprocessor};
 
 pub enum Executioner {
     Steady(Steady),
-    Transient(Transient),
+    Transient(Box<Transient>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,18 +24,14 @@ pub struct Steady {
 }
 
 /// Implicit time integration schemes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Scheme {
     #[default]
     ImplicitEuler,
     Bdf2,
     CrankNicolson,
-}
-
-/// Choice of the time step size.
-pub enum Stepper {
-    Constant { dt: f64, growth: f64 },
-    Function { f: FunctionRef, min: f64 },
+    Stages(Tableau),
+    Explicit(Explicit),
 }
 
 pub struct Transient {
@@ -45,7 +42,6 @@ pub struct Transient {
     pub num_steps: usize,
     pub dtmin: f64,
     pub dtmax: f64,
-    pub cutback: f64,
     pub abort_on_solve_fail: bool,
     pub error_on_dtmin: bool,
     pub tolerance: f64,
@@ -173,10 +169,7 @@ impl Problem {
         self.fields.step = 1;
         self.fields.keep_past();
         self.execute(Exec::TIMESTEP_BEGIN)?;
-        let sys = System {
-            dot: [0.0; 3],
-            old_residual: None,
-        };
+        let sys = System::new([0.0; 3]);
         if !self.newton(&sys)? {
             self.say(" Solve Did NOT Converge!");
             return Err(Error::solve("Aborting as solve did not converge"));
@@ -197,7 +190,7 @@ impl Problem {
     }
 
     /// Weights of the time derivative for a step of size `dt` after one of size `dt_old`.
-    fn system(&self, scheme: Scheme, dt: f64, dt_old: f64, old: &Option<Vec<f64>>) -> System {
+    fn system(&self, scheme: &Scheme, dt: f64, dt_old: f64, old: &Option<Vec<f64>>) -> System {
         let dot = match scheme {
             Scheme::Bdf2 if self.fields.step > 1 => {
                 let sum = dt + dt_old;
@@ -207,12 +200,12 @@ impl Problem {
             _ => [1.0 / dt, -1.0 / dt, 0.0],
         };
         System {
-            dot,
-            old_residual: old.clone(),
+            fixed: old.clone(),
+            ..System::new(dot)
         }
     }
 
-    fn static_residual(&self) -> Result<Vec<f64>> {
+    pub(crate) fn static_residual(&self) -> Result<Vec<f64>> {
         let mut r = vec![0.0; self.fields.u.len()];
         self.asm
             .residual(&self.physics, &self.fields.state(), Parts::STATIC, &mut r)?;
@@ -221,6 +214,8 @@ impl Problem {
 
     fn transient(&mut self, x: &Transient) -> Result<()> {
         self.fields.t = x.start;
+        let (mut stepper, mut end) = (x.stepper.clone(), x.end);
+        stepper.init(x.start, &mut end, x.tolerance)?;
         self.initial()?;
         let mut old = match x.scheme {
             Scheme::CrankNicolson => Some(self.static_residual()?),
@@ -233,25 +228,21 @@ impl Problem {
             .filter(|&s| s > x.start + x.tolerance)
             .collect();
         let (mut time, mut dt, mut dt_old) = (x.start, 0.0, 0.0);
-        let mut current = 0.0;
+        let (mut current, mut at_sync) = (0.0, false);
         let mut converged = true;
         let mut steady = false;
         loop {
             // keepGoing
             if converged {
                 let done = self.fields.step >= x.num_steps
-                    || time >= x.end
-                    || (time - x.end).abs() <= x.tolerance;
+                    || time >= end
+                    || (time - end).abs() <= x.tolerance;
                 if done || steady || self.end_run {
                     break;
                 }
                 self.fields.step += 1;
-                let f = &mut self.fields;
-                f.u_older.clone_from(&f.u_old);
-                f.u_old.clone_from(&f.u);
-                f.aux_older.clone_from(&f.aux_old);
-                f.aux_old.clone_from(&f.aux);
-                f.keep_past();
+                self.advance();
+                self.fields.keep_past();
             } else {
                 if x.abort_on_solve_fail {
                     self.say("Aborting as solve did not converge and input selected to abort");
@@ -267,47 +258,47 @@ impl Problem {
             }
             // step size
             self.fields.t = time;
-            current = if !converged {
-                if dt <= x.dtmin {
-                    return Err(Error::solve(
-                        "Solve failed and timestep already at or below dtmin, cannot continue!",
-                    ));
-                }
-                (x.cutback * dt).max(x.dtmin)
-            } else {
-                match &x.stepper {
-                    Stepper::Constant { dt, .. } if self.fields.step < 2 => *dt,
-                    Stepper::Constant { dt, growth } => dt.min(growth * current),
-                    Stepper::Function { f, min } => {
-                        let v = f.value(&self.fields.ctx(), &[0.0; 3]);
-                        let knot = f
-                            .knots()
-                            .iter()
-                            .copied()
-                            .find(|&k| k > time && k - time >= 1e-10);
-                        knot.map_or(v, |k| if time + v >= k { k - time } else { v })
-                            .max(*min)
-                    }
-                }
+            let mut now = Now {
+                ctx: self.fields.ctx(),
+                time,
+                dt,
+                dt_old,
+                asked: current,
+                at_sync,
+                its: (self.nonlinear_its, self.linear_its),
+                min: x.dtmin,
+                end,
+                tolerance: x.tolerance,
             };
+            current = stepper.compute(&now, converged)?;
+            if current == 0.0 && self.fields.step == 1 {
+                return Err(Error::solve(
+                    "Time stepper computed zero time step size on initial which is not allowed.",
+                ));
+            }
+            now.asked = current;
             if converged {
                 dt_old = dt;
             }
             dt = current.min(x.dtmax).max(x.dtmin);
-            if time + dt > x.end {
-                dt = x.end - time;
+            if time + dt > end {
+                dt = end - time;
             }
+            at_sync = false;
             if let Some(&s) = sync.first()
                 && time + dt + x.tolerance >= s
             {
                 dt = s - time;
+                at_sync = true;
             }
+            dt = stepper.constrain(&now, dt)?;
             if !(dt > 0.0) {
                 return Err(Error::solve(format!(
                     "the time step size {dt} is not positive"
                 )));
             }
             self.fields.dt = dt;
+            self.fields.t_old = time;
             self.fields.t = time + dt;
             let step = self.fields.step;
             self.say(format_args!(
@@ -316,8 +307,17 @@ impl Problem {
             ));
             self.fail_step = false;
             self.execute(Exec::TIMESTEP_BEGIN)?;
-            let sys = self.system(x.scheme, dt, dt_old, &old);
-            converged = !self.fail_step && self.newton(&sys)?;
+            let (sys, ok) = match &x.scheme {
+                _ if self.fail_step => (System::new([0.0; 3]), false),
+                Scheme::Stages(s) => self.stages(s, dt)?,
+                Scheme::Explicit(s) => self.explicit(s, dt)?,
+                s => {
+                    let sys = self.system(s, dt, dt_old, &old);
+                    let ok = self.newton(&sys)?;
+                    (sys, ok)
+                }
+            };
+            converged = ok;
             if !converged {
                 self.fields.failures += 1;
                 self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
@@ -332,6 +332,24 @@ impl Problem {
                 self.fields.failures += 1;
                 continue;
             }
+            let mut now = Now {
+                ctx: self.fields.ctx(),
+                time,
+                dt,
+                dt_old,
+                asked: current,
+                at_sync,
+                its: (self.nonlinear_its, self.linear_its),
+                min: x.dtmin,
+                end,
+                tolerance: x.tolerance,
+            };
+            if stepper.rejects(&now)? {
+                converged = false;
+                continue;
+            }
+            now.time = time + dt;
+            stepper.accept(&now);
             self.remember_materials()?;
             time += dt;
             sync.retain(|&s| s > time + x.tolerance);

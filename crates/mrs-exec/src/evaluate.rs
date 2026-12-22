@@ -468,6 +468,7 @@ impl Problem {
             General::NumElements => mesh.n_elems() as f64,
             General::NumNodes => mesh.n_nodes() as f64,
             General::TimestepSize => ctx.dt,
+            General::Time => ctx.t,
             General::NonlinearIterations => self.nonlinear_its as f64,
             General::LinearIterations => self.linear_its as f64,
             General::AverageElementSize => {

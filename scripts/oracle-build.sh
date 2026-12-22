@@ -5,7 +5,7 @@
 # libMesh, PETSc and WASP submodules are fetched at the commits *MOOSE itself pins*
 # (these differ from the reading copies in vendors/libmesh and vendors/petsc).
 #
-# usage: scripts/oracle-build.sh [stage...]     stages: sources petsc solvers libmesh wasp moose
+# usage: scripts/oracle-build.sh [stage...]     stages: sources petsc solvers libmesh wasp moose heat
 # env:   ORACLE_JOBS (default 2), ORACLE_NICE (default 10)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,6 +56,7 @@ stage_moose()   {
     "$SRC"/framework/src/loops/Compute{Nodal,Elem}Aux{Bcs,Vars}Thread.C
   cd "$SRC/test" && make -k -j "$JOBS"
 }
+stage_heat()    { cd "$SRC/modules/heat_transfer" && make -k -j "$JOBS"; } # and the modules it needs
 
 [ $# -gt 0 ] || set -- sources petsc libmesh wasp moose
 for s in "$@"; do

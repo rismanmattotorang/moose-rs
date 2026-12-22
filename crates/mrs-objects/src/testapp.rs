@@ -45,6 +45,34 @@ fn inflow(b: &mut Build) -> Obj {
     )))
 }
 
+/// `NanKernel`: diffusion that breaks at a given step.
+struct Breaking(Coupled, usize);
+impl Weak for Breaking {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let k = if c.step >= self.1 { f64::INFINITY } else { 1.0 };
+        Flux {
+            flux: q.grad(self.0).map(|g| g * T::cst(k)),
+            ..Flux::default()
+        }
+    }
+}
+fn p_breaking() -> InputParameters {
+    none()
+        .def(
+            "timestep_to_nan",
+            Ty::Uint,
+            1,
+            "The timestep at which the kernel will output a NaN",
+        )
+        .ignored(&["deprecated_default", "deprecated_no_default"])
+}
+fn breaking(b: &mut Build) -> Obj {
+    Ok(Box::new(Breaking(
+        b.variable()?,
+        b.p.uint("timestep_to_nan")?,
+    )))
+}
+
 /// `GaussContForcing`: a Gaussian source cut off at three spreads.
 struct Gauss {
     amplitude: f64,
@@ -548,6 +576,7 @@ pub(crate) const CLASSES: &[Class] = &[
         pp_diffusion,
     ),
     kernel("Advection0", p_advection0, advection0),
+    kernel("NanKernel", p_breaking, breaking),
     kernel("ValueTest", none, value_test),
     kernel("GenericValueTest", none, value_test),
     kernel("ADGenericValueTest", none, value_test),

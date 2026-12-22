@@ -7,19 +7,21 @@ MPI, optional libraries, or a test that did not pass.
 
 | Directory of `test/tests` | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
-| auxkernels | 27 | 0 | 126 | 16 | 169 |
+| auxkernels | 29 | 0 | 124 | 16 | 169 |
 | bcs | 74 | 0 | 34 | 10 | 118 |
 | functions | 37 | 0 | 43 | 26 | 106 |
 | ics | 28 | 0 | 25 | 8 | 61 |
 | kernels | 152 | 1 | 91 | 18 | 262 |
-| materials | 103 | 0 | 143 | 20 | 266 |
+| materials | 107 | 0 | 139 | 20 | 266 |
 | mesh | 17 | 1 | 91 | 33 | 142 |
-| misc | 92 | 3 | 160 | 75 | 330 |
-| outputs | 42 | 1 | 182 | 69 | 294 |
-| postprocessors | 91 | 3 | 137 | 10 | 241 |
-| userobjects | 62 | 0 | 138 | 21 | 221 |
+| misc | 100 | 3 | 152 | 75 | 330 |
+| outputs | 43 | 1 | 181 | 69 | 294 |
+| postprocessors | 93 | 14 | 124 | 10 | 241 |
+| time_integrators | 70 | 1 | 24 | 5 | 100 |
+| time_steppers | 34 | 1 | 26 | 11 | 72 |
+| userobjects | 64 | 0 | 136 | 21 | 221 |
 | vectorpostprocessors | 62 | 0 | 39 | 13 | 114 |
-| **Total** | **787** | **9** | **1209** | **319** | **2324** |
+| **Total** | **910** | **22** | **1229** | **335** | **2496** |
 
 ## Known failures
 
@@ -29,6 +31,19 @@ MPI, optional libraries, or a test that did not pass.
 * `misc/check_error.missing_req_par_action_obj_test`: the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
 * `misc/check_error.steady_no_converge`: expects the solver to fail on a badly scaled system; the direct solver used here solves it
 * `outputs/residuals_output.no_nonlinear_residuals`: expects the history of the linear solver; the direct solver used here has none
+* `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/bdf2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/crank_nicolson`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/explicit_euler`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/explicit_midpoint`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/explicit_tvd_rk2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/heun`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/implicit_euler`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/implicit_midpoint`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/l_stable_dirk2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/l_stable_dirk3`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/l_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `postprocessors/num_iterations.time_integrators/ralston`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+* `time_integrators/scalar.group/scalar`: the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
+* `time_steppers/postprocessor_dt.test`: the specification gives '1-e8' as a tolerance, which is not a number

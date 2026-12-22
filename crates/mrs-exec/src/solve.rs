@@ -55,6 +55,9 @@ pub struct SolverOptions {
     pub linear_reason: bool,
     /// Writes the first assembled system to this file, for comparison with MOOSE.
     pub dump_system: Option<std::path::PathBuf>,
+    /// The Jacobian lumps the mass terms that ask for it. False where MOOSE applies the exact
+    /// Jacobian without a matrix.
+    pub lump: bool,
     /// For measurements: assembles residual and Jacobian this many times instead of solving.
     pub repeat_assembly: usize,
     /// False for `Problem/solve = false`.
@@ -79,6 +82,7 @@ impl Default for SolverOptions {
             force_iteration: false,
             linear_reason: false,
             dump_system: None,
+            lump: false,
             repeat_assembly: 0,
             solve: true,
         }
@@ -97,8 +101,20 @@ const KRYLOV_TOL: f64 = 1e-12;
 pub(crate) struct System {
     /// Weights of `u`, `u_old` and `u_older` in the time derivative.
     pub dot: [f64; 3],
-    /// Static residual of the previous step (Crank-Nicolson).
-    pub old_residual: Option<Vec<f64>>,
+    /// Contribution that does not depend on the present solution: residuals of earlier steps
+    /// or stages.
+    pub fixed: Option<Vec<f64>>,
+    /// Factor of the terms without a time derivative.
+    pub weight: f64,
+}
+impl System {
+    pub fn new(dot: [f64; 3]) -> Self {
+        Self {
+            dot,
+            fixed: None,
+            weight: 1.0,
+        }
+    }
 }
 
 impl Problem {
@@ -132,21 +148,43 @@ impl Problem {
         self.execute(Exec::LINEAR)?;
         self.update_aux_dot(sys);
         let st = self.fields.state();
+        let lump = self.options.lump;
         let old = |r: &mut [f64]| {
-            if let Some(o) = &sys.old_residual {
+            if let Some(o) = &sys.fixed {
                 r.iter_mut().zip(o).for_each(|(r, o)| *r += o);
             }
         };
         match j {
             Some(j) => {
-                self.asm.jacobian(&self.physics, &st, Parts::ALL, r, j)?;
+                if sys.weight == 1.0 {
+                    let all = Parts { lump, ..Parts::ALL };
+                    self.asm.jacobian(&self.physics, &st, all, r, j)?;
+                } else {
+                    let (mut p, mut k) = (vec![0.0; r.len()], self.asm.matrix());
+                    (self.asm).jacobian(&self.physics, &st, Parts::STATIC, &mut p, &mut k)?;
+                    let time = Parts {
+                        lump,
+                        ..Parts::TIME
+                    };
+                    self.asm.jacobian(&self.physics, &st, time, r, j)?;
+                    let w = sys.weight;
+                    r.iter_mut().zip(&p).for_each(|(r, p)| *r += w * p);
+                    j.val.iter_mut().zip(&k.val).for_each(|(a, b)| *a += w * b);
+                }
                 old(r);
                 self.add_lumped(r, Some(j), false);
                 self.scale_rows(r, Some(j));
                 self.asm.nodal_bcs(&self.physics, &st, r, Some(j));
             }
             None => {
-                self.asm.residual(&self.physics, &st, Parts::ALL, r)?;
+                if sys.weight == 1.0 {
+                    self.asm.residual(&self.physics, &st, Parts::ALL, r)?;
+                } else {
+                    let mut p = vec![0.0; r.len()];
+                    (self.asm).residual(&self.physics, &st, Parts::STATIC, &mut p)?;
+                    self.asm.residual(&self.physics, &st, Parts::TIME, r)?;
+                    r.iter_mut().zip(&p).for_each(|(r, p)| *r += sys.weight * p);
+                }
                 old(r);
                 self.add_lumped(r, None, false);
                 self.scale_rows(r, None);
@@ -157,7 +195,7 @@ impl Problem {
     }
 
     /// Adds the lumped time derivatives, or the absolute values of the summands.
-    fn add_lumped(&self, r: &mut [f64], j: Option<&mut Csr>, abs: bool) {
+    pub(crate) fn add_lumped(&self, r: &mut [f64], j: Option<&mut Csr>, abs: bool) {
         for &(d, m) in &self.lumped {
             let v = m * self.fields.u_dot[d];
             r[d] += if abs { v.abs() } else { v };
@@ -173,7 +211,7 @@ impl Problem {
     }
 
     /// Applies the scaling factors of the variables.
-    fn scale_rows(&self, r: &mut [f64], j: Option<&mut Csr>) {
+    pub(crate) fn scale_rows(&self, r: &mut [f64], j: Option<&mut Csr>) {
         if self.row_scale.is_empty() {
             return;
         }
@@ -187,6 +225,13 @@ impl Problem {
         }
     }
 
+    /// Sets the values that boundary conditions prescribe.
+    pub(crate) fn preset(&mut self) {
+        let mut u = std::mem::take(&mut self.fields.u);
+        self.asm.preset(&self.physics, &self.fields.ctx(), &mut u);
+        self.fields.u = u;
+    }
+
     /// Solves for the current time. `Ok(false)` means that the iteration did not converge.
     pub(crate) fn newton(&mut self, sys: &System) -> Result<bool> {
         let n = self.fields.u.len();
@@ -197,9 +242,7 @@ impl Problem {
             return Ok(true);
         }
         let opt = self.options.clone();
-        let mut u = std::mem::take(&mut self.fields.u);
-        self.asm.preset(&self.physics, &self.fields.ctx(), &mut u);
-        self.fields.u = u;
+        self.preset();
         let mut jac = self.asm.matrix();
         let (mut r, mut trial) = (vec![0.0; n], vec![0.0; n]);
         if opt.repeat_assembly > 0 {
@@ -355,7 +398,7 @@ impl Problem {
     }
 
     /// Replaces `b` by the solution of `a x = b`.
-    fn linear_solve(&mut self, a: &Csr, perm: &[u32], b: &mut [f64]) -> Result<()> {
+    pub(crate) fn linear_solve(&mut self, a: &Csr, perm: &[u32], b: &mut [f64]) -> Result<()> {
         let cost = a.profile_cost(perm);
         let (iterate, direct) = match self.options.linear {
             Linear::Direct => (false, true),

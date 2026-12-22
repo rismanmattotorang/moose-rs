@@ -14,6 +14,7 @@ mod mesh;
 mod periodic;
 mod run;
 mod schema;
+mod steppers;
 
 pub use schema::{ported_classes, schema};
 
@@ -712,6 +713,13 @@ fn terms(
     extra: Vec<(Coupled, Box<dyn WeakObj>)>,
     ids: &[i32],
 ) -> Result<Vec<Term>> {
+    let old = i.p.declares("implicit") && !i.p.bool("implicit")?;
+    if old && i.class.time {
+        return Err(Error::not_ported(
+            "time derivatives with 'implicit = false' are not ported yet",
+        )
+        .at(i.p.loc_of("implicit")));
+    }
     std::iter::once((Coupled::Sol(var), obj))
         .chain(extra)
         .map(|(v, obj)| match v {
@@ -721,6 +729,8 @@ fn terms(
                 var,
                 ids: ids.to_vec(),
                 time: i.class.time,
+                old,
+                lump: i.p.declares("lumping") && i.p.bool("lumping")?,
             }),
             _ => Err(i
                 .p

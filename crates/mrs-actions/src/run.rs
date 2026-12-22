@@ -7,7 +7,7 @@
 use crate::{Options, Reader, exec_flags};
 use mrs_core::{Error, Result};
 use mrs_exec::{
-    Exec, Executioner, Format, JacobianTest, Linear, Output, Scheme, SolverOptions, Steady,
+    Exec, Executioner, Format, JacobianTest, Linear, Output, Rule, Scheme, SolverOptions, Steady,
     SteadyState, Stepper, Transient,
 };
 use mrs_hit::Node;
@@ -15,15 +15,26 @@ use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 13] = [
+pub(crate) const CLASSES: [&str; 24] = [
     "Steady",
     "Transient",
-    "ConstantDT",
-    "FunctionDT",
     "ImplicitEuler",
     "BDF2",
     "CrankNicolson",
+    "ExplicitEuler",
+    "ExplicitMidpoint",
+    "Heun",
+    "Ralston",
+    "ExplicitTVDRK2",
+    "ImplicitMidpoint",
+    "LStableDirk2",
+    "LStableDirk3",
+    "LStableDirk4",
+    "AStableDirk4",
+    "ActuallyExplicitEuler",
+    "ExplicitSSPRungeKutta",
     "SMP",
+    "FDP",
     "FEProblem",
     "Exodus",
     "CSV",
@@ -139,34 +150,6 @@ fn solve_params() -> InputParameters {
         ])
 }
 
-fn constant_dt() -> InputParameters {
-    InputParameters::new()
-        .req("dt", Ty::Real, "Size of the time step")
-        .def(
-            "growth_factor",
-            Ty::Real,
-            2.0,
-            "Maximum ratio of new to previous timestep sizes",
-        )
-        .unported(&["reset_dt", "cutback_factor_at_failure"])
-}
-
-fn function_dt() -> InputParameters {
-    InputParameters::new()
-        .req(
-            "function",
-            Ty::Str,
-            "The name of the time-dependent function that prescribes the time step size.",
-        )
-        .def("min_dt", Ty::Real, 0.0, "The minimal dt to take.")
-        .unported(&[
-            "growth_factor",
-            "interpolate",
-            "reset_dt",
-            "cutback_factor_at_failure",
-        ])
-}
-
 fn smp() -> InputParameters {
     petsc(InputParameters::new()).ignored(&[
         "full",
@@ -255,15 +238,57 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
     Some(match class {
         "Steady" => steady_params(),
         "Transient" => transient_params(),
-        "ConstantDT" => constant_dt(),
-        "FunctionDT" => function_dt(),
-        "ImplicitEuler" | "BDF2" | "CrankNicolson" => InputParameters::new(),
+        c if crate::steppers::CLASSES.contains(&c) => return crate::steppers::schema(c),
+        c if INTEGRATORS.contains(&c) => time_integrator(c),
         "SMP" => smp(),
+        "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
         "Exodus" | "CSV" | "Console" => object_params(class),
         "MooseVariable" => crate::schema::variable(),
         _ => return None,
     })
+}
+
+const INTEGRATORS: [&str; 15] = [
+    "ImplicitEuler",
+    "BDF2",
+    "CrankNicolson",
+    "ExplicitEuler",
+    "ExplicitMidpoint",
+    "Heun",
+    "Ralston",
+    "ExplicitTVDRK2",
+    "ImplicitMidpoint",
+    "LStableDirk2",
+    "LStableDirk3",
+    "LStableDirk4",
+    "AStableDirk4",
+    "ActuallyExplicitEuler",
+    "ExplicitSSPRungeKutta",
+];
+
+fn time_integrator(class: &str) -> InputParameters {
+    let p = InputParameters::new().unported(&["variables"]);
+    let mass = |p: InputParameters| {
+        p.def("solve_type", Ty::Enum("consistent lumped lump_preconditioned"), "consistent", "The way to solve the system.  A 'consistent' solve uses the full mass matrix and actually needs to use a linear solver to solve the problem.  'lumped' uses a lumped mass matrix with a simple inversion - incredibly fast but may be less accurate.  'lump_preconditioned' uses the lumped mass matrix as a preconditioner for the 'consistent' solve")
+    };
+    match class {
+        "AStableDirk4" => p.def(
+            "safe_start",
+            Ty::Bool,
+            true,
+            "If true, use LStableDirk4 to bootstrap this method.",
+        ),
+        "ActuallyExplicitEuler" => mass(p).only(&[("use_constant_mass", "false")]),
+        "ExplicitSSPRungeKutta" => {
+            mass(p).req("order", Ty::Enum("1 2 3"), "Order of time integration")
+        }
+        _ => p,
+    }
+}
+
+fn scheme_named(class: &str) -> Scheme {
+    mrs_exec::Tableau::named(class, true).map_or(Scheme::ImplicitEuler, Scheme::Stages)
 }
 
 fn transient_params() -> InputParameters {
@@ -396,19 +421,59 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         let class = s.str("type");
         match s.name() {
             "Quadrature" => quadrature = quadrature_block(r, s, &path)?,
-            "TimeStepper" => stepper = Some(time_stepper(r, s, &path, env)?),
+            "TimeStepper" => stepper = Some(crate::steppers::one(r, s, &path, env)?),
+            "TimeSteppers" => stepper = Some(crate::steppers::several(r, s, &path, env)?),
             "TimeIntegrator" => {
                 if p.is_set("scheme") {
                     return Err(Error::input("You cannot specify time_scheme in the Executioner and independently add a TimeIntegrator.").at(&s.loc));
                 }
                 let t = class.unwrap_or_default();
+                if !INTEGRATORS.contains(&t.as_str()) {
+                    return Err(unknown_object(&t, "Executioner", &s.loc));
+                }
+                let q = r.block(time_integrator(&t), s, &path)?;
                 scheme = Some(match t.as_str() {
-                    "ImplicitEuler" => Scheme::ImplicitEuler,
+                    "ImplicitEuler" | "ExplicitEuler" => Scheme::ImplicitEuler,
                     "BDF2" => Scheme::Bdf2,
                     "CrankNicolson" => Scheme::CrankNicolson,
-                    c => return Err(unknown_object(c, "Executioner", &s.loc)),
+                    "ActuallyExplicitEuler" | "ExplicitSSPRungeKutta" => {
+                        if p.is_set("solve_type") && p.option("solve_type")? != "LINEAR" {
+                            return Err(Error::input("The chosen time integrator requires 'solve_type = LINEAR' in the Executioner block.").at(&s.loc));
+                        }
+                        // PETSc reports options of the nonlinear solver, which does not run
+                        let names = p.strs("petsc_options_iname");
+                        let values = p.strs("petsc_options_value");
+                        for (n, v) in names.iter().zip(&values) {
+                            if n.to_lowercase().starts_with("-snes_") {
+                                println!(
+                                    "WARNING! There are options you set that were not used!\nOption left: name:{} value: {v}",
+                                    n.to_uppercase()
+                                );
+                            }
+                        }
+                        Scheme::Explicit(mrs_exec::Explicit {
+                            solve: match q.option("solve_type")?.as_str() {
+                                "LUMPED" => mrs_exec::MassSolve::Lumped,
+                                _ => mrs_exec::MassSolve::Consistent,
+                            },
+                            order: match t.as_str() {
+                                "ExplicitSSPRungeKutta" => Some(
+                                    q.option("order")?
+                                        .parse()
+                                        .map_err(|_| q.err("order", "invalid order"))?,
+                                ),
+                                _ => None,
+                            },
+                        })
+                    }
+                    t => {
+                        let safe = t != "AStableDirk4" || q.bool("safe_start")?;
+                        Scheme::Stages(
+                            mrs_exec::Tableau::named(t, safe)
+                                .ok_or_else(|| unknown_object(t, "Executioner", &s.loc))?,
+                        )
+                    }
                 });
-                r.block(InputParameters::new().ignored(&["type"]), s, &path)?;
             }
             n => {
                 return Err(
@@ -427,6 +492,11 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             (None, "IMPLICIT-EULER") => Scheme::ImplicitEuler,
             (None, "BDF2") => Scheme::Bdf2,
             (None, "CRANK-NICOLSON") => Scheme::CrankNicolson,
+            // the kernels say that they are explicit
+            (None, "EXPLICIT-EULER") => Scheme::ImplicitEuler,
+            (None, "DIRK") => scheme_named("LStableDirk2"),
+            (None, "EXPLICIT-MIDPOINT") => scheme_named("ExplicitMidpoint"),
+            (None, "EXPLICIT-TVD-RK-2") => scheme_named("ExplicitTVDRK2"),
             (None, s) => {
                 return Err(Error::not_ported(format!(
                     "time integration scheme '{}' is not ported yet",
@@ -442,15 +512,14 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         } else {
             p.real("dt")?
         };
-        Executioner::Transient(Transient {
+        Executioner::Transient(Box::new(Transient {
             scheme,
-            stepper: stepper.unwrap_or(Stepper::Constant { dt, growth: 2.0 }),
+            stepper: stepper.unwrap_or_else(|| Stepper::new(Rule::Constant { dt, growth: 2.0 })),
             start,
             end,
             num_steps: p.uint("num_steps")?,
             dtmin: p.real("dtmin")?,
             dtmax: p.real("dtmax")?,
-            cutback: 0.5,
             abort_on_solve_fail: p.bool("abort_on_solve_fail")?,
             error_on_dtmin: p.bool("error_on_dtmin")?,
             tolerance: p.real("timestep_tolerance")?,
@@ -465,7 +534,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             } else {
                 None
             },
-        })
+        }))
     };
 
     if let Some(block) = r.root.find("Preconditioning") {
@@ -478,6 +547,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             match s.str("type").as_deref() {
                 // the exact, complete Jacobian is always assembled
                 Some("SMP") => {}
+                Some("FDP") => println!(
+                    "Note: the exact Jacobian replaces the finite differences of '{path}'."
+                ),
                 Some(c) => return Err(unknown_object(c, "Preconditioning", &s.loc)),
                 None => {
                     return Err(
@@ -486,7 +558,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
                     );
                 }
             }
-            let p = smp();
+            let p = schema(&s.str("type").unwrap_or_default()).unwrap_or_else(smp);
             petsc_block(&r.block(p, s, &path)?, &mut solver)?;
         }
     }
@@ -513,6 +585,11 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             }
         };
     }
+    if options.petsc.iter().any(|(n, _)| n == "-mat_type") {
+        return Err(Error::input(
+            "Setting option '-mat_type' is not supported without a solver-system prefix. Use an option such as '-nl0_mat_type' for assembled libMesh matrices.",
+        ));
+    }
     apply_petsc(&options.petsc, &mut solver)?;
     Ok(Run {
         executioner,
@@ -525,6 +602,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
 
 fn petsc_block(p: &InputParameters, s: &mut SolverOptions) -> Result<()> {
     if p.is_set("solve_type") {
+        s.lump = ["NEWTON", "LINEAR"].contains(&p.option("solve_type")?.as_str());
         s.linear_problem = p.option("solve_type")? == "LINEAR";
     }
     if p.is_set("line_search") && ["NONE", "BASIC"].contains(&p.option("line_search")?.as_str()) {
@@ -582,34 +660,6 @@ fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) -> R
         }
     }
     Ok(())
-}
-
-fn time_stepper(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Stepper> {
-    let class = s.str("type").unwrap_or_default();
-    match class.as_str() {
-        "ConstantDT" => {
-            let p = constant_dt();
-            let p = r.block(p, s, path)?;
-            Ok(Stepper::Constant {
-                dt: p.real("dt")?,
-                growth: p.real("growth_factor")?,
-            })
-        }
-        "FunctionDT" => {
-            let p = function_dt();
-            let p = r.block(p, s, path)?;
-            let mut e = Env {
-                functions: env.functions.clone(),
-                ..Env::default()
-            };
-            let f = mrs_objects::Build::new(&p, &mut e).function("function")?;
-            Ok(Stepper::Function {
-                f,
-                min: p.real("min_dt")?,
-            })
-        }
-        c => Err(unknown_object(c, "Executioner", &s.loc)),
-    }
 }
 
 fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<(Option<usize>, Option<usize>)> {
@@ -703,7 +753,9 @@ fn outputs_params() -> InputParameters {
             Ty::Reals,
             "Times at which the output and solution is forced to occur",
         )
-        .only(&[("perf_graph", "false"), ("progress", "false")])
+        // a table of run times, which has no counterpart here
+        .ignored(&["perf_graph"])
+        .only(&[("progress", "false")])
         .def("print_automatic_aux_variable_creation", Ty::Bool, true, "Flag to print list of aux variables created for automatic output by MaterialOutputAction.")
         .def("print_unsupported_prop_names", Ty::Bool, true, "Flag to print names of material properties that are not supported for automatic output by MaterialOutputAction.")
         .ignored(&[

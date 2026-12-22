@@ -27,8 +27,8 @@ hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 | Test runner | Met: Exodiff, CSVDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
 | Planner on the dependency graph | Met (`cargo xtask plan`): 1,406 of the 14,907 cases with an input use only ported objects; whether they pass depends on the features they use |
 | Parsers fuzzed | Met: input files, expressions and Exodus files, 30 to 80 s each. Four defects in writing input files back, fixed |
-| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 267 classes, 4,034 parameters, no contradicting default and no missing requirement. 899 further parameters stop the run as *not ported*. 415 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
-| Reference build passes ≥ 98 % | **Not met as built**: the original MOOSE, run by our runner on the same 788 tests, passes 716 of the 742 it runs (96.5 %). Of the 26 failures, 20 need MUMPS, SuperLU_DIST or ParMETIS, which this PETSc build leaves out, and 6 come from our runner: no support for custom comparison files, back-references in patterns and warnings treated as errors |
+| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 385 classes, 6,111 parameters, no contradicting default and no missing requirement. 977 further parameters stop the run as *not ported*. 455 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
+| Reference build passes ≥ 98 % | **Met** with MUMPS, SuperLU_DIST and ParMETIS built (`scripts/oracle-build.sh`, stage `solvers`): the original MOOSE, run by our runner, passes all 748 tests it runs in `kernels`, `bcs`, `ics`, `functions` and `postprocessors`. It was 716 of 742 without these solvers |
 | Run-to-run spread measured | Partly: over the 118 file comparisons that both programs pass, the median of the largest relative difference to the reference files is 5e-13 for MOOSE on this machine and 2e-12 for moose-rs; the maximum is 7e-8 for both. Every test that moose-rs passes, MOOSE passes too. A spread over compilers and machines is open |
 | Input files written like upstream | 9,997 of 10,106 identical to `hit format` (`cargo xtask corpus compare-hit`); 107 of the others contain the constructs that moose-rs formats differently on purpose, such as comments behind a closing bracket; 2 repeat a top-level block, which upstream merges when it formats |
 
@@ -47,7 +47,8 @@ C++ lets anyone, and any agent, compile and test in minutes. The gate is split a
 | **G1a** Independent review | Done: 19 defects found by an agent without the author's context, all fixed, with regression tests for the ones in the solver, parsers and runner |
 | **G1a** Jacobians exact | Met: dual numbers against differences of the residual, and the upstream Jacobian tests |
 | **G1b** ≥ 95 % of all specs of the four directories | **Open, moved to Phase 2**: most need variable types and systems that are not ported |
-| **G1b** Assembly ≥ 0.9× MOOSE (H1) and entry-by-entry comparison (T2, T3) | **Open, moved to Phase 2**: the reference build exists now; timing needs a quiet machine and a benchmark runner. No speed claim is made until then |
+| **G1b** Assembly ≥ 0.9× MOOSE (H1) | **Met on the first benchmark** (`cargo xtask bench`): 2.4 to 9.7 times less processor time for residual and Jacobian on six element types, one thread, one machine. Method, numbers and limits: [BENCHMARK.md](BENCHMARK.md) |
+| **G1b** Entry-by-entry comparison (T2, T3) | **Met with two explained differences** (`cargo xtask parity system`, five directories): 213 of 215 first residuals and Jacobians agree to 1e-12 of the sum of the absolute summands of each entry. One difference is an entry that is zero up to rounding; the other is a derivative that MOOSE puts in the wrong column. 212 of the 215 iteration histories agree |
 
 ## Phase 2: framework breadth
 
@@ -58,7 +59,7 @@ row of the *Needs* column can run at the same time, one agent per crate.
 
 | # | Work package | Unlocks | Needs |
 |---|---|---|---|
-| 2.1 | Reference build with MUMPS, SuperLU_DIST and ParMETIS, cached for CI; schema parity as a CI gate; residual and Jacobian comparison; spread over machines; benchmark P1 | Open items of G0 and G1b, H1 | — |
+| 2.1 | Reference build with MUMPS, SuperLU_DIST and ParMETIS, cached for CI; schema parity as a CI gate; residual and Jacobian comparison; spread over machines; benchmark P1 | Done except: reference build in CI, spread over machines, benchmark of the full set | — |
 | 2.2 | Variables: vector and array fields, scalar variables with their kernels, third-order and discontinuous elements | The largest share of the tests that now report *not ported* | — |
 | 2.3 | User objects, vector postprocessors, reporters (JSON) | `userobjects`, `vectorpostprocessors`, `reporters` | — |
 | 2.4 | Mesh generators in planner order; periodic boundaries; geometric search | `meshgenerators` | — |

@@ -469,9 +469,9 @@ fn mat_coupled_force(b: &mut Build) -> Obj {
 fn p_time() -> InputParameters {
     none().def(
         "lumping",
-        Ty::Enum("false"),
-        "false",
-        "Mass lumping is not ported.",
+        Ty::Bool,
+        false,
+        "True for mass matrix lumping, false otherwise",
     )
 }
 fn time_derivative(b: &mut Build) -> Obj {

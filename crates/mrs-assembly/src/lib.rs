@@ -35,6 +35,10 @@ pub struct Term {
     pub ids: Vec<i32>,
     /// Contributes to the time residual.
     pub time: bool,
+    /// Taken at the old solution and the old time (`implicit = false`).
+    pub old: bool,
+    /// The mass matrix of an explicit method has the sums of the rows on its diagonal.
+    pub lump: bool,
 }
 
 pub struct NodalTerm {
@@ -105,6 +109,8 @@ pub struct State<'a> {
     pub aux_dot: &'a [f64],
     /// Present when some property is remembered.
     pub history: Option<&'a History>,
+    /// Old solution, auxiliary variables and time, for the terms that are taken there.
+    pub old: (&'a [f64], &'a [f64], f64),
 }
 
 /// Which terms to assemble.
@@ -112,15 +118,24 @@ pub struct State<'a> {
 pub struct Parts {
     pub time: bool,
     pub other: bool,
+    /// Lumps the terms that ask for it.
+    pub lump: bool,
 }
 impl Parts {
     pub const ALL: Self = Self {
         time: true,
         other: true,
+        lump: false,
     };
     pub const STATIC: Self = Self {
         time: false,
         other: true,
+        lump: false,
+    };
+    pub const TIME: Self = Self {
+        time: true,
+        other: false,
+        lump: false,
     };
 }
 
@@ -281,15 +296,16 @@ impl Assembler {
                 "element {e} has a negative or zero Jacobian determinant"
             )));
         }
-        let (nq, nv, na) = (table.n_qp(), self.dofs.vars.len(), self.aux.vars.len());
+        let nq = table.n_qp();
         for (x, j) in s.geom.xyz.iter().zip(&mut s.geom.jxw) {
             *j *= ph.coord.factor(x);
         }
-        s.batch.resize(nq, nv, na, ph.n_props);
+        s.batch
+            .resize(nq, self.dofs.vars.len(), self.aux.vars.len(), ph.n_props);
         s.batch.p.copy_from_slice(&s.geom.xyz);
         s.batch.grad_dots.clear();
         if ph.grad_dot {
-            s.batch.grad_dots.resize(nq * nv, [T::default(); 3]);
+            (s.batch.grad_dots).resize(nq * self.dofs.vars.len(), [T::default(); 3]);
         }
         if side.is_some() {
             s.batch.normals.copy_from_slice(&s.geom.normals);
@@ -314,7 +330,44 @@ impl Assembler {
                 }));
             }
         }
-        // fields
+        self.values(ph, st, e, k, s);
+        s.batch.n_past = 0;
+        s.batch.past.iter_mut().for_each(Vec::clear);
+        let mut starting = false;
+        if let Some(h) = st.history {
+            let n = ph.remembered.len();
+            let at = self.place(h, e, side, n)?;
+            s.batch.n_past = n;
+            for (to, from) in s.batch.past.iter_mut().zip(&h.past) {
+                to.extend_from_slice(&from[at..at + nq * n]);
+            }
+            starting = h.starting;
+        }
+        let on_side = |m: &MaterialTerm| {
+            side.is_some_and(|k| {
+                let mut ids = self.sides[e].iter().filter(|x| x.0 as usize == k);
+                ids.any(|x| m.boundaries.contains(&x.1))
+            })
+        };
+        for m in
+            (ph.materials.iter()).filter(|m| m.blocks.contains(&mesh.subdomain[e]) || on_side(m))
+        {
+            // starting values are plain numbers
+            let plain = (&mut s.batch as &mut dyn std::any::Any).downcast_mut::<QpBatch<f64>>();
+            if let (true, Some(b)) = (starting, plain) {
+                m.obj.start(&st.ctx, b, &m.offsets);
+            } else {
+                T::material(&*m.obj, &st.ctx, &mut s.batch, &m.offsets);
+            }
+        }
+        Ok(())
+    }
+
+    /// Values of the variables at the quadrature points of table `k` of element `e`.
+    fn values<T: Datum>(&self, ph: &Physics, st: &State, e: usize, k: usize, s: &mut Scratch<T>) {
+        let mesh = &*self.mesh;
+        let tt = &self.tables[&mesh.types[e]];
+        let (nq, nv, na) = (s.batch.len(), self.dofs.vars.len(), self.aux.vars.len());
         for v in 0..nv + na {
             let is_sol = v < nv;
             let (map, i) = if is_sol {
@@ -366,36 +419,6 @@ impl Assembler {
                 }
             }
         }
-        s.batch.n_past = 0;
-        s.batch.past.iter_mut().for_each(Vec::clear);
-        let mut starting = false;
-        if let Some(h) = st.history {
-            let n = ph.remembered.len();
-            let at = self.place(h, e, side, n)?;
-            s.batch.n_past = n;
-            for (to, from) in s.batch.past.iter_mut().zip(&h.past) {
-                to.extend_from_slice(&from[at..at + nq * n]);
-            }
-            starting = h.starting;
-        }
-        let on_side = |m: &MaterialTerm| {
-            side.is_some_and(|k| {
-                let mut ids = self.sides[e].iter().filter(|x| x.0 as usize == k);
-                ids.any(|x| m.boundaries.contains(&x.1))
-            })
-        };
-        for m in
-            (ph.materials.iter()).filter(|m| m.blocks.contains(&mesh.subdomain[e]) || on_side(m))
-        {
-            // starting values are plain numbers
-            let plain = (&mut s.batch as &mut dyn std::any::Any).downcast_mut::<QpBatch<f64>>();
-            if let (true, Some(b)) = (starting, plain) {
-                m.obj.start(&st.ctx, b, &m.offsets);
-            } else {
-                T::material(&*m.obj, &st.ctx, &mut s.batch, &m.offsets);
-            }
-        }
-        Ok(())
     }
 
     /// First remembered value of the volume or of one side of element `e`.
@@ -532,6 +555,43 @@ impl Assembler {
             return Ok(());
         }
         self.reinit(ph, st, e, side, s)?;
+        let n = start[self.dofs.vars.len()];
+        let (old, now): (Vec<&Term>, Vec<&Term>) = terms.iter().partition(|t| t.old);
+        let lumped = |t: &&Term| parts.lump && t.lump;
+        let (lump, now): (Vec<&Term>, Vec<&Term>) = now.into_iter().partition(lumped);
+        self.add_terms::<T, ABS>(&st.ctx, parts, e, side, start, s, (&now, true));
+        if !lump.is_empty() && T::CAP > 0 {
+            let full = std::mem::replace(&mut s.ke, vec![0.0; n * n]);
+            self.add_terms::<T, ABS>(&st.ctx, parts, e, side, start, s, (&lump, true));
+            let own = std::mem::replace(&mut s.ke, full);
+            for a in start.windows(2) {
+                for i in a[0]..a[1] {
+                    s.ke[i * n + i] += own[i * n + a[0]..i * n + a[1]].iter().sum::<f64>();
+                }
+            }
+        }
+        if !old.is_empty() {
+            // the properties stay those of the present state, as in MOOSE
+            let (u, aux, t) = st.old;
+            let ctx = Ctx { t, ..st.ctx };
+            let at = State { ctx, u, aux, ..*st };
+            self.values(ph, &at, e, side.map_or(0, |s| s + 1), s);
+            self.add_terms::<T, ABS>(&ctx, parts, e, side, start, s, (&old, false));
+        }
+        Ok(())
+    }
+
+    /// Adds some terms at the reinitialised points; the derivatives only if asked for.
+    fn add_terms<T: Datum, const ABS: bool>(
+        &self,
+        ctx: &Ctx,
+        parts: Parts,
+        e: usize,
+        side: Option<usize>,
+        start: &[usize],
+        s: &mut Scratch<T>,
+        (terms, derivatives): (&[&Term], bool),
+    ) {
         let nv = self.dofs.vars.len();
         let nq = s.batch.len();
         let n = start[nv];
@@ -548,7 +608,7 @@ impl Assembler {
                 .iter()
                 .filter(|t| t.var == a && if t.time { parts.time } else { parts.other })
             {
-                T::weak(&*t.obj, &st.ctx, &s.batch, &mut s.flux);
+                T::weak(&*t.obj, ctx, &s.batch, &mut s.flux);
                 any = true;
             }
             if !any || na == 0 {
@@ -572,7 +632,7 @@ impl Assembler {
                         w * (t[0] + t[1] + t[2] + t[3])
                     };
                 }
-                if T::CAP == 0 {
+                if T::CAP == 0 || !derivatives {
                     continue;
                 }
                 for b in 0..nv {
@@ -615,7 +675,6 @@ impl Assembler {
                 }
             }
         }
-        Ok(())
     }
 
     fn sweep<T: Datum, const ABS: bool>(

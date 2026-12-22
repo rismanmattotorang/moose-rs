@@ -160,7 +160,20 @@ fn solve(args: &[String]) -> Result<()> {
         println!("Syntax OK");
         return Ok(());
     }
-    problem.run(&executioner)
+    let start = std::time::Instant::now();
+    problem.run(&executioner)?;
+    let wanted = |b: &mrs_hit::Node| {
+        b.name() == "Outputs"
+            && b.str("perf_graph")
+                .is_some_and(|v| mrs_hit::to_bool(&v) == Some(true))
+    };
+    if root.sections().any(wanted) {
+        println!(
+            "\nPerformance Graph:\n  Section  Total(s)\n  Solve    {:.3}",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
 }
 
 /// Sets the thread count through the environment that the thread pool reads on first use.

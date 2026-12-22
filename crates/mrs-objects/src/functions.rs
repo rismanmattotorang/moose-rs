@@ -28,6 +28,10 @@ pub trait Function: Send + Sync {
     fn knots(&self) -> &[f64] {
         &[]
     }
+    /// Straight lines between the abscissae.
+    fn is_linear_table(&self) -> bool {
+        false
+    }
 }
 pub type FunctionRef = Arc<dyn Function>;
 type R = Result<FunctionRef>;
@@ -557,6 +561,9 @@ impl Linear {
     }
 }
 impl Function for Linear {
+    fn is_linear_table(&self) -> bool {
+        true
+    }
     fn knots(&self) -> &[f64] {
         &self.t.x
     }

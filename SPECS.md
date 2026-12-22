@@ -1068,7 +1068,7 @@ All figures marked *measured* were produced on shallow clones under `vendors/` o
 | **Rust ecosystem** | registry and repository state, 20 Dec 2026 | §20 |
 | **Literature** | 183 verified bibliography entries (`paper/refs.bib`), 103 cited in the report | DOI or publisher record checked per entry |
 
-**Proof method.** Each architecture decision is stated as a mathematical problem, answered by a theorem or proposition with a proof in the report, and mapped to a design rule and a test (Appendix D). Claims that only measurement can settle are hypotheses with a gate and a pivot (§11.1). Nothing in this document relies on a benchmark that has not been run: **no performance number of moose-rs exists yet.**
+**Proof method.** Each architecture decision is stated as a mathematical problem, answered by a theorem or proposition with a proof in the report, and mapped to a design rule and a test (Appendix D). Claims that only measurement can settle are hypotheses with a gate and a pivot (§11.1). Nothing in this document relies on a benchmark that has not been run. The performance numbers of moose-rs that exist are in `docs/BENCHMARK.md`.
 
 ## Appendix B — Items to verify in P0
 

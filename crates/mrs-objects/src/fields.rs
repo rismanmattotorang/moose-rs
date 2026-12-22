@@ -186,9 +186,9 @@ fn time(b: &mut Build) -> Obj {
 fn p_lumping() -> InputParameters {
     none().def(
         "lumping",
-        Ty::Enum("false"),
-        "false",
-        "Mass lumping is not ported.",
+        Ty::Bool,
+        false,
+        "True for mass matrix lumping, false otherwise",
     )
 }
 

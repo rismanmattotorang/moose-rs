@@ -62,7 +62,7 @@ fn parameters_that_change_results_are_refused() {
     for (block, line) in [
         (
             "Kernels",
-            "[k]\ntype=BodyForce\nvariable=u\nimplicit=false\n[]",
+            "[k]\ntype=TimeDerivative\nvariable=u\nimplicit=false\n[]",
         ),
         (
             "Materials",
