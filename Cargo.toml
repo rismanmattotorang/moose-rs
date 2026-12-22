@@ -22,6 +22,7 @@ mrs-mesh = { path = "crates/mrs-mesh" }
 mrs-fe = { path = "crates/mrs-fe" }
 mrs-dof = { path = "crates/mrs-dof" }
 mrs-linalg = { path = "crates/mrs-linalg" }
+mrs-petsc-sys = { path = "crates/mrs-petsc-sys" }
 mrs-io = { path = "crates/mrs-io" }
 mrs-objects = { path = "crates/mrs-objects" }
 mrs-mod-heat-transfer = { path = "crates/mrs-mod-heat-transfer" }

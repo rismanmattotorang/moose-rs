@@ -14,3 +14,8 @@ workspace = true
 
 [dependencies]
 mrs-core.workspace = true
+mrs-petsc-sys = { workspace = true, optional = true }
+
+[features]
+# Solves with an installed PETSc.
+petsc = ["dep:mrs-petsc-sys", "mrs-petsc-sys/link"]

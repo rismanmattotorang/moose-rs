@@ -35,6 +35,8 @@ pub struct Config {
     pub time_factor: f64,
     /// Interrupts every run half way and recovers it, as `run_tests --recover` of MOOSE.
     pub recover: bool,
+    /// Added to the arguments of every run.
+    pub extra: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -601,6 +603,7 @@ fn execute(cfg: &Config, dir: &Path, args: &[String], limit: Duration) -> Result
     use std::io::Read;
     let mut child = Command::new(&cfg.executable)
         .args(args)
+        .args(&cfg.extra)
         .current_dir(dir)
         .env("RAYON_NUM_THREADS", "1")
         .stdin(Stdio::null())

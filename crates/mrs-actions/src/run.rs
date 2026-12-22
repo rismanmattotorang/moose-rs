@@ -7,8 +7,8 @@
 use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
-    Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, Rule, Scheme,
-    SolverOptions, Steady, SteadyState, Stepper, Transient, latest, resolve,
+    Coupling, Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, PetscOptions,
+    Rule, Scheme, SolverOptions, Steady, SteadyState, Stepper, Transient, latest, resolve,
 };
 use mrs_hit::Node;
 use mrs_objects::{EXEC, Env};
@@ -85,7 +85,12 @@ fn petsc(p: InputParameters) -> InputParameters {
         Ty::Str,
         "Specifies the PETSc line search type",
     )
-    .ignored(&["mffd_type"])
+    .def(
+        "mffd_type",
+        Ty::Enum("wp ds"),
+        "wp",
+        "Specifies the finite differencing type for Jacobian-free solve types. Note that the default is wp (for Walker and Pernice).",
+    )
 }
 
 fn solve_params() -> InputParameters {
@@ -124,8 +129,8 @@ fn solve_params() -> InputParameters {
         )
         .def("l_tol", Ty::Real, 1e-5, "Linear Relative Tolerance")
         .def("l_max_its", Ty::Uint, 10000, "Max Linear Iterations")
+        .def("l_abs_tol", Ty::Real, 1e-50, "Linear Absolute Tolerance")
         .ignored(&[
-            "l_abs_tol",
             // libMesh does not pass it on to PETSc
             "nl_abs_step_tol",
             "automatic_scaling",
@@ -160,15 +165,15 @@ fn solve_params() -> InputParameters {
 }
 
 fn smp() -> InputParameters {
-    petsc(InputParameters::new()).ignored(&[
-        "full",
-        "off_diag_row",
-        "off_diag_column",
-        "coupled_groups",
-        "ksp_norm",
-        "pc_side",
-        "trust_my_coupling",
-    ])
+    // the solver in this program takes the complete matrix; these are for PETSc
+    petsc(InputParameters::new())
+        .def("full", Ty::Bool, false, "Set to true if you want the full set of couplings between variables simply for convenience so you don't have to set every off_diag_row and off_diag_column combination.")
+        .opt("off_diag_row", Ty::Strs, "The variable names for the off-diagonal rows you want to add into the matrix; they will be associated with an off-diagonal column from the same position in off_diag_column.")
+        .opt("off_diag_column", Ty::Strs, "The variable names for the off-diagonal columns you want to add into the matrix; they will be associated with an off-diagonal row from the same position in off_diag_row.")
+        .opt("coupled_groups", Ty::Strs, "List multiple space separated groups of comma separated variables. Off-diagonal jacobians will be generated for all pairs within a group.")
+        .def("ksp_norm", Ty::Enum("none preconditioned unpreconditioned natural default"), "unpreconditioned", "Sets the norm that is used for convergence testing")
+        .def("pc_side", Ty::Enum("left right symmetric default"), "default", "Preconditioning side")
+        .def("trust_my_coupling", Ty::Bool, false, "Whether to trust my coupling even if the framework wants to be paranoid and create a full coupling matrix, which can happen when using global AD indexing for example.")
 }
 
 fn problem() -> InputParameters {
@@ -452,9 +457,12 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         nl_max_its: p.uint("nl_max_its")?,
         l_tol: p.real("l_tol")?,
         l_max_its: p.uint("l_max_its")?,
+        l_abs_tol: p.real("l_abs_tol")?,
         ..SolverOptions::default()
     };
     petsc_block(&p, &mut solver)?;
+    let mut by_petsc = ByPetsc::default();
+    by_petsc.block(&p)?;
 
     let mut quadrature = (None, None);
     let (mut stepper, mut scheme) = (None, None);
@@ -496,6 +504,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
                         Scheme::Explicit(mrs_exec::Explicit {
                             solve: match q.option("solve_type")?.as_str() {
                                 "LUMPED" => mrs_exec::MassSolve::Lumped,
+                                "LUMP_PRECONDITIONED" => mrs_exec::MassSolve::LumpPreconditioned,
                                 _ => mrs_exec::MassSolve::Consistent,
                             },
                             order: match t.as_str() {
@@ -606,7 +615,10 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
                 }
             }
             let p = schema(&s.str("type").unwrap_or_default()).unwrap_or_else(smp);
-            petsc_block(&r.block(p, s, &path)?, &mut solver)?;
+            let p = r.block(p, s, &path)?;
+            petsc_block(&p, &mut solver)?;
+            by_petsc.block(&p)?;
+            by_petsc.preconditioner(&p)?;
         }
     }
     let mut coverage = true;
@@ -647,6 +659,27 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         ));
     }
     apply_petsc(&options.petsc, &mut solver)?;
+    if options.by_petsc {
+        let scaled = r
+            .root
+            .find("Executioner")
+            .and_then(|e| e.str("automatic_scaling"));
+        if scaled.is_some_and(|v| mrs_hit::to_bool(&v) == Some(true)) {
+            return Err(Error::not_ported(
+                "automatic scaling is not ported yet for the solver of PETSc",
+            ));
+        }
+        // objects with automatic differentiation contribute to all columns
+        if let Some(l @ ("contact" | "project")) = by_petsc.line_search.as_deref() {
+            return Err(Error::not_ported(format!(
+                "line search '{l}' is not ported yet for the solver of PETSc"
+            )));
+        }
+        if !by_petsc.trusted && r.root.sections().any(uses_ad) {
+            by_petsc.full = Some(true);
+        }
+        solver.petsc = Some(by_petsc.finish(&options.petsc, env.dim));
+    }
     Ok(Run {
         executioner,
         solver,
@@ -657,6 +690,165 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         side_properties,
         check_aux_state,
     })
+}
+
+/// Whether a block contains an object with automatic differentiation.
+fn uses_ad(b: &Node) -> bool {
+    b.str("type").is_some_and(|t| t.starts_with("AD")) || b.sections().any(uses_ad)
+}
+
+/// Collects what the solver of PETSc needs, as `PetscSupport.C` does.
+#[derive(Default)]
+struct ByPetsc {
+    solve_type: Option<String>,
+    line_search: Option<String>,
+    differences: Option<String>,
+    options: Vec<(String, Option<String>)>,
+    /// Coupling set by the user.
+    full: Option<bool>,
+    pairs: Vec<(String, String)>,
+    trusted: bool,
+    side: Option<i32>,
+    norm: Option<i32>,
+}
+
+impl ByPetsc {
+    fn block(&mut self, p: &InputParameters) -> Result<()> {
+        for (to, name) in [
+            (&mut self.solve_type, "solve_type"),
+            (&mut self.line_search, "line_search"),
+            (&mut self.differences, "mffd_type"),
+        ] {
+            if p.is_set(name) {
+                *to = Some(p.option(name)?.to_lowercase());
+            }
+        }
+        let flags = p.strs("petsc_options");
+        self.options.extend(flags.into_iter().map(|n| (n, None)));
+        let names = p.strs("petsc_options_iname");
+        for (n, v) in names.into_iter().zip(p.strs("petsc_options_value")) {
+            let n = match n.as_str() {
+                "-pc_factor_mat_solver_package" => "-pc_factor_mat_solver_type".into(),
+                _ => n,
+            };
+            self.options.push((n, Some(v)));
+        }
+        Ok(())
+    }
+
+    fn preconditioner(&mut self, p: &InputParameters) -> Result<()> {
+        self.trusted = p.bool("trust_my_coupling")?;
+        if p.is_set("full") {
+            self.full = Some(p.bool("full")?);
+        }
+        let (rows, columns) = (p.strs("off_diag_row"), p.strs("off_diag_column"));
+        if rows.len() != columns.len() {
+            return Err(p.err(
+                "off_diag_row",
+                "off_diag_row and off_diag_column must have the same length",
+            ));
+        }
+        self.pairs.extend(rows.into_iter().zip(columns));
+        for group in p.strs("coupled_groups") {
+            let names: Vec<&str> = group.split(',').collect();
+            for a in &names {
+                let others = names.iter().filter(|b| *b != a);
+                self.pairs
+                    .extend(others.map(|b| (a.to_string(), b.to_string())));
+            }
+        }
+        if !self.pairs.is_empty() {
+            self.full.get_or_insert(false);
+        }
+        self.side = match p.option("pc_side")?.as_str() {
+            "LEFT" => Some(0),
+            "RIGHT" => Some(1),
+            "SYMMETRIC" => Some(2),
+            _ => None,
+        };
+        self.norm = Some(match p.option("ksp_norm")?.as_str() {
+            "NONE" => 0,
+            "PRECONDITIONED" => 1,
+            "UNPRECONDITIONED" => 2,
+            "NATURAL" => 3,
+            _ => -1,
+        });
+        Ok(())
+    }
+
+    fn finish(self, command: &[(String, Option<String>)], dim: usize) -> PetscOptions {
+        let mut all: Vec<(String, Option<String>)> = Vec::new();
+        let mut add = |n: &str, v: Option<&str>| all.push((n.into(), v.map(Into::into)));
+        let differences = self.differences.as_deref().or(Some("wp"));
+        let solve_type = self.solve_type.as_deref().unwrap_or("pjfnk");
+        match solve_type {
+            "pjfnk" => {
+                add("-snes_mf_operator", None);
+                add("-mat_mffd_type", differences);
+            }
+            "jfnk" => {
+                add("-snes_mf", None);
+                add("-mat_mffd_type", differences);
+            }
+            "fd" => add("-snes_fd", None),
+            "linear" => {
+                add("-snes_type", Some("ksponly"));
+                add("-snes_monitor_cancel", None);
+            }
+            _ => {}
+        }
+        match self.line_search.as_deref() {
+            Some("none") => add("-snes_linesearch_type", Some("basic")),
+            None | Some("default") => {}
+            t => add("-snes_linesearch_type", t),
+        }
+        add("-snes_converged_reason", Some("::failed"));
+        add("-ksp_converged_reason", Some("::failed"));
+        let given = |n: &str| self.options.iter().any(|o| o.0 == n);
+        let is =
+            |n: &str, v: &str| (self.options.iter()).any(|o| o.0 == n && o.1.as_deref() == Some(v));
+        for (when, name, value) in [
+            (
+                dim == 3 && is("-pc_hypre_type", "boomeramg"),
+                "-pc_hypre_boomeramg_strong_threshold",
+                "0.7",
+            ),
+            (
+                dim == 3 && is("-pc_type", "hmg"),
+                "-hmg_inner_pc_hypre_boomeramg_strong_threshold",
+                "0.7",
+            ),
+            (is("-pc_type", "hmg"), "-mat_product_algorithm", "allatonce"),
+            (
+                is("-pc_factor_mat_solver_type", "superlu_dist"),
+                "-mat_superlu_dist_fact",
+                "SamePattern",
+            ),
+            (
+                is("-pc_factor_mat_solver_type", "superlu_dist"),
+                "-mat_superlu_dist_replacetinypivot",
+                "1",
+            ),
+        ] {
+            if when && !given(name) {
+                add(name, Some(value));
+            }
+        }
+        let exact = ["newton", "linear"].contains(&solve_type);
+        let coupling = if self.full.unwrap_or(exact) {
+            Coupling::Full
+        } else {
+            Coupling::Pairs(self.pairs)
+        };
+        all.extend(self.options);
+        all.extend_from_slice(command);
+        PetscOptions {
+            options: all,
+            coupling,
+            side: self.side,
+            norm: self.norm.unwrap_or(2),
+        }
+    }
 }
 
 fn petsc_block(p: &InputParameters, s: &mut SolverOptions) -> Result<()> {

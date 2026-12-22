@@ -6,9 +6,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-/// `tests/exceptions.txt`: one `name | reason` per line.
-fn exceptions() -> Res<BTreeMap<String, String>> {
-    let text = std::fs::read_to_string(root().join("tests/exceptions.txt"))?;
+/// One `name | reason` per line.
+fn exceptions(file: &str) -> Res<BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(root().join(file))?;
     let mut out = BTreeMap::new();
     for l in text
         .lines()
@@ -16,14 +16,32 @@ fn exceptions() -> Res<BTreeMap<String, String>> {
     {
         let (name, why) = l
             .split_once('|')
-            .ok_or_else(|| format!("exceptions.txt: no reason in '{l}'"))?;
+            .ok_or_else(|| format!("{file}: no reason in '{l}'"))?;
         out.insert(name.trim().to_string(), why.trim().to_string());
     }
     Ok(out)
 }
 
-/// Merges reports into `docs/PARITY.md` and fails on failures that are not listed.
+/// Merges reports into `docs/PARITY.md`, or for runs with PETSc `docs/PARITY-PETSC.md`, and fails
+/// on failures that are not listed.
 pub fn track(reports: &[&str]) -> Res<()> {
+    let (reports, petsc) = match reports {
+        ["--petsc", r @ ..] => (r, true),
+        r => (r, false),
+    };
+    let (list, page, title) = if petsc {
+        (
+            "tests/exceptions-petsc.txt",
+            "docs/PARITY-PETSC.md",
+            "# Parity with the MOOSE test corpus, solving with PETSc",
+        )
+    } else {
+        (
+            "tests/exceptions.txt",
+            "docs/PARITY.md",
+            "# Parity with the MOOSE test corpus",
+        )
+    };
     if reports.is_empty() {
         return Err("give the reports written by `moose-rs test --report`".into());
     }
@@ -35,7 +53,7 @@ pub fn track(reports: &[&str]) -> Res<()> {
             results.insert(s("name"), (s("status"), s("reason")));
         }
     }
-    let known = exceptions()?;
+    let known = exceptions(list)?;
     let mut table: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
     let mut new = Vec::new();
     let mut listed = Vec::new();
@@ -54,13 +72,13 @@ pub fn track(reports: &[&str]) -> Res<()> {
             (1, Some(why)) => listed.push((name, why)),
             (1, None) => new.push((name, reason)),
             (0, Some(_)) => {
-                println!("note: {name} passes now; remove it from tests/exceptions.txt")
+                println!("note: {name} passes now; remove it from {list}")
             }
             _ => {}
         }
     }
-    let mut md = String::from(
-        "# Parity with the MOOSE test corpus\n\n\
+    let mut md = format!(
+        "{title}\n\n\
          Written by `cargo xtask parity`; do not edit. The specs, inputs, gold files and tolerances are\n\
          those of the pinned MOOSE tree and are used unchanged. *Not ported* means that moose-rs\n\
          stopped with a `NOT PORTED` error that names the missing feature. *Skipped* tests need\n\
@@ -93,7 +111,7 @@ pub fn track(reports: &[&str]) -> Res<()> {
             writeln!(md, "* `{name}`: {why}")?;
         }
     }
-    std::fs::write(root().join("docs/PARITY.md"), md)?;
+    std::fs::write(root().join(page), md)?;
     println!(
         "{} passed, {} failed, {} not ported, {} skipped, {total} in total",
         sum[0], sum[1], sum[2], sum[3]
@@ -104,11 +122,7 @@ pub fn track(reports: &[&str]) -> Res<()> {
     for (name, reason) in &new {
         println!("NEW FAILURE {name}: {}", reason.replace('\n', " "));
     }
-    Err(format!(
-        "{} failures are not listed in tests/exceptions.txt",
-        new.len()
-    )
-    .into())
+    Err(format!("{} failures are not listed in {list}", new.len()).into())
 }
 
 /// Parameters of every class in the syntax dump of MOOSE (`moose_test-opt --json`).

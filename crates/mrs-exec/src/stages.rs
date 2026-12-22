@@ -115,6 +115,9 @@ impl Tableau {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MassSolve {
     Consistent,
+    /// The same, with the sums of the rows as preconditioner. The solver in this program does not
+    /// need it.
+    LumpPreconditioned,
     /// Divides by the sums of the rows.
     Lumped,
 }
@@ -178,6 +181,8 @@ impl Problem {
             }
             sys.fixed = Some(fixed);
             sys.weight = row[i];
+            // the explicit methods of MOOSE leave out the weight there
+            sys.matrix_weight = x.advance.map(|_| 1.0);
             let ok = self.newton(&sys)?;
             nonlinear += self.nonlinear_its;
             linear += self.linear_its;
@@ -280,8 +285,8 @@ impl Problem {
                     mass.mul(&vec![1.0; n], &mut sums);
                     r.iter_mut().zip(&sums).for_each(|(r, m)| *r /= m);
                 }
-                MassSolve::Consistent => {
-                    if let Err(e) = self.linear_solve(&mass, &perm, &mut r) {
+                MassSolve::Consistent | MassSolve::LumpPreconditioned => {
+                    if let Err(e) = self.mass_solve(&mass, &perm, x.solve, &mut r) {
                         self.say(format_args!("Linear solve failed: {e}"));
                         return Ok((sys, false));
                     }

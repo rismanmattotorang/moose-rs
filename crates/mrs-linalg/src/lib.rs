@@ -3,10 +3,12 @@
 
 //! Sparse linear algebra for the native back end: CSR matrices, a direct solver with partial
 //! pivoting and restarted flexible GMRES with ILU(0).
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "petsc"), forbid(unsafe_code))]
 
 mod krylov;
 mod lu;
+#[cfg(feature = "petsc")]
+pub mod petsc;
 
 pub use krylov::{Ilu0, KrylovStats, gmres, gmres_with};
 pub use lu::Lu;

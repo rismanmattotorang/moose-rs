@@ -30,3 +30,6 @@ mrs-exec.workspace = true
 serde_json.workspace = true
 mrs-io.workspace = true
 rayon.workspace = true
+
+[features]
+petsc = ["mrs-exec/petsc"]

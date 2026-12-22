@@ -23,3 +23,6 @@ mrs-io.workspace = true
 mrs-objects.workspace = true
 mrs-assembly.workspace = true
 rayon.workspace = true
+
+[features]
+petsc = ["mrs-linalg/petsc"]

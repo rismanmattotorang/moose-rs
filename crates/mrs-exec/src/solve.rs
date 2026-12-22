@@ -31,6 +31,26 @@ pub enum JacobianTest {
     Only,
 }
 
+/// Which variables have derivatives with respect to which others in the matrix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Coupling {
+    Full,
+    /// Each variable with itself, and these pairs of row and column.
+    Pairs(Vec<(String, String)>),
+}
+
+/// What only a solve by PETSc uses.
+#[derive(Clone, Debug)]
+pub struct PetscOptions {
+    /// Names with their dash, and values. Later ones replace earlier ones.
+    pub options: Vec<(String, Option<String>)>,
+    pub coupling: Coupling,
+    /// `PCSide`, if not left to PETSc.
+    pub side: Option<i32>,
+    /// `KSPNormType`
+    pub norm: i32,
+}
+
 /// Tolerances, named after the executioner parameters of MOOSE.
 #[derive(Clone, Debug)]
 pub struct SolverOptions {
@@ -45,8 +65,11 @@ pub struct SolverOptions {
     pub nl_abs_div_tol: f64,
     pub l_tol: f64,
     pub l_max_its: usize,
+    pub l_abs_tol: f64,
     pub line_search: bool,
     pub linear: Linear,
+    /// Solves by PETSc, if the program was built with it.
+    pub petsc: Option<PetscOptions>,
     /// `solve_type = LINEAR`: one linear solve without convergence check.
     pub linear_problem: bool,
     pub jacobian_test: JacobianTest,
@@ -76,8 +99,10 @@ impl Default for SolverOptions {
             nl_abs_div_tol: 1e50,
             l_tol: 1e-5,
             l_max_its: 10000,
+            l_abs_tol: 1e-50,
             line_search: true,
             linear: Linear::Auto,
+            petsc: None,
             linear_problem: false,
             jacobian_test: JacobianTest::Off,
             force_iteration: false,
@@ -110,6 +135,9 @@ pub(crate) struct System {
     pub fixed: Option<Vec<f64>>,
     /// Factor of the terms without a time derivative.
     pub weight: f64,
+    /// The same in the matrix that MOOSE assembles, which the solver of PETSc gets.
+    #[cfg_attr(not(feature = "petsc"), allow(dead_code))]
+    pub matrix_weight: Option<f64>,
 }
 impl System {
     pub fn new(dot: [f64; 3]) -> Self {
@@ -117,6 +145,7 @@ impl System {
             dot,
             fixed: None,
             weight: 1.0,
+            matrix_weight: None,
         }
     }
 }
@@ -246,6 +275,15 @@ impl Problem {
             return Ok(true);
         }
         let opt = self.options.clone();
+        if let Some(o) = &opt.petsc {
+            #[cfg(feature = "petsc")]
+            return self.newton_petsc(sys, o);
+            #[cfg(not(feature = "petsc"))]
+            {
+                let _ = o;
+                return Err(Error::input("this program was built without PETSc"));
+            }
+        }
         self.preset();
         let mut jac = self.asm.matrix();
         let (mut r, mut trial) = (vec![0.0; n], vec![0.0; n]);
@@ -407,6 +445,22 @@ impl Problem {
         }
         std::fs::write(file, s)
             .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))
+    }
+
+    /// Replaces `b` by the solution of `a x = b` for the mass matrix `a` of an explicit method.
+    pub(crate) fn mass_solve(
+        &mut self,
+        a: &Csr,
+        perm: &[u32],
+        how: crate::MassSolve,
+        b: &mut [f64],
+    ) -> Result<()> {
+        #[cfg(feature = "petsc")]
+        if let Some(o) = self.options.petsc.clone() {
+            return self.mass_solve_petsc(a, &o, how, b);
+        }
+        let _ = how;
+        self.linear_solve(a, perm, b)
     }
 
     /// Replaces `b` by the solution of `a x = b`.

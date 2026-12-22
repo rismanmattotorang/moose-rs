@@ -1,0 +1,18 @@
+[package]
+name = "mrs-petsc-sys"
+description = "Declarations of the PETSc functions that moose-rs calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+links = "petsc"
+
+[lints]
+workspace = true
+
+[features]
+# Links with an installed PETSc; without it the crate is empty.
+link = []

@@ -111,6 +111,14 @@ fn solve(args: &[String]) -> Result<()> {
                     Error::input("output-wall-time-interval must be greater than zero.")
                 })?);
             }
+            "--petsc" => {
+                if !cfg!(feature = "petsc") {
+                    return Err(Error::input(
+                        "this program was built without PETSc; build it with '--features petsc'",
+                    ));
+                }
+                options.by_petsc = true;
+            }
             "--dump-system" => dump = Some(PathBuf::from(value(&mut it)?)),
             "--repeat-assembly" => {
                 let v = value(&mut it)?;
@@ -240,6 +248,7 @@ fn test(args: &[String]) -> Result<bool> {
         filter: None,
         time_factor: 1.0,
         recover: false,
+        extra: Vec::new(),
     };
     let (mut paths, mut report, mut verbose) = (Vec::new(), None, false);
     let mut it = args.iter().peekable();
@@ -266,6 +275,7 @@ fn test(args: &[String]) -> Result<bool> {
             }
             "--filter" => cfg.filter = Some(value()?),
             "--recover" => cfg.recover = true,
+            "--petsc" => cfg.extra.push("--petsc".into()),
             "--report" => report = Some(value()?),
             "-v" => verbose = true,
             _ => return Err(Error::input(format!("unexpected argument '{a}'"))),

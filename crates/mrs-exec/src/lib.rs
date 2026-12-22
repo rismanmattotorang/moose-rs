@@ -10,6 +10,8 @@ mod checkpoint;
 mod evaluate;
 mod initial;
 mod output;
+#[cfg(feature = "petsc")]
+mod snes;
 mod solve;
 mod stages;
 mod stepping;
@@ -18,7 +20,7 @@ mod world;
 
 pub use checkpoint::{Keep, Origin, latest, read_mesh, resolve};
 pub use output::{Format, Output};
-pub use solve::{JacobianTest, Linear, SolverOptions};
+pub use solve::{Coupling, JacobianTest, Linear, PetscOptions, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};
 pub use stepping::{Adaptive, Rule, Sequence, Smallest, Stepper};
 pub use transient::{Executioner, Scheme, Steady, SteadyState, Transient};
@@ -198,6 +200,9 @@ pub struct Problem {
     /// Names of the remembered material properties.
     pub remembered: Vec<String>,
     pub(crate) clock: checkpoint::Clock,
+    /// Last update of an explicit method, where PETSc starts the next one.
+    #[cfg(feature = "petsc")]
+    pub(crate) update: Vec<f64>,
     /// A user object asked to end the run, or to repeat the step.
     pub(crate) end_run: bool,
     pub(crate) fail_step: bool,
@@ -269,6 +274,8 @@ impl Problem {
             given: Vec::new(),
             remembered: Vec::new(),
             clock: checkpoint::Clock::default(),
+            #[cfg(feature = "petsc")]
+            update: Vec::new(),
             end_run: false,
             fail_step: false,
             nonlinear_its: 0,

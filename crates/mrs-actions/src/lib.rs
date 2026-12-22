@@ -54,6 +54,8 @@ pub struct Options {
     pub refinements: usize,
     /// Accept unused parameters.
     pub allow_unused: bool,
+    /// Solve by PETSc.
+    pub by_petsc: bool,
     /// Treat warnings, or uses of deprecated input, as errors.
     pub error_on_warning: bool,
     pub error_on_deprecated: bool,

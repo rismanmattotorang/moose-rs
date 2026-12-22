@@ -271,7 +271,7 @@ PETSc/hypre/MUMPS solves, libMesh adaptivity (while libMesh remains), mesh parti
 
 ### 4.1 Workspace layout (target: 49 crates, seven layers)
 
-**A crate is created when it has content.** At the end of Phase 1 there were 16 crates plus `xtask`; Phase 2 added `mrs-mod-heat-transfer`. They are: `mrs-core`, `mrs-ad`, `mrs-expr` (new: the interpreter of parsed expressions, L0), `mrs-hit`, `mrs-params`, `mrs-mesh`, `mrs-fe`, `mrs-dof`, `mrs-linalg`, `mrs-io`, `mrs-objects` (which still holds materials, functions and postprocessors), `mrs-assembly`, `mrs-exec`, `mrs-actions`, `mrs-test` and `mrs-cli`. The layout below is the target.
+**A crate is created when it has content.** At the end of Phase 1 there were 16 crates plus `xtask`; Phase 2 added `mrs-mod-heat-transfer` and `mrs-petsc-sys`, which is empty unless the feature `petsc` is on. They are: `mrs-core`, `mrs-ad`, `mrs-expr` (new: the interpreter of parsed expressions, L0), `mrs-hit`, `mrs-params`, `mrs-mesh`, `mrs-fe`, `mrs-dof`, `mrs-linalg`, `mrs-io`, `mrs-objects` (which still holds materials, functions and postprocessors), `mrs-assembly`, `mrs-exec`, `mrs-actions`, `mrs-test` and `mrs-cli`. The layout below is the target.
 
 A crate may depend only on crates of its own or a lower layer.
 
@@ -286,7 +286,7 @@ moose-rs/
 │  ├─ mrs-params-derive   #[derive(MooseParams)] proc-macro
 │  ├─ mrs-registry        class tables, Factory, Syntax, Capabilities
 │  │  ── L1 Substrate ────────────────────────────────────────────────────────────────────────────────
-│  ├─ mrs-petsc-sys       bindgen bindings to PETSc 3.26 (unsafe)
+│  ├─ mrs-petsc-sys       declarations of the PETSc 3.26 functions in use (unsafe)
 │  ├─ mrs-linalg          safe Vec/Mat/KSP/SNES/PC wrappers, option database, device COO/CSR buffers
 │  ├─ mrs-libmesh-sys     C shim + cxx bindings for libMesh mesh/FE/DofMap/AMR (unsafe)
 │  ├─ mrs-mesh            MeshBackend trait; libmesh (M1) and native (M2) back ends; MeshGenerators
@@ -1031,7 +1031,7 @@ No Rust MOOSE extension, no Rust binding to MOOSE or libMesh, no Exodus II crate
 | `regex` 1.11 | MIT/Apache-2.0 | **Adopt** (v1.1) | `expect_err`, `expect_out` patterns of the specs; linear-time, so hostile patterns cannot hang. |
 | `fancy-regex` 0.17 | MIT | **Adopt** (v1.2) | Fallback for the few spec patterns with back-references or look-around, which `regex` refuses by design. It is built on `regex`, maintained, and limits its backtracking steps. Used by the test runner only |
 | `serde_json` 1 | MIT/Apache-2.0 | **Adopt** (v1.1) | Schema dump and reports |
-| `bindgen`, `cxx` | BSD-3 / MIT/Apache-2.0 | **Adopt** | PETSc (C) and libMesh (C++) interfaces |
+| `bindgen`, `cxx` | BSD-3 / MIT/Apache-2.0 | `cxx` **adopt** with libMesh; `bindgen` not needed so far | The PETSc interface has some fifty functions. They are declared by hand, so that a build needs neither libclang nor another dependency |
 | `tower-lsp-server` | MIT/Apache-2.0 | **Adopt** | Language server (`tower-lsp` is unmaintained) |
 | `zarrs`, Arrow, `tonic`, `axum`, PyO3, `cap-std`, `proptest`, `cargo-fuzz`, `criterion` | permissive | **Adopt** | Data, transport, bindings, safety, testing |
 | Tauri 2.13, Ratatui 0.30, `wgpu` 31, `egui` 0.38 | MIT/Apache-2.0 | **Adopt** | Panels and viewer |

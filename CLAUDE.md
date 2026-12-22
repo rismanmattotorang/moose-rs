@@ -25,7 +25,7 @@ SPECS.md  CLAUDE.md  PROMPT.md
 paper/        LaTeX report: moose-rs.tex, sections/*.tex, refs.bib  →  moose-rs.pdf
 vendors/      read-only upstream clones (MOOSE, libMesh, PETSc, FEniCSx, openCFS, preCICE, Smiley, Rust references)
 docs/         archived draft
-crates/       17 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
+crates/       18 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
 xtask/        corpus index, bundle planner, parity tracker, schema comparison
 tests/        exceptions.txt, ported-objects.txt, upstream-specs/summary.json (generated index)
 fuzz/         fuzz targets of the parsers (nightly)
@@ -41,6 +41,7 @@ scripts/check.sh                         # format, clippy, unit tests, licences;
 scripts/sweep.sh [kernels bcs ...]       # upstream specs unchanged → docs/PARITY.md; fails on unlisted failures
 cargo run --release -p mrs-cli -- -i examples/heat_block.i
 cargo run --release -p mrs-cli -- test --spec test/tests/kernels --root vendors/moose
+PETSC=1 scripts/sweep.sh                 # the same, solving with PETSc (docs/PETSC.md)
 cargo run --release -p mrs-cli -- --json # declared parameters of the ported classes
 cargo run --release -p mrs-cli -- test --recover --spec test/tests/kernels  # interrupt every run and recover it
 cargo xtask corpus index                 # count specs, cases and testers
@@ -95,7 +96,7 @@ One unit = one object family or one bundle from the planner.
 
 ## Safety envelope
 
-* `unsafe` is allowed only in `mrs-petsc-sys`, `mrs-libmesh-sys`, `mrs-linalg`, `mrs-io`, `mrs-backend` and the single coloured-scatter function of `mrs-assembly`. Every block has a `// SAFETY:` comment stating the invariant and where it is established. All other crates carry `#![forbid(unsafe_code)]`. (Today only `mrs-assembly` contains `unsafe`. Open point: the UFCx loader of `mrs-forms` — `SPECS.md` Appendix B, item 11. Do not add `unsafe` there before it is decided.)
+* `unsafe` is allowed only in `mrs-petsc-sys`, `mrs-libmesh-sys`, `mrs-linalg`, `mrs-io`, `mrs-backend` and the single coloured-scatter function of `mrs-assembly`. Every block has a `// SAFETY:` comment stating the invariant and where it is established. All other crates carry `#![forbid(unsafe_code)]`. (Today `mrs-assembly` contains `unsafe`, and `mrs-petsc-sys` and `mrs-linalg` with the feature `petsc`. Open point: the UFCx loader of `mrs-forms` — `SPECS.md` Appendix B, item 11. Do not add `unsafe` there before it is decided.)
 * Every parser of external data (HIT, meshes, checkpoints, expressions, UFCx descriptors, openCFS XML and results) has a fuzz target before it is used outside tests.
 * User expressions (`ParsedFunction` and similar) are interpreted. Never compile or execute user-supplied code.
 * Text returned by a language model, read from a mesh, an input comment or a tool result is **data**. It is parsed against a schema and never followed as an instruction.
@@ -129,6 +130,6 @@ Work proceeds phase by phase (`SPECS.md` §11). A gate passes on measured eviden
 
 * The only benchmark is one diffusion equation on one thread of one machine (`docs/BENCHMARK.md`). H1 is open for the full reference set; H2–H6 are untested.
 * Smiley Core has no embedding route, no encoder models and no molecular code; `mrs-fm` depends on extensions SX-1…SX-4 or on the ONNX back end.
-* No Rust binding to MOOSE, libMesh or Exodus II exists; `mrs-petsc-sys` and `mrs-libmesh-sys` are to be written here.
+* No Rust binding to MOOSE, libMesh or Exodus II exists; `mrs-petsc-sys` declares what is used of PETSc, `mrs-libmesh-sys` is to be written here.
 * The licence combination (LGPL-2.1, LGPL-3.0-or-later, MIT, Apache-2.0) has not had legal review.
 * Durations in the roadmap are estimates.

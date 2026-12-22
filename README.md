@@ -44,7 +44,8 @@ engineers and AI agents can extend safely.
 
 ## Run it in two minutes
 
-You need [Rust](https://rustup.rs). No MPI, no PETSc and no C++ libraries.
+You need [Rust](https://rustup.rs). No MPI, no PETSc and no C++ libraries. (With PETSc
+installed, `--petsc` solves with [the solver set-up of MOOSE](docs/PETSC.md).)
 
 ```bash
 git clone https://github.com/rismanmattotorang/moose-rs && cd moose-rs
@@ -90,7 +91,7 @@ of this repository at that date. Each line names the command that repeats it.
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |
 | Goes on after an interruption | A run stopped half way and recovered from its checkpoint ends with the same bits as one without a break, for three time integrators. `cargo test --release -p mrs-actions recovered` |
-| Survives bad input | The parsers for inputs, expressions, Exodus files and checkpoints are fuzzed. `unsafe` code exists in one file, the assembly scatter |
+| Survives bad input | The parsers for inputs, expressions, Exodus files and checkpoints are fuzzed. `unsafe` code exists in one file, the assembly scatter, and in the optional PETSc interface |
 
 **What we do not claim.** The speed comparison covers one equation on small meshes with one thread of one
 machine. moose-rs runs on one machine, on CPUs, and covers a small
@@ -123,7 +124,7 @@ flowchart LR
   gives the residual, the exact Jacobian and, in Phase 4, the GPU version.
 * **No locks in the hot loop.** Elements are coloured so that neighbours are never assembled
   together. That is what makes results repeatable.
-* **Small crates.** 17 crates, each depending only on lower layers. Sixteen of them forbid
+* **Small crates.** 18 crates, each depending only on lower layers. All but the assembly and the PETSc interface forbid
   `unsafe` code.
 
 The design and its reasons are in [SPECS.md](SPECS.md).
