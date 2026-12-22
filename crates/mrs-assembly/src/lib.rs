@@ -15,11 +15,13 @@ mod scatter;
 
 use mrs_ad::Dual;
 use mrs_core::{Error, Result};
-use mrs_dof::{DofMap, is_valid_coloring};
+use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
 use mrs_fe::{FeType, QpGeom, Table};
 use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
-use mrs_objects::{Ctx, Datum, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj};
+use mrs_objects::{
+    Ctx, Datum, FaceMaterialObj, FaceObj, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj,
+};
 use rayon::prelude::*;
 use scatter::{Shared, Wide};
 use std::collections::BTreeMap;
@@ -39,6 +41,44 @@ pub struct Term {
     pub old: bool,
     /// The mass matrix of an explicit method has the sums of the rows on its diagonal.
     pub lump: bool,
+}
+
+/// A discontinuous Galerkin kernel or an interface kernel.
+pub struct FaceTerm {
+    pub name: String,
+    pub obj: Box<dyn FaceObj>,
+    /// Row variables on the two sides.
+    pub vars: [Option<usize>; 2],
+    /// Sides (element, side) of either element at which the term does not act, sorted.
+    pub except: Vec<(u32, u8)>,
+    pub on: Faces,
+    pub time: bool,
+}
+
+/// The faces at which a term acts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Faces {
+    /// All faces between elements of these blocks.
+    Inside(Vec<i32>),
+    /// The sides of these boundaries that have an element behind them.
+    Of(Vec<i32>),
+}
+
+/// A material that exists at the interfaces given by boundaries.
+pub struct FaceMaterialTerm {
+    pub obj: Box<dyn FaceMaterialObj>,
+    pub offsets: Vec<usize>,
+    pub boundaries: Vec<i32>,
+}
+
+/// A side between two elements at which some term acts.
+struct Face {
+    /// Element, its side, the other element, its side.
+    at: [u32; 4],
+    /// Boundary that lists the side; `None` when it is visited as a side between elements.
+    boundary: Option<i32>,
+    /// Position on the other side of each quadrature point.
+    order: Vec<usize>,
 }
 
 pub struct NodalTerm {
@@ -95,6 +135,10 @@ pub struct Physics {
     pub coord: Coord,
     /// Some object reads the time derivative of a gradient.
     pub grad_dot: bool,
+    pub faces: Vec<FaceTerm>,
+    pub face_materials: Vec<FaceMaterialTerm>,
+    /// Some object reads the size of the element behind a side.
+    pub sizes: bool,
 }
 
 /// Solution vectors at which the problem is evaluated.
@@ -159,7 +203,12 @@ pub struct Assembler {
     fe_of: Vec<usize>,
     /// Sides of each element that carry an integrated condition: element -> (side, boundary).
     sides: Vec<Vec<(u8, i32)>>,
+    faces: Vec<Face>,
+    face_colors: Vec<Vec<u32>>,
 }
+
+/// Mark of a side in `Assembler::sides` that only face terms visit; no mesh uses this number.
+const FACE: i32 = i32::MIN;
 
 impl Coord {
     /// Factor of the volume element at a point.
@@ -184,6 +233,88 @@ pub struct Scratch<T> {
     flux: Vec<Flux<T>>,
     re: Vec<f64>,
     ke: Vec<f64>,
+    pairs: Vec<[Flux<T>; 2]>,
+    /// Added to the index of a variable to get its derivative slots: on the second side of a
+    /// face the unknowns are others.
+    shift: usize,
+}
+
+/// Values and gradients of the shape functions at the points of a side or volume.
+type Shapes<'a> = (&'a [(f64, [f64; 3])], &'a [Point]);
+
+/// Adds the products of a flux with the test functions at point `q` to the element vector.
+#[inline(always)]
+fn add_row<T: Datum, const ABS: bool>(
+    f: &Flux<T>,
+    w: f64,
+    (ba, da): Shapes,
+    q: usize,
+    re: &mut [f64],
+) {
+    let na = re.len();
+    let (src, flx) = (f.source.val(), f.flux.map(|x| x.val()));
+    for (i, re) in re.iter_mut().enumerate() {
+        let g = &da[q * na + i];
+        let t = [
+            ba[q * na + i].0 * src,
+            g[0] * flx[0],
+            g[1] * flx[1],
+            g[2] * flx[2],
+        ];
+        *re += if ABS {
+            w * (t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs())
+        } else {
+            w * (t[0] + t[1] + t[2] + t[3])
+        };
+    }
+}
+
+/// Adds the products of the derivatives of a flux with test and trial functions. `b` is the
+/// slot of the variable; `p` the point among those of the trial functions.
+#[inline(always)]
+fn add_block<T: Datum, const ABS: bool>(
+    f: &Flux<T>,
+    w: f64,
+    b: usize,
+    ((ba, da), q, na): (Shapes, usize, usize),
+    ((bb, db), p, nb): (Shapes, usize, usize),
+    // matrix, its row length, first row and column
+    (ke, n, row, col): (&mut [f64], usize, usize, usize),
+) {
+    // derivatives with respect to (value, gradient) of the variable
+    let c: [[f64; 4]; 4] = std::array::from_fn(|r| {
+        std::array::from_fn(|k| {
+            w * if r == 0 {
+                f.source.d(4 * b + k)
+            } else {
+                f.flux[r - 1].d(4 * b + k)
+            }
+        })
+    });
+    if nb == 0 || c.iter().flatten().all(|&x| x == 0.0) {
+        return;
+    }
+    for i in 0..na {
+        let (v, g) = (ba[q * na + i].0, &da[q * na + i]);
+        let l: [f64; 4] = std::array::from_fn(|k| {
+            let t = [v * c[0][k], g[0] * c[1][k], g[1] * c[2][k], g[2] * c[3][k]];
+            if ABS {
+                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
+            } else {
+                t[0] + t[1] + t[2] + t[3]
+            }
+        });
+        let at = (row + i) * n + col;
+        for (j, ke) in ke[at..at + nb].iter_mut().enumerate() {
+            let (v, g) = (bb[p * nb + j].0, &db[p * nb + j]);
+            let t = [l[0] * v, l[1] * g[0], l[2] * g[1], l[3] * g[2]];
+            *ke += if ABS {
+                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
+            } else {
+                t[0] + t[1] + t[2] + t[3]
+            };
+        }
+    }
 }
 
 impl Assembler {
@@ -262,14 +393,114 @@ impl Assembler {
             fes,
             fe_of,
             sides,
+            faces: Vec::new(),
+            face_colors: Vec::new(),
         })
     }
 
+    /// Prepares the faces that the face terms of `ph` visit. Call it before [`Self::matrix`].
+    pub fn with_faces(mut self, ph: &Physics) -> Result<Self> {
+        let (mut inside, mut of) = (false, Vec::new());
+        for t in &ph.faces {
+            match &t.on {
+                Faces::Inside(_) => inside = true,
+                Faces::Of(b) => of.extend(b.iter().copied()),
+            }
+        }
+        if !inside && of.is_empty() {
+            return Ok(self);
+        }
+        of.sort_unstable();
+        of.dedup();
+        let mesh = self.mesh.clone();
+        let internal = mesh.internal_sides();
+        let mut behind = BTreeMap::new();
+        for &[a, s, b, t] in &internal {
+            behind.insert((a, s), (b, t));
+            behind.insert((b, t), (a, s));
+        }
+        let mut at: Vec<([u32; 4], Option<i32>)> = Vec::new();
+        if inside {
+            at.extend(internal.iter().map(|&f| (f, None)));
+        }
+        for id in of {
+            for &(e, s) in mesh.side_sets.get(&id).into_iter().flatten() {
+                if let Some(&(b, t)) = behind.get(&(e, u32::from(s))) {
+                    at.push(([e, u32::from(s), b, t], Some(id)));
+                }
+            }
+        }
+        let (mut here, mut there) = (QpGeom::default(), QpGeom::default());
+        for (at, boundary) in at {
+            let order = self.matching(at, &mut here, &mut there)?;
+            for k in [0, 2] {
+                let (list, s) = (&mut self.sides[at[k] as usize], at[k + 1] as u8);
+                if !list.iter().any(|x| x.0 == s) {
+                    list.push((s, FACE));
+                }
+            }
+            self.faces.push(Face {
+                at,
+                boundary,
+                order,
+            });
+        }
+        let pairs = self.face_pairs();
+        self.face_colors = self.dofs.color_faces(&mesh, &pairs);
+        // as for the elements: the scatter relies on this property
+        if !is_valid_face_coloring(&self.dofs, &mesh, &pairs, &self.face_colors) {
+            return Err(Error::solve("internal error: invalid face colouring"));
+        }
+        Ok(self)
+    }
+
+    fn face_pairs(&self) -> Vec<[u32; 2]> {
+        self.faces.iter().map(|f| [f.at[0], f.at[2]]).collect()
+    }
+
+    /// Finds each quadrature point of a side among those of the same side of the other element.
+    fn matching(&self, f: [u32; 4], here: &mut QpGeom, there: &mut QpGeom) -> Result<Vec<usize>> {
+        for (k, g) in [(0, &mut *here), (2, &mut *there)] {
+            let e = f[k] as usize;
+            let coords: Vec<Point> = (self.mesh.elem(e).iter())
+                .map(|&n| self.mesh.nodes[n as usize])
+                .collect();
+            let table = &self.tables[&self.mesh.types[e]].geo[f[k + 1] as usize + 1];
+            if !table.reinit(&coords, g) {
+                return Err(Error::solve(format!(
+                    "element {e} has a negative or zero Jacobian determinant"
+                )));
+            }
+        }
+        let far = |a: &Point, b: &Point| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>();
+        let first = here.xyz[0];
+        let size = here.xyz.iter().map(|p| far(p, &first)).fold(0.0, f64::max);
+        let mut out = Vec::with_capacity(here.xyz.len());
+        for p in &here.xyz {
+            let near = (0..there.xyz.len())
+                .min_by(|&a, &b| far(p, &there.xyz[a]).total_cmp(&far(p, &there.xyz[b])));
+            match near.filter(|&n| here.xyz.len() == 1 || far(p, &there.xyz[n]) <= 1e-10 * size) {
+                Some(n) if !out.contains(&n) => out.push(n),
+                _ => {
+                    return Err(Error::not_ported(format!(
+                        "the sides of the elements {} and {} do not match; terms on such faces are not ported yet",
+                        f[0], f[2]
+                    )));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Number of faces at which face terms act.
+    pub fn n_faces(&self) -> usize {
+        self.faces.len()
+    }
     pub fn n_colors(&self) -> usize {
         self.colors.len()
     }
     pub fn matrix(&self) -> Csr {
-        let (p, c) = self.dofs.sparsity(&self.mesh);
+        let (p, c) = self.dofs.sparsity(&self.mesh, &self.face_pairs());
         Csr::from_pattern(p, c)
     }
 
@@ -291,6 +522,11 @@ impl Assembler {
         s.coords.clear();
         s.coords
             .extend(mesh.elem(e).iter().map(|&n| mesh.nodes[n as usize]));
+        let mut volume = 0.0;
+        if ph.sizes && side.is_some() && tt.geo[0].reinit(&s.coords, &mut s.geom) {
+            let points = s.geom.xyz.iter().zip(&s.geom.jxw);
+            volume = points.map(|(x, j)| j * ph.coord.factor(x)).sum();
+        }
         if !table.reinit(&s.coords, &mut s.geom) {
             return Err(Error::solve(format!(
                 "element {e} has a negative or zero Jacobian determinant"
@@ -303,6 +539,7 @@ impl Assembler {
         s.batch
             .resize(nq, self.dofs.vars.len(), self.aux.vars.len(), ph.n_props);
         s.batch.p.copy_from_slice(&s.geom.xyz);
+        s.batch.size = volume / s.geom.jxw.iter().sum::<f64>();
         s.batch.grad_dots.clear();
         if ph.grad_dot {
             (s.batch.grad_dots).resize(nq * self.dofs.vars.len(), [T::default(); 3]);
@@ -399,7 +636,7 @@ impl Assembler {
                     }
                 }
                 if is_sol {
-                    s.batch.vars[q * nv + v] = seeded(v, val, g, dot, st.dudot);
+                    s.batch.vars[q * nv + v] = seeded(v + s.shift, val, g, dot, st.dudot);
                     if ph.grad_dot {
                         let mut g = [0.0; 3];
                         for (l, &d) in s.dofs.iter().enumerate() {
@@ -407,8 +644,9 @@ impl Assembler {
                                 g[r] += dphi[q * n + l][r] * u_dot[d as usize];
                             }
                         }
-                        s.batch.grad_dots[q * nv + v] =
-                            std::array::from_fn(|k| T::seed(g[k], 4 * v + 1 + k, st.dudot));
+                        s.batch.grad_dots[q * nv + v] = std::array::from_fn(|k| {
+                            T::seed(g[k], 4 * (v + s.shift) + 1 + k, st.dudot)
+                        });
                     }
                 } else {
                     s.batch.aux[q * na + i] = VarQp {
@@ -614,67 +852,175 @@ impl Assembler {
             if !any || na == 0 {
                 continue;
             }
-            let (ba, da) = (&tt.basis[self.fe_of[a]][table], &s.dphi[self.fe_of[a]]);
+            let test = (
+                &tt.basis[self.fe_of[a]][table][..],
+                &s.dphi[self.fe_of[a]][..],
+            );
             for q in 0..nq {
                 let (w, f) = (s.geom.jxw[q], &s.flux[q]);
-                let (src, flx) = (f.source.val(), f.flux.map(|x| x.val()));
-                for i in 0..na {
-                    let g = &da[q * na + i];
-                    let t = [
-                        ba[q * na + i].0 * src,
-                        g[0] * flx[0],
-                        g[1] * flx[1],
-                        g[2] * flx[2],
-                    ];
-                    s.re[start[a] + i] += if ABS {
-                        w * (t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs())
-                    } else {
-                        w * (t[0] + t[1] + t[2] + t[3])
-                    };
-                }
+                add_row::<T, ABS>(f, w, test, q, &mut s.re[start[a]..start[a + 1]]);
                 if T::CAP == 0 || !derivatives {
                     continue;
                 }
                 for b in 0..nv {
+                    let trial = (
+                        &tt.basis[self.fe_of[b]][table][..],
+                        &s.dphi[self.fe_of[b]][..],
+                    );
                     let nb = start[b + 1] - start[b];
-                    // derivatives with respect to (value, gradient) of variable b
-                    let c: [[f64; 4]; 4] = std::array::from_fn(|r| {
-                        std::array::from_fn(|k| {
-                            w * if r == 0 {
-                                f.source.d(4 * b + k)
-                            } else {
-                                f.flux[r - 1].d(4 * b + k)
-                            }
-                        })
-                    });
-                    if nb == 0 || c.iter().flatten().all(|&x| x == 0.0) {
+                    let to = (&mut s.ke[..], n, start[a], start[b]);
+                    add_block::<T, ABS>(f, w, b, (test, q, na), (trial, q, nb), to);
+                }
+            }
+        }
+    }
+
+    /// Vector and matrix of the terms of one face, over the unknowns of both elements. The
+    /// results are in the first work space.
+    fn face<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        f: &Face,
+        [a, b]: &mut [Scratch<T>; 2],
+    ) -> Result<()> {
+        let mesh = &*self.mesh;
+        let elems = [f.at[0] as usize, f.at[2] as usize];
+        let blocks = elems.map(|e| mesh.subdomain[e]);
+        a.dofs.clear();
+        a.re.clear();
+        a.ke.clear();
+        let acts = |t: &&FaceTerm| {
+            let acts_on = |k: usize| {
+                let side = (f.at[k], f.at[k + 1] as u8);
+                t.except.binary_search(&side).is_err()
+            };
+            (if t.time { parts.time } else { parts.other })
+                && (t.except.is_empty() || acts_on(0) && acts_on(2))
+                && match (&t.on, f.boundary) {
+                    (Faces::Inside(ids), None) => blocks.iter().all(|b| ids.contains(b)),
+                    (Faces::Of(ids), Some(id)) => ids.contains(&id),
+                    _ => false,
+                }
+        };
+        let terms: Vec<&FaceTerm> = ph.faces.iter().filter(acts).collect();
+        if terms.is_empty() {
+            return Ok(());
+        }
+        let nv = self.dofs.vars.len();
+        let mut start = vec![0; 2 * nv + 1];
+        for r in 0..2 * nv {
+            let (k, var) = (r / nv, &self.dofs.vars[r % nv]);
+            let live = var.on_block(blocks[k]);
+            start[r + 1] = start[r]
+                + if live {
+                    var.fe.n_dofs(mesh.types[elems[k]])
+                } else {
+                    0
+                };
+        }
+        let n = start[2 * nv];
+        a.re.resize(n, 0.0);
+        a.ke.resize(if T::CAP > 0 { n * n } else { 0 }, 0.0);
+        b.shift = nv;
+        self.reinit(ph, st, elems[0], Some(f.at[1] as usize), a)?;
+        self.reinit(ph, st, elems[1], Some(f.at[3] as usize), b)?;
+        for m in &ph.face_materials {
+            if f.boundary.is_none_or(|id| !m.boundaries.contains(&id)) {
+                continue;
+            }
+            let (count, mut out) = (m.offsets.len(), Vec::new());
+            T::face_material(
+                &*m.obj,
+                &st.ctx,
+                ([&a.batch, &b.batch], &f.order),
+                count,
+                &mut out,
+            );
+            for (q, v) in out.chunks(count.max(1)).enumerate() {
+                for (&o, &v) in m.offsets.iter().zip(v) {
+                    a.batch.props[q * ph.n_props + o] = v;
+                }
+            }
+        }
+        let nq = a.batch.len();
+        a.pairs.resize(nq, [Flux::default(); 2]);
+        let tables = [0, 1].map(|k| {
+            let tt = &self.tables[&mesh.types[elems[k]]];
+            (tt, f.at[2 * k + 1] as usize + 1)
+        });
+        let dphi = [&a.dphi, &b.dphi];
+        let shapes = |r: usize| {
+            let (k, fe) = (r / nv, self.fe_of[r % nv]);
+            (&tables[k].0.basis[fe][tables[k].1][..], &dphi[k][fe][..])
+        };
+        for t in terms {
+            // as in MOOSE, both variables must exist on their side
+            let live =
+                |k: usize| t.vars[k].is_none_or(|v| start[k * nv + v] < start[k * nv + v + 1]);
+            if !live(0) || !live(1) {
+                continue;
+            }
+            T::face(
+                &*t.obj,
+                &st.ctx,
+                ([&a.batch, &b.batch], &f.order),
+                &mut a.pairs,
+            );
+            for (k, var) in t.vars.iter().enumerate() {
+                let Some(var) = *var else { continue };
+                let r = k * nv + var;
+                let na = start[r + 1] - start[r];
+                for q in 0..nq {
+                    let at = [q, f.order[q]];
+                    let (w, flux) = (a.geom.jxw[q], &a.pairs[q][k]);
+                    let re = &mut a.re[start[r]..start[r + 1]];
+                    add_row::<T, ABS>(flux, w, shapes(r), at[k], re);
+                    if T::CAP == 0 {
                         continue;
                     }
-                    let (bb, db) = (&tt.basis[self.fe_of[b]][table], &s.dphi[self.fe_of[b]]);
-                    for i in 0..na {
-                        let (p, g) = (ba[q * na + i].0, &da[q * na + i]);
-                        let l: [f64; 4] = std::array::from_fn(|k| {
-                            let t = [p * c[0][k], g[0] * c[1][k], g[1] * c[2][k], g[2] * c[3][k]];
-                            if ABS {
-                                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
-                            } else {
-                                t[0] + t[1] + t[2] + t[3]
-                            }
-                        });
-                        let row = (start[a] + i) * n + start[b];
-                        for (j, ke) in s.ke[row..row + nb].iter_mut().enumerate() {
-                            let (p, g) = (bb[q * nb + j].0, &db[q * nb + j]);
-                            let t = [l[0] * p, l[1] * g[0], l[2] * g[1], l[3] * g[2]];
-                            *ke += if ABS {
-                                t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs()
-                            } else {
-                                t[0] + t[1] + t[2] + t[3]
-                            };
+                    for c in 0..2 * nv {
+                        let nc = start[c + 1] - start[c];
+                        if nc > 0 {
+                            let trial = (shapes(c), at[c / nv], nc);
+                            let to = (&mut a.ke[..], n, start[r], start[c]);
+                            add_block::<T, ABS>(flux, w, c, (shapes(r), at[k], na), trial, to);
                         }
                     }
                 }
             }
         }
+        a.dofs.clear(); // those of the first element, from `reinit`
+        for e in elems {
+            for v in 0..nv {
+                self.dofs.elem_dofs(mesh, v, e, &mut a.dofs);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the face terms. The Jacobian needs derivatives with respect to both sides, hence a
+    /// type of twice the capacity.
+    fn face_sweep<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        r: &mut [f64],
+        pattern: (&[usize], &[u32]),
+        values: &mut [f64],
+    ) -> Result<()> {
+        if ph.faces.is_empty() {
+            return Ok(());
+        }
+        self.colored(
+            &self.face_colors,
+            r,
+            pattern,
+            values,
+            |s: &mut [Scratch<T>; 2], i| self.face::<T, ABS>(ph, st, parts, &self.faces[i], s),
+        )
     }
 
     fn sweep<T: Datum, const ABS: bool>(
@@ -686,13 +1032,33 @@ impl Assembler {
         pattern: (&[usize], &[u32]),
         values: &mut [f64],
     ) -> Result<()> {
+        self.colored(
+            &self.colors,
+            r,
+            pattern,
+            values,
+            |s: &mut [Scratch<T>; 2], e| self.element::<T, ABS>(ph, st, parts, e, &mut s[0]),
+        )
+    }
+
+    /// Computes the contributions of the items of each colour in parallel, which `work` leaves in
+    /// the first work space, and scatters them.
+    fn colored<T: Datum>(
+        &self,
+        colors: &[Vec<u32>],
+        r: &mut [f64],
+        pattern: (&[usize], &[u32]),
+        values: &mut [f64],
+        work: impl Fn(&mut [Scratch<T>; 2], usize) -> Result<()> + Sync,
+    ) -> Result<()> {
         let (r, values) = (Shared::new(r), Shared::new(values));
         let n = self.dofs.n_local;
-        for color in &self.colors {
+        for color in colors {
             if n < self.dofs.n_dofs {
                 let wide = (color.par_iter().with_min_len(16))
-                    .map_init(Scratch::<T>::default, |s, &e| {
-                        self.element::<T, ABS>(ph, st, parts, e as usize, s)?;
+                    .map_init(<[Scratch<T>; 2]>::default, |s, &i| {
+                        work(s, i as usize)?;
+                        let s = &s[0];
                         scatter::add(n, &s.dofs, &s.re, &s.ke, pattern, &r, &values);
                         Ok(Wide::new(n, &s.dofs, &s.re, &s.ke))
                     })
@@ -701,9 +1067,10 @@ impl Assembler {
                 continue;
             }
             color.par_iter().with_min_len(16).try_for_each_init(
-                Scratch::<T>::default,
-                |s, &e| {
-                    self.element::<T, ABS>(ph, st, parts, e as usize, s)?;
+                <[Scratch<T>; 2]>::default,
+                |s, &i| {
+                    work(s, i as usize)?;
+                    let s = &s[0];
                     scatter::add(n, &s.dofs, &s.re, &s.ke, pattern, &r, &values);
                     Ok::<(), Error>(())
                 },
@@ -766,6 +1133,7 @@ impl Assembler {
     pub fn residual(&self, ph: &Physics, st: &State, parts: Parts, r: &mut [f64]) -> Result<()> {
         r.fill(0.0);
         self.sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
+        self.face_sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.scalar_kernels::<f64, false>(ph, st, parts, r, None);
         Ok(())
     }
@@ -848,6 +1216,19 @@ impl Assembler {
     ) -> Result<()> {
         let Csr { ptr, col, val } = j;
         self.sweep::<T, ABS>(ph, st, parts, r, (ptr, col), val)?;
+        let to = (&ptr[..], &col[..]);
+        match self.dofs.vars.len() {
+            _ if ph.faces.is_empty() => {}
+            0..=1 => self.face_sweep::<Dual<8>, ABS>(ph, st, parts, r, to, val)?,
+            2 => self.face_sweep::<Dual<16>, ABS>(ph, st, parts, r, to, val)?,
+            3..=4 => self.face_sweep::<Dual<32>, ABS>(ph, st, parts, r, to, val)?,
+            5..=8 => self.face_sweep::<Dual<64>, ABS>(ph, st, parts, r, to, val)?,
+            n => {
+                return Err(Error::not_ported(format!(
+                    "face terms with {n} coupled variables need a derivative capacity above 64"
+                )));
+            }
+        }
         self.scalar_kernels::<T, ABS>(ph, st, parts, r, Some(j));
         Ok(())
     }
@@ -917,6 +1298,7 @@ impl Assembler {
                         props: &[],
                         grad_dots: &[],
                         past: [&[]; 2],
+                        size: 0.0,
                     };
                     let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
                     r[row] = v.val();

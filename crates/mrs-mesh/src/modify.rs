@@ -48,6 +48,28 @@ pub fn sides_between(m: &mut Mesh, primary: &[i32], paired: &[i32], id: i32, nam
     add_sides(m, sides, id, name);
 }
 
+/// Copies the sides of each boundary into one side set per block, named after both.
+pub fn break_boundaries(m: &mut Mesh, ids: &[i32]) {
+    let mut parts: std::collections::BTreeMap<String, Vec<(u32, u8)>> =
+        std::collections::BTreeMap::new();
+    for id in ids {
+        let boundary = m.boundary_names.get(id).cloned().unwrap_or_default();
+        for &(e, s) in m.side_sets.get(id).into_iter().flatten() {
+            let b = m.subdomain[e as usize];
+            let block = match m.block_names.get(&b) {
+                Some(n) if !n.is_empty() => n.clone(),
+                _ => b.to_string(),
+            };
+            let name = format!("{boundary}_to_{block}");
+            parts.entry(name).or_default().push((e, s));
+        }
+    }
+    for (name, sides) in parts {
+        let id = m.boundary_id(&name).unwrap_or_else(|| next_boundary_id(m));
+        add_sides(m, sides, id, &name);
+    }
+}
+
 /// Adds the outer sides of `blocks` (sides without a neighbour in `blocks`) to side set `id`.
 /// With `normal`, only sides with that outward normal are added.
 pub fn sides_around(m: &mut Mesh, blocks: &[i32], id: i32, name: &str, normal: Option<Point>) {

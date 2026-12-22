@@ -205,6 +205,7 @@ impl Problem {
                 };
                 self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
                 let q = Qp {
+                    size: 0.0,
                     p: if fe.is_scalar() {
                         [0.0; 3]
                     } else {
@@ -352,6 +353,7 @@ impl Problem {
                     }
                     self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
                     let q = Qp {
+                        size: 0.0,
                         p: mesh.nodes[n as usize],
                         normal: [0.0; 3],
                         vars: &v,

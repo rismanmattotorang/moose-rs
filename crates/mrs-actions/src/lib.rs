@@ -18,7 +18,9 @@ mod steppers;
 
 pub use schema::{ported_classes, schema};
 
-use mrs_assembly::{Assembler, MaterialTerm, NodalTerm, Physics, Term};
+use mrs_assembly::{
+    Assembler, FaceMaterialTerm, FaceTerm, Faces, MaterialTerm, NodalTerm, Physics, Term,
+};
 use mrs_core::{Error, ErrorKind, Result};
 use mrs_dof::{DofMap, VarSpec};
 use mrs_exec::{AuxTerm, Exec, Executioner, IcTerm, PpTerm, Problem};
@@ -29,6 +31,7 @@ use mrs_objects::WeakObj;
 use mrs_objects::{Base, Build, Builder, Coupled, Env, Field};
 use mrs_params::{InputParameters, unknown_object};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -243,10 +246,12 @@ struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 21] = [
+const BLOCKS: [&str; 23] = [
     "UserObjects",
     "VectorPostprocessors",
     "ScalarKernels",
+    "DGKernels",
+    "InterfaceKernels",
     "AuxScalarKernels",
     "GlobalParams",
     "Mesh",
@@ -317,9 +322,9 @@ pub fn build(
                     | "Correctors"
                     | "Covariance"
                     | "Dampers"
-                    | "DGKernels"
                     | "FVGradientMethods"
                     | "Testing"
+                    | "DGDiffusionAction"
                     | "DiracKernels"
                     | "Distributions"
                     | "Executors"
@@ -335,7 +340,6 @@ pub fn build(
                     | "GeometricSearch"
                     | "HDGKernels"
                     | "HybridizedKernels"
-                    | "InterfaceKernels"
                     | "LinearFVBCs"
                     | "LinearFVKernels"
                     | "MeshDivisions"
@@ -413,7 +417,12 @@ pub fn build(
     let scalar_kernels = r.objects("ScalarKernels", &[Base::ScalarKernel])?;
     let mut aux_scalars = r.objects("AuxScalarKernels", &[Base::AuxScalarKernel])?;
     let bcs = r.objects("BCs", &[Base::IntegratedBc, Base::NodalBc])?;
-    let materials = r.objects("Materials", &[Base::Material])?;
+    let dg_kernels = r.objects("DGKernels", &[Base::DgKernel])?;
+    let interface_kernels = r.objects("InterfaceKernels", &[Base::InterfaceKernel])?;
+    let mut materials = r.objects("Materials", &[Base::Material, Base::InterfaceMaterial])?;
+    let interface_materials: Vec<Item> = materials
+        .extract_if(.., |m| m.class.base == Base::InterfaceMaterial)
+        .collect();
     let mut aux_kernels = r.objects("AuxKernels", &[Base::AuxKernel])?;
     let mut postprocessors = r.objects("Postprocessors", &[Base::Postprocessor])?;
     let mut users = r.objects(
@@ -453,6 +462,7 @@ pub fn build(
             )
             .collect(),
         nodal: [&solution, &aux].map(|v| v.iter().map(|v| v.fe.is_nodal()).collect()),
+        orders: solution.iter().map(|v| v.fe.order).collect(),
         postprocessors: postprocessors.iter().map(|p| p.p.name.clone()).collect(),
         users: (users.iter())
             .map(|u| (u.p.name.clone(), u.class.base == Base::VectorPostprocessor))
@@ -468,7 +478,45 @@ pub fn build(
         ..Physics::default()
     };
     let mut requests: Vec<Request> = Vec::new();
-    let declared = build_materials(&materials, &mesh, &mut env, &mut physics, &mut requests)?;
+    let mut readers: Vec<Reads> = Vec::new();
+    let mut declared = build_materials(&materials, &mesh, &mut env, &mut physics, &mut requests)?;
+    let behind = blocks_behind(&mesh);
+    let mut built = Vec::new();
+    let mut interface_properties = Vec::new();
+    for i in &interface_materials {
+        let on = interface(i, &mesh)?;
+        let Builder::FaceMaterial(make) = i.class.build else {
+            return Err(wrong(i));
+        };
+        let mut b = Build::new(&i.p, &mut env);
+        let obj = make(&mut b)?;
+        requests.extend(face_requests(&b, &mesh, &behind, &on));
+        let term = FaceMaterialTerm {
+            obj,
+            offsets: b.offsets,
+            boundaries: on,
+        };
+        let supplied = (
+            i.p.name.clone(),
+            b.declared.clone(),
+            term.boundaries.clone(),
+        );
+        interface_properties.push(supplied);
+        built.push((term, b.used, b.declared));
+    }
+    let needs: Vec<Vec<usize>> = (built.iter())
+        .map(|a| {
+            (0..built.len())
+                .filter(|&j| built[j].2.iter().any(|d| a.1.contains(d)))
+                .collect()
+        })
+        .collect();
+    let order = graph::order("Materials", &located(&interface_materials), &needs)?;
+    let mut built: Vec<Option<_>> = built.into_iter().map(Some).collect();
+    for (term, _, names) in order.into_iter().filter_map(|i| built[i].take()) {
+        declared.push((names, Vec::new(), term.boundaries.clone()));
+        physics.face_materials.push(term);
+    }
     let outputs = run::outputs(&r, file)?;
     let (everything, print) = run::material_output(&r)?;
     let added = matout::add(
@@ -482,12 +530,13 @@ pub fn build(
     )?;
 
     postprocessors.extend(users);
-    let (pp_terms, pp_order) = build_postprocessors(
+    let (pp_terms, pp_order, side_users) = build_postprocessors(
         &postprocessors,
         &mesh,
         (&solution, &aux),
         &mut env,
         &mut requests,
+        &mut readers,
     )?;
 
     for (k, comp) in components(&kernels, &mut env)? {
@@ -506,6 +555,70 @@ pub fn build(
         requests.push(Request::new(&b, &ids, None));
         physics.kernels.extend(terms(k, v, obj, b.extra, &ids)?);
     }
+    for (k, comp) in components(&dg_kernels, &mut env)? {
+        let mut b = Build::new(&k.p, &mut env);
+        b.comp = comp;
+        let v = own_variable(&b, true)?;
+        let ids = object_blocks(&k.p, &mesh, &solution[v])?;
+        let Builder::Face(make) = k.class.build else {
+            return Err(wrong(k));
+        };
+        let obj = make(&mut b)?;
+        requests.push(Request::new(&b, &ids, None));
+        let (mut excluded, mut unknown) = (Vec::new(), Vec::new());
+        for n in k.p.strs("exclude_boundary") {
+            match mesh
+                .boundary_id(&n)
+                .filter(|id| mesh.side_sets.contains_key(id))
+            {
+                Some(id) => excluded.push(id),
+                None => unknown.push(n),
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(k.p.err("exclude_boundary", format_args!("DGKernel '{}' contains the following boundary names that do not exist on the mesh: {}", k.p.name, unknown.join(", "))));
+        }
+        let mut except: Vec<(u32, u8)> = (excluded.iter())
+            .filter_map(|id| mesh.side_sets.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        except.sort_unstable();
+        physics.faces.push(FaceTerm {
+            name: k.p.name.clone(),
+            obj,
+            vars: [Some(v); 2],
+            except,
+            on: Faces::Inside(ids),
+            time: k.class.time,
+        });
+    }
+    let mut facing = Vec::new();
+    for (k, comp) in components(&interface_kernels, &mut env)? {
+        let on = interface(k, &mesh)?;
+        let mut b = Build::new(&k.p, &mut env);
+        b.comp = comp;
+        let v = own_variable(&b, true)?;
+        let there = b.coupled_component("neighbor_var")?;
+        facing.push((k, on.clone(), v, there));
+        let there = match there {
+            Coupled::Sol(w) => Some(w),
+            _ => None,
+        };
+        let Builder::Face(make) = k.class.build else {
+            return Err(wrong(k));
+        };
+        let obj = make(&mut b)?;
+        requests.extend(face_requests(&b, &mesh, &behind, &on));
+        physics.faces.push(FaceTerm {
+            name: k.p.name.clone(),
+            obj,
+            vars: [Some(v), there],
+            except: Vec::new(),
+            on: Faces::Of(on),
+            time: k.class.time,
+        });
+    }
     for (k, comp) in components(&scalar_kernels, &mut env)? {
         let mut b = Build::new(&k.p, &mut env);
         b.comp = comp;
@@ -515,6 +628,16 @@ pub fn build(
         };
         let obj = make(&mut b)?;
         physics.scalars.extend(terms(k, v, obj, vec![], &[])?);
+    }
+    for i in ics.iter().filter(|i| i.p.is_set("boundary")) {
+        let nodal = match Build::new(&i.p, &mut env).own()?.first() {
+            Some(&Coupled::Sol(v)) => solution[v].fe.is_nodal(),
+            Some(&Coupled::Aux(v)) => aux[v].fe.is_nodal(),
+            _ => true,
+        };
+        if !nodal {
+            return Err(i.p.obj_err("You are trying to set a boundary restricted variable on non-nodal variable. That is not allowed."));
+        }
     }
     for (k, comp) in components(&bcs, &mut env)? {
         let mut b = Build::new(&k.p, &mut env);
@@ -530,6 +653,7 @@ pub fn build(
         match k.class.build {
             Builder::Weak(make) => {
                 let obj = make(&mut b)?;
+                readers.push(Reads::new(&b, &ids, On::Sides, None));
                 let blocks = side_blocks(&mesh, &ids);
                 if let Some(o) = blocks.iter().find(|&&o| !solution[v].on_block(o)) {
                     return Err(k.p.obj_err(format_args!(
@@ -543,10 +667,15 @@ pub fn build(
                 if !solution[v].fe.is_nodal() {
                     return Err(k.p.err(
                         "variable",
-                        "a nodal boundary condition needs a nodal variable",
+                        format_args!(
+                            "Trying to use nodal boundary condition '{}' on a non-nodal variable '{}'",
+                            k.p.name, solution[v].name
+                        ),
                     ));
                 }
                 let obj = make(&mut b)?;
+                let own = Some(Coupled::Sol(v));
+                readers.push(Reads::new(&b, &ids, On::Nodes, own));
                 physics.nodal_bcs.push(NodalTerm {
                     name: k.p.name.clone(),
                     obj,
@@ -564,6 +693,7 @@ pub fn build(
         (&solution, &aux),
         &mut env,
         &mut requests,
+        &mut readers,
     )?;
     aux_terms.extend(build_aux(
         &aux_kernels,
@@ -571,12 +701,14 @@ pub fn build(
         (&solution, &aux),
         &mut env,
         &mut requests,
+        &mut readers,
     )?);
     aux_terms.extend(added.terms);
     let ic_terms = build_ics(&ics, &mesh, &solution, &aux, &pp_terms, &mut env)?;
     physics.n_props = env.props.n;
     physics.remembered.clone_from(&env.remembered);
     physics.grad_dot = env.grad_dot;
+    physics.sizes = env.sizes;
     let check = r
         .root
         .find("Problem")
@@ -588,6 +720,28 @@ pub fn build(
 
     let ties = periodic::read(&r, &mesh, &solution, &env)?;
     let run = run::read(&r, options, &env)?;
+    for (on, check) in [On::Nodes, On::Sides].iter().zip(run.boundary_variables) {
+        for r in readers.iter().filter(|r| check && r.on == *on) {
+            r.check(&mesh, (&solution, &aux))?;
+        }
+    }
+    if run.side_properties {
+        for (i, props) in &side_users {
+            let on = boundaries(&i.p, &mesh)?.unwrap_or_default();
+            for (m, declares, at) in &interface_properties {
+                if let Some(p) = declares.iter().find(|p| props.contains(p))
+                    && on.iter().any(|b| at.contains(b))
+                {
+                    return Err(i.p.err("boundary", format_args!("Side user object '{}' consumes material property '{p}', which is declared by interface material '{m}'. Side user objects do not execute in an interface material context.", i.p.name)));
+                }
+            }
+        }
+    }
+    if run.interfaces {
+        for (k, on, v, there) in &facing {
+            orientation(k, &mesh, on, (&solution[*v], *there), (&solution, &aux))?;
+        }
+    }
     if run.coverage {
         coverage(&physics, &solution, &mesh)?;
     }
@@ -608,7 +762,8 @@ pub fn build(
         DofMap::new(&mesh, aux)?,
         qo.unwrap_or(order),
         qs.unwrap_or(order),
-    )?;
+    )?
+    .with_faces(&physics)?;
     let mut problem = Problem::new(asm, physics);
     problem.aux = aux_terms;
     problem.pps = pp_terms;
@@ -777,6 +932,124 @@ fn own_variable(b: &Build, solution: bool) -> Result<usize> {
     }
 }
 
+/// The boundaries of an interface object.
+fn interface(i: &Item, mesh: &Mesh) -> Result<Vec<i32>> {
+    boundaries(&i.p, mesh)?.ok_or_else(|| {
+        i.p.obj_err(
+            "In order to use an interface object, you must specify a boundary where it will live.",
+        )
+    })
+}
+
+/// Refuses an interface kernel that would not act on some faces of its boundary because a
+/// variable does not exist on the side where the kernel reads it.
+fn orientation(
+    i: &Item,
+    mesh: &Mesh,
+    on: &[i32],
+    (own, there): (&VarSpec, Coupled),
+    (solution, aux): (&[VarSpec], &[VarSpec]),
+) -> Result<()> {
+    let there = match there {
+        Coupled::Sol(v) => &solution[v],
+        Coupled::Aux(v) => &aux[v],
+        Coupled::Const(_) => return Ok(()),
+    };
+    let beyond = mesh.neighbors();
+    let name = |b: i32| match mesh.block_names.get(&b) {
+        Some(n) if !n.is_empty() => n.clone(),
+        _ => b.to_string(),
+    };
+    for id in on {
+        let set = mesh.side_sets.get(id).map_or(&[][..], |s| &s[..]);
+        let sides: std::collections::BTreeSet<(u32, u8)> = set.iter().copied().collect();
+        // pairs of blocks, and whether the other side of the face is in the set too
+        let mut pairs = std::collections::BTreeSet::new();
+        for &(e, s) in set {
+            if let Some(n) = beyond[e as usize][s as usize] {
+                let back = (beyond[n as usize].iter())
+                    .position(|x| *x == Some(e))
+                    .is_some_and(|t| sides.contains(&(n, t as u8)));
+                let block = |e: u32| mesh.subdomain[e as usize];
+                pairs.insert((block(e), block(n), back));
+            }
+        }
+        let valid = |a: &VarSpec, b: &VarSpec, (x, y, both): (i32, i32, bool)| {
+            a.on_block(x) && b.on_block(y) || both && a.on_block(y) && b.on_block(x)
+        };
+        let list = |keep: &dyn Fn((i32, i32, bool)) -> bool| -> Vec<String> {
+            (pairs.iter().filter(|p| keep(**p)))
+                .map(|p| format!("{} -> {}", name(p.0), name(p.1)))
+                .collect()
+        };
+        let failing = list(&|p| !valid(own, there, p));
+        if failing.is_empty() {
+            continue;
+        }
+        let flipped = list(&|p| !valid(own, there, p) && valid(there, own, p));
+        let mut hint = String::new();
+        if !flipped.is_empty() {
+            let advice = if pairs.iter().all(|p| valid(there, own, *p)) {
+                "; swap 'variable' and 'neighbor_var', or reverse the orientation of the boundary."
+            } else {
+                "; reverse the orientation of the boundary on those pairs."
+            };
+            hint = format!(
+                "\nThe variables appear to be flipped relative to the boundary orientation on block pair(s) {}{advice}",
+                flipped.join(", ")
+            );
+        }
+        let boundary = mesh
+            .boundary_names
+            .get(id)
+            .cloned()
+            .unwrap_or(id.to_string());
+        return Err(i.p.err("boundary", format_args!("The interface kernel will not contribute on all or part of boundary '{boundary}': 'variable' ({}) must be defined on the primary (element) side and 'neighbor_var' ({}) on the secondary (neighbor) side of each face. Failing block pair(s) (primary -> secondary): {}.{hint}", own.name, there.name, failing.join(", "))));
+    }
+    Ok(())
+}
+
+/// Blocks on the far side of each boundary.
+fn blocks_behind(mesh: &Mesh) -> BTreeMap<i32, Vec<i32>> {
+    let beyond = mesh.neighbors();
+    let of = |set: &Vec<(u32, u8)>| {
+        let next = |x: &(u32, u8)| beyond[x.0 as usize][x.1 as usize];
+        let mut b: Vec<i32> = (set.iter().filter_map(next))
+            .map(|e| mesh.subdomain[e as usize])
+            .collect();
+        b.sort_unstable();
+        b.dedup();
+        b
+    };
+    mesh.side_sets
+        .iter()
+        .map(|(id, set)| (*id, of(set)))
+        .collect()
+}
+
+/// The properties an interface object reads on its two sides.
+fn face_requests(
+    b: &Build,
+    mesh: &Mesh,
+    behind: &BTreeMap<i32, Vec<i32>>,
+    on: &[i32],
+) -> [Request; 2] {
+    let here = Request::new(b, &side_blocks(mesh, on), Some(on));
+    let there = Request {
+        props: b.used_there.clone(),
+        past: Vec::new(),
+        by: b.p.name.clone(),
+        blocks: on
+            .iter()
+            .filter_map(|i| behind.get(i))
+            .flatten()
+            .copied()
+            .collect(),
+        boundaries: None,
+    };
+    [here, there]
+}
+
 /// Blocks an object acts on; by default those of its variable.
 fn object_blocks(p: &InputParameters, mesh: &Mesh, var: &VarSpec) -> Result<Vec<i32>> {
     let mut ids = mesh
@@ -872,8 +1145,12 @@ fn variables(
                     family: Family::Monomial,
                     order: order as u8,
                 },
+                ("L2_LAGRANGE", 1 | 2) => FeType {
+                    family: Family::L2Lagrange,
+                    order: order as u8,
+                },
                 ("SCALAR", _) => FeType::SCALAR,
-                ("LAGRANGE", _) => return Err(not_yet("order")),
+                ("LAGRANGE" | "L2_LAGRANGE", _) => return Err(not_yet("order")),
                 _ => return Err(not_yet("family")),
             };
             let count = p.uint("components")?;
@@ -921,12 +1198,6 @@ fn variables(
             }
             if p.bool("fv")? {
                 return Err(not_yet("fv"));
-            }
-            if name == "Variables" && fe.family == Family::Monomial {
-                return Err(Error::not_ported(
-                    "discontinuous nonlinear variables are not ported yet",
-                )
-                .at(&p.loc));
             }
             let blocks = if p.is_set("block") {
                 Some(
@@ -1291,6 +1562,7 @@ fn build_aux(
     (solution, aux): (&[VarSpec], &[VarSpec]),
     env: &mut Env,
     requests: &mut Vec<Request>,
+    readers: &mut Vec<Reads>,
 ) -> Result<Vec<AuxTerm>> {
     let mut terms = Vec::new();
     for (i, comp) in components(items, env)? {
@@ -1328,6 +1600,11 @@ fn build_aux(
             }
         }
         requests.push(Request::new(&b, &blocks, bnd.as_deref()));
+        if let Some(bnd) = &bnd {
+            let own = b.variable().ok();
+            readers.push(Reads::new(&b, bnd, On::Nodes, own));
+            readers.push(Reads::new(&b, bnd, On::Sides, own));
+        }
         let pps = b.pps;
         terms.push(AuxTerm {
             name: i.p.name.clone(),
@@ -1374,13 +1651,15 @@ fn build_aux(
     Ok(terms)
 }
 
-fn build_postprocessors(
-    items: &[Item],
+fn build_postprocessors<'i>(
+    items: &'i [Item],
     mesh: &Mesh,
     (solution, aux): (&[VarSpec], &[VarSpec]),
     env: &mut Env,
     requests: &mut Vec<Request>,
-) -> Result<(Vec<PpTerm>, Vec<usize>)> {
+    readers: &mut Vec<Reads>,
+) -> Result<(Vec<PpTerm>, Vec<usize>, Vec<SideUser<'i>>)> {
+    let mut side_users = Vec::new();
     use mrs_objects::{General, Postprocessor as P};
     let mut terms = Vec::new();
     let mut spatial = Vec::new();
@@ -1409,6 +1688,16 @@ fn build_postprocessors(
             .resolve_blocks(&i.p.strs("block"))
             .map_err(|e| e.at(i.p.loc_of("block")))?;
         requests.push(Request::new(&b, &blocks, bnd.as_deref()));
+        if let Some(bnd) = &bnd {
+            match obj {
+                P::Nodal(..) => readers.push(Reads::new(&b, bnd, On::Nodes, None)),
+                P::Side(..) => {
+                    readers.push(Reads::new(&b, bnd, On::Sides, None));
+                    side_users.push((i, b.used.clone()));
+                }
+                _ => {}
+            }
+        }
         // as MOOSE's check of the block restriction
         let on = |v: Coupled| match v {
             Coupled::Sol(v) => Some(&solution[v]),
@@ -1480,7 +1769,107 @@ fn build_postprocessors(
     }
     let deps: Vec<Vec<usize>> = terms.iter().map(|t: &PpTerm| t.pps.clone()).collect();
     let order = graph::order("Postprocessors", &located(items), &deps)?;
-    Ok((terms, order))
+    Ok((terms, order, side_users))
+}
+
+/// A side user object with the properties it reads.
+type SideUser<'a> = (&'a Item, Vec<String>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Nodes,
+    Sides,
+}
+
+/// The variables that an object on boundaries reads there.
+struct Reads {
+    name: String,
+    class: String,
+    loc: mrs_core::Loc,
+    vars: Vec<(String, Coupled)>,
+    boundaries: Vec<i32>,
+    on: On,
+    /// The object's own variable; at nodes, the object acts only where that exists.
+    own: Option<Coupled>,
+}
+
+impl Reads {
+    fn new(b: &Build, boundaries: &[i32], on: On, own: Option<Coupled>) -> Self {
+        let all = b.read.borrow();
+        let vars = (all.iter())
+            .filter(|(param, ..)| own.is_none() || param != "variable")
+            .map(|(_, name, v)| (name.clone(), *v))
+            .collect();
+        Self {
+            name: b.p.name.clone(),
+            class: b.p.class.clone(),
+            loc: b.p.loc.clone(),
+            vars,
+            boundaries: boundaries.to_vec(),
+            on,
+            own,
+        }
+    }
+
+    /// Every variable must exist on the whole boundary.
+    fn check(&self, mesh: &Mesh, (solution, aux): (&[VarSpec], &[VarSpec])) -> Result<()> {
+        let spec = |v: Coupled| match v {
+            Coupled::Sol(v) => solution.get(v),
+            Coupled::Aux(v) => aux.get(v),
+            Coupled::Const(_) => None,
+        };
+        let limited: Vec<(&str, &VarSpec)> = (self.vars.iter())
+            .filter_map(|(n, v)| Some((n.as_str(), spec(*v)?)))
+            .filter(|(_, s)| s.blocks.is_some() && !s.fe.is_scalar())
+            // the values of the others do not belong to nodes
+            .filter(|(_, s)| self.on == On::Sides || s.fe.is_nodal())
+            .collect();
+        if limited.is_empty() {
+            return Ok(());
+        }
+        let own = self.own.and_then(spec);
+        let mut around: Vec<Vec<i32>> = Vec::new();
+        if self.on == On::Nodes {
+            around.resize(mesh.n_nodes(), Vec::new());
+            for e in 0..mesh.n_elems() {
+                for &n in mesh.elem(e) {
+                    around[n as usize].push(mesh.subdomain[e]);
+                }
+            }
+        }
+        for id in &self.boundaries {
+            let places: Vec<&[i32]> = match self.on {
+                On::Nodes => (mesh.node_sets.get(id).into_iter().flatten())
+                    .map(|&n| &around[n as usize][..])
+                    .filter(|b| own.is_none_or(|v| b.iter().any(|&b| v.on_block(b))))
+                    .collect(),
+                On::Sides => (mesh.side_sets.get(id).into_iter().flatten())
+                    .map(|&(e, _)| std::slice::from_ref(&mesh.subdomain[e as usize]))
+                    .collect(),
+            };
+            for blocks in places {
+                let mut missing: Vec<&str> = (limited.iter())
+                    .filter(|(_, s)| !blocks.iter().any(|&b| s.on_block(b)))
+                    .map(|(n, _)| *n)
+                    .collect();
+                if !missing.is_empty() {
+                    missing.dedup();
+                    let boundary = match mesh.boundary_names.get(id) {
+                        Some(n) if !n.is_empty() => n.clone(),
+                        _ => id.to_string(),
+                    };
+                    return Err(Error::input(format!(
+                        "'{}' of type '{}' depends on variable(s) '{}'. However, that variable does not appear to be defined on (all of) boundary '{boundary}'.",
+                        self.name,
+                        self.class,
+                        missing.join(",")
+                    ))
+                    .at(&self.loc));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn build_ics(

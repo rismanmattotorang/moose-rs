@@ -306,6 +306,11 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             )
             .unported(&["normal"])
             .unported(&SIDES_UNPORTED),
+        "BreakBoundaryOnSubdomainGenerator" => input().opt(
+            "boundaries",
+            Ty::Strs,
+            "Boundaries to be broken. Default means to break all boundaries",
+        ),
         "SideSetsAroundSubdomainGenerator" => input()
             .req(
                 "block",
@@ -372,7 +377,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
     Some(p)
 }
 
-pub(crate) const CLASSES: [&str; 14] = [
+pub(crate) const CLASSES: [&str; 15] = [
     "GeneratedMesh",
     "FileMesh",
     "MeshGeneratorMesh",
@@ -383,6 +388,7 @@ pub(crate) const CLASSES: [&str; 14] = [
     "ParsedSubdomainMeshGenerator",
     "SideSetsBetweenSubdomainsGenerator",
     "SideSetsAroundSubdomainGenerator",
+    "BreakBoundaryOnSubdomainGenerator",
     "ExtraNodesetGenerator",
     "BoundingBoxNodeSetGenerator",
     "RenameBlockGenerator",
@@ -705,6 +711,19 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             let n = single("new_boundary")?;
             let id = boundary_id(&m, &n);
             modify::sides_between(&mut m, &a, &b, id, &n);
+        }
+        "BreakBoundaryOnSubdomainGenerator" => {
+            let mut ids = Vec::new();
+            for n in p.strs("boundaries") {
+                ids.push(m.boundary_id(&n).ok_or_else(|| {
+                    let text = format_args!("The boundary '{n}' was not found in the mesh");
+                    p.err("boundaries", text)
+                })?);
+            }
+            if !p.is_set("boundaries") {
+                ids.extend(m.side_sets.keys());
+            }
+            modify::break_boundaries(&mut m, &ids);
         }
         "SideSetsAroundSubdomainGenerator" => {
             let b = blocks(&m, "block")?;

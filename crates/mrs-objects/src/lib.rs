@@ -13,6 +13,7 @@
 mod aux;
 mod bcs;
 mod build;
+mod faces;
 mod fields;
 mod functions;
 mod ics;
@@ -93,6 +94,16 @@ pub struct Qp<'a, T> {
     pub grad_dots: &'a [[T; 3]],
     /// Properties at the end of the previous step and of the one before, for [`Prop::Past`].
     pub past: [&'a [f64]; 2],
+    /// On a side: volume of the element over the area of the side, if an object asked for it.
+    pub size: f64,
+}
+
+/// The two sides of a point on a face between elements. The normal points from `here` to
+/// `there`.
+#[derive(Debug)]
+pub struct Face<'a, T> {
+    pub here: Qp<'a, T>,
+    pub there: Qp<'a, T>,
 }
 
 impl<T: Scalar> Qp<'_, T> {
@@ -186,6 +197,16 @@ pub trait Weak: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T>;
 }
 
+/// A term on a face between two elements: its contributions to the rows of the two sides.
+pub trait FaceWeak: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, f: &Face<T>) -> [Flux<T>; 2];
+}
+
+/// A material on faces between elements, whose properties belong to the first side.
+pub trait FaceMaterial: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, f: &Face<T>, out: &mut [T]);
+}
+
 /// A material, written generically. `out` holds its properties in declaration order.
 pub trait Material: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]);
@@ -223,7 +244,11 @@ pub struct QpBatch<T> {
     pub grad_dots: Vec<[T; 3]>,
     pub n_past: usize,
     pub past: [Vec<f64>; 2],
+    pub size: f64,
 }
+
+/// Points of the two sides of a face; the second list gives the position there of each point here.
+pub type Sides<'a, T> = ([&'a QpBatch<T>; 2], &'a [usize]);
 
 impl<T: Scalar> QpBatch<T> {
     /// Sets the size and clears all values.
@@ -259,6 +284,7 @@ impl<T: Scalar> QpBatch<T> {
                 &self.grad_dots[q * self.n_vars..(q + 1) * self.n_vars]
             },
             past: [0, 1].map(|k| &self.past[k][q * self.n_past..(q + 1) * self.n_past]),
+            size: self.size,
         }
     }
 }
@@ -273,6 +299,31 @@ macro_rules! object_safe {
             $(fn $m(&self, c: &Ctx, b: &QpBatch<$t>, out: &mut [Flux<$t>]) {
                 for (q, o) in out.iter_mut().enumerate() {
                     o.add(self.eval(c, &b.at(q)));
+                }
+            })*
+        }
+        /// Object-safe face of [`FaceWeak`].
+        pub trait FaceObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, s: Sides<$t>, out: &mut [[Flux<$t>; 2]]);)*
+        }
+        impl<K: FaceWeak> FaceObj for K {
+            $(fn $m(&self, c: &Ctx, ([a, b], order): Sides<$t>, out: &mut [[Flux<$t>; 2]]) {
+                for (q, o) in out.iter_mut().enumerate() {
+                    let f = Face { here: a.at(q), there: b.at(order[q]) };
+                    *o = self.eval(c, &f);
+                }
+            })*
+        }
+        /// Object-safe face of [`FaceMaterial`]; the values are appended to `out`.
+        pub trait FaceMaterialObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, s: Sides<$t>, n: usize, out: &mut Vec<$t>);)*
+        }
+        impl<M: FaceMaterial> FaceMaterialObj for M {
+            $(fn $m(&self, c: &Ctx, ([a, b], order): Sides<$t>, n: usize, out: &mut Vec<$t>) {
+                let mut v = vec![<$t>::default(); n];
+                for (q, &p) in order.iter().enumerate() {
+                    self.eval(c, &Face { here: a.at(q), there: b.at(p) }, &mut v);
+                    out.extend_from_slice(&v);
                 }
             })*
         }
@@ -317,12 +368,20 @@ macro_rules! object_safe {
         /// Scalar types the objects are instantiated for.
         pub trait Datum: Scalar + 'static {
             fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]);
+            fn face(k: &dyn FaceObj, c: &Ctx, s: Sides<Self>, out: &mut [[Flux<Self>; 2]]);
+            fn face_material(m: &dyn FaceMaterialObj, c: &Ctx, s: Sides<Self>, n: usize, out: &mut Vec<Self>);
             fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]);
             fn nodal(n: &dyn NodalObj, c: &Ctx, q: &Qp<Self>) -> Self;
         }
         $(impl Datum for $t {
             fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]) {
                 k.$m(c, b, out)
+            }
+            fn face(k: &dyn FaceObj, c: &Ctx, s: Sides<Self>, out: &mut [[Flux<Self>; 2]]) {
+                k.$m(c, s, out)
+            }
+            fn face_material(m: &dyn FaceMaterialObj, c: &Ctx, s: Sides<Self>, n: usize, out: &mut Vec<Self>) {
+                m.$m(c, s, n, out)
             }
             fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]) {
                 m.$m(c, b, offsets)

@@ -7,22 +7,24 @@ MPI, optional libraries, or a test that did not pass.
 
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
-| auxkernels | 29 | 0 | 124 | 16 | 169 |
+| auxkernels | 30 | 0 | 123 | 16 | 169 |
 | bcs | 74 | 0 | 34 | 10 | 118 |
+| dgkernels | 9 | 0 | 15 | 5 | 29 |
 | functions | 37 | 0 | 43 | 26 | 106 |
-| ics | 28 | 0 | 25 | 8 | 61 |
+| ics | 29 | 0 | 25 | 7 | 61 |
+| interfacekernels | 31 | 0 | 17 | 6 | 54 |
 | kernels | 152 | 1 | 91 | 18 | 262 |
-| materials | 107 | 0 | 139 | 20 | 266 |
+| materials | 111 | 0 | 136 | 19 | 266 |
 | mesh | 17 | 1 | 91 | 33 | 142 |
-| misc | 100 | 3 | 152 | 75 | 330 |
-| modules/heat_transfer | 38 | 1 | 220 | 52 | 311 |
-| outputs | 43 | 1 | 181 | 69 | 294 |
-| postprocessors | 93 | 14 | 124 | 10 | 241 |
-| time_integrators | 70 | 1 | 24 | 5 | 100 |
+| misc | 113 | 3 | 139 | 75 | 330 |
+| modules/heat_transfer | 44 | 1 | 214 | 52 | 311 |
+| outputs | 44 | 1 | 180 | 69 | 294 |
+| postprocessors | 96 | 14 | 121 | 10 | 241 |
+| time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
 | userobjects | 64 | 0 | 136 | 21 | 221 |
-| vectorpostprocessors | 62 | 0 | 39 | 13 | 114 |
-| **Total** | **948** | **23** | **1449** | **387** | **2807** |
+| vectorpostprocessors | 63 | 0 | 38 | 13 | 114 |
+| **Total** | **1019** | **23** | **1452** | **396** | **2890** |
 
 ## Known failures
 

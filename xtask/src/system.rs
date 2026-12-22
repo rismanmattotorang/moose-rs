@@ -9,6 +9,11 @@ use std::process::Command;
 /// Largest accepted difference relative to the sum of absolute summands (T2).
 const LIMIT: f64 = 1e-12;
 
+/// Largest accepted entry, relative to the largest summand of the system, where all summands are
+/// exactly zero here. MOOSE finds the points of a side in the neighbouring element by inverting
+/// the map, so its shape functions that vanish there have values of the order of the rounding.
+const ZERO: f64 = 1e-14;
+
 type Entries = HashMap<(u32, u32), f64>;
 
 /// First matrix or vector in a PETSc binary file; vectors use column 0.
@@ -82,11 +87,21 @@ fn condense(r: &mut Entries, j: &mut Entries) {
         .collect();
 }
 
-/// Largest difference relative to the scale of the entry, and where it is.
-fn worst(ours: &HashMap<(u32, u32), (f64, f64)>, theirs: &Entries) -> (f64, String) {
+/// Largest difference relative to the scale of the entry, and where it is. `rounding` is set
+/// when an entry without summands here was accepted by [`ZERO`].
+fn worst(
+    ours: &HashMap<(u32, u32), (f64, f64)>,
+    theirs: &Entries,
+    rounding: &mut bool,
+) -> (f64, String) {
+    let largest = ours.values().fold(0.0, |m: f64, v| m.max(v.1));
     let mut top = (0.0, String::new());
     let mut see = |k: (u32, u32), a: f64, s: f64, b: f64| {
         let d = (a - b).abs();
+        if s == 0.0 && d > 0.0 && d <= ZERO * largest {
+            *rounding = true;
+            return;
+        }
         let q = if d == 0.0 { 0.0 } else { d / s };
         if q > top.0 || q.is_nan() {
             top = (q, format!("({}, {}): {a:e} here, {b:e} in MOOSE", k.0, k.1));
@@ -119,7 +134,7 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
     let work = root().join("target/system");
     let (mut same, mut history, mut seen) = (0, 0, Vec::new());
     let (mut differ, mut skipped, mut other) = (Vec::new(), Vec::new(), Vec::new());
-    let mut top = 0.0f64;
+    let (mut top, mut zeros) = (0.0f64, 0);
     for dir in dirs {
         let text = std::fs::read_to_string(root().join(format!(
             "target/reports/{}.json",
@@ -159,10 +174,16 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
             .unwrap_or_else(|e| Outcome::Skipped(e.to_string()))
             {
                 Outcome::Skipped(why) => skipped.push(format!("{name}: {why}")),
-                Outcome::Compared { r, j, norms } => {
+                Outcome::Compared {
+                    r,
+                    j,
+                    norms,
+                    rounding,
+                } => {
                     let q = r.0.max(j.0);
                     if q <= LIMIT {
                         same += 1;
+                        zeros += usize::from(rounding);
                         top = top.max(q);
                     } else {
                         let (what, w) = if r.0 > LIMIT {
@@ -188,7 +209,8 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
         l.iter().for_each(|d| println!("{what} {d}"));
     }
     println!(
-        "{same} of {} first systems agree within {LIMIT:e} of the summand scale (largest {top:.1e}); \
+        "{same} of {} first systems agree within {LIMIT:e} of the summand scale (largest {top:.1e}), \
+         {zeros} of them with entries that are zero here and below {ZERO:e} of the largest summand in MOOSE; \
          {history} iteration histories agree; {} without a system to compare",
         same + differ.len(),
         skipped.len()
@@ -220,6 +242,7 @@ enum Outcome {
         j: (f64, String),
         /// Difference of the residual norms over the iterations, if any.
         norms: Option<String>,
+        rounding: bool,
     },
     Skipped(String),
 }
@@ -300,9 +323,11 @@ fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> R
     if r2.len() > r.len() {
         condense(&mut r2, &mut j2);
     }
+    let mut rounding = false;
     Ok(Outcome::Compared {
-        r: worst(&r, &r2),
-        j: worst(&j, &j2),
+        r: worst(&r, &r2, &mut rounding),
+        j: worst(&j, &j2, &mut rounding),
         norms: diff,
+        rounding,
     })
 }

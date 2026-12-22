@@ -4,7 +4,7 @@
 
 //! Boundary conditions, ported from `framework/src/bcs`.
 
-use crate::build::{Base, Build, Builder, Class};
+use crate::build::{Base, Build, Builder, Class, Field};
 use crate::functions::FunctionRef;
 use crate::{Coupled, Ctx, Flux, Nodal, NodalObj, PpRef, Prop, Qp, Weak, WeakObj};
 use mrs_ad::Scalar;
@@ -337,6 +337,19 @@ fn matched(b: &mut Build) -> NodalR {
     }))
 }
 
+/// `ADVectorMatchedValueBC`
+fn p_vector_matched() -> InputParameters {
+    none().req("v", Ty::Str, "The variable whose value we are to match.")
+}
+fn vector_matched(b: &mut Build) -> NodalR {
+    Ok(Box::new(Matched {
+        u: b.variable()?,
+        v: b.coupled_component("v")?,
+        a: 1.0,
+        b: 1.0,
+    }))
+}
+
 const fn i(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> Obj) -> Class {
     Class::new(name, Base::IntegratedBc, p, Builder::Weak(b))
 }
@@ -361,6 +374,7 @@ pub(crate) const CLASSES: &[Class] = &[
     n("PostprocessorDirichletBC", p_pp_dirichlet, pp_dirichlet),
     n("MatchedValueBC", p_matched, matched),
     n("ADMatchedValueBC", p_matched, matched),
+    n("ADVectorMatchedValueBC", p_vector_matched, vector_matched).on(Field::Vector),
     i("NeumannBC", p_neumann, neumann),
     i("ADNeumannBC", p_neumann, neumann),
     i("FunctionNeumannBC", p_function, function_neumann),

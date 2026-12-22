@@ -107,6 +107,21 @@ impl Mesh {
             .collect()
     }
 
+    /// The same elements without common nodes. Node sets keep the first copy of each node.
+    pub fn torn(&self) -> Self {
+        let mut out = self.clone();
+        let mut first = vec![0; self.n_nodes()];
+        for (k, &n) in self.conn.iter().enumerate().rev() {
+            first[n as usize] = k as u32;
+        }
+        out.nodes = self.conn.iter().map(|&n| self.nodes[n as usize]).collect();
+        out.conn = (0..self.conn.len() as u32).collect();
+        for n in out.node_sets.values_mut().flatten() {
+            *n = first[*n as usize];
+        }
+        out
+    }
+
     /// Makes every side set also a node set, as MOOSE does when it prepares a mesh.
     pub fn node_sets_from_side_sets(&mut self) {
         let sets: Vec<(i32, Vec<u32>)> = self
@@ -180,12 +195,29 @@ impl Mesh {
             .collect()
     }
 
+    /// Pairs of element sides that are the same side: element, side, other element, its side.
+    /// The first element has the lower number; the pairs are in the order of the first.
+    pub fn internal_sides(&self) -> Vec<[u32; 4]> {
+        let mut out = self.side_pairs();
+        out.sort_unstable();
+        out
+    }
+
     /// For every element side: the element on the other side, if any.
     pub fn neighbors(&self) -> Vec<Vec<Option<u32>>> {
-        let mut owner: std::collections::HashMap<Vec<u32>, (usize, usize)> =
-            std::collections::HashMap::new();
         let mut out: Vec<Vec<Option<u32>>> =
             self.types.iter().map(|t| vec![None; t.n_sides()]).collect();
+        for [a, s, b, t] in self.side_pairs() {
+            out[a as usize][s as usize] = Some(b);
+            out[b as usize][t as usize] = Some(a);
+        }
+        out
+    }
+
+    fn side_pairs(&self) -> Vec<[u32; 4]> {
+        let mut owner: std::collections::HashMap<Vec<u32>, (usize, usize)> =
+            std::collections::HashMap::new();
+        let mut out = Vec::new();
         for e in 0..self.n_elems() {
             for s in 0..self.types[e].n_sides() {
                 let mut key: Vec<u32> = self.types[e]
@@ -195,8 +227,7 @@ impl Mesh {
                     .collect();
                 key.sort_unstable();
                 if let Some((f, t)) = owner.insert(key, (e, s)) {
-                    out[e][s] = Some(f as u32);
-                    out[f][t] = Some(e as u32);
+                    out.push([f, t, e, s].map(|i| i as u32));
                 }
             }
         }

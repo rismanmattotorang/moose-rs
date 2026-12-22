@@ -198,6 +198,16 @@ fn coef_diffusion(b: &mut Build) -> Obj {
     }))
 }
 
+fn p_param_diffusion() -> InputParameters {
+    none().req("D", Ty::Real, "The diffusivity coefficient.")
+}
+fn param_diffusion(b: &mut Build) -> Obj {
+    Ok(Box::new(CoefDiffusion {
+        u: b.variable()?,
+        coef: b.p.real("D")?,
+    }))
+}
+
 fn p_function_diffusion() -> InputParameters {
     none()
         .def(
@@ -626,6 +636,7 @@ pub(crate) const CLASSES: &[Class] = &[
     k("Diffusion", none, diffusion),
     k("ADDiffusion", none, diffusion),
     k("CoefDiffusion", p_coef_diffusion, coef_diffusion),
+    k("CoeffParamDiffusion", p_param_diffusion, param_diffusion),
     k(
         "FunctionDiffusion",
         p_function_diffusion,

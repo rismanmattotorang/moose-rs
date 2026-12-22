@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="${MOOSE_DIR:-vendors/moose}"
 [ $# -gt 0 ] || set -- kernels bcs ics functions postprocessors materials mesh misc \
-  userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers modules/heat_transfer
+  userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers \
+  dgkernels interfacekernels modules/heat_transfer
 cargo build --release -p mrs-cli
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/moose-rs-specs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

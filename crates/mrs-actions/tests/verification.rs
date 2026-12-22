@@ -220,10 +220,35 @@ const COUPLED: &str = "
   dt = 0.05
 []";
 
+/// Discontinuous unknowns on two blocks with the terms of the faces between them.
+const FACES: &str = "[Mesh]\n[m]\ntype=GeneratedMeshGenerator\ndim=2\nnx=6\nny=5\nelem_type=QUAD9\n[]
+    [half]\ntype=SubdomainBoundingBoxGenerator\ninput=m\nblock_id=1\nbottom_left='0.5 0 0'\ntop_right='1 1 0'\n[]
+    [mid]\ntype=SideSetsBetweenSubdomainsGenerator\ninput=half\nprimary_block=0\npaired_block=1\nnew_boundary=mid\n[]\n[]
+    [Variables]\n[u]\nfamily=MONOMIAL\norder=FIRST\nblock=0\n[]\n[v]\nfamily=L2_LAGRANGE\norder=SECOND\nblock=1\n[]\n[]
+    [ICs]\n[u]\ntype=FunctionIC\nvariable=u\nfunction='1+x*y'\n[]\n[v]\ntype=FunctionIC\nvariable=v\nfunction='2-x+y'\n[]\n[]
+    [Kernels]\n[u]\ntype=ADMatDiffusion\nvariable=u\ndiffusivity=k\n[]\n[v]\ntype=Diffusion\nvariable=v\n[]
+    [ut]\ntype=TimeDerivative\nvariable=u\n[]\n[]
+    [DGKernels]\n[u]\ntype=ADDGDiffusion\nvariable=u\nsigma=6\nepsilon=-1\ndiff=k\nblock=0\n[]
+    [c]\ntype=DGConvection\nvariable=u\nvelocity='1 2 0'\nblock=0\n[]
+    [v]\ntype=DGDiffusion\nvariable=v\nsigma=6\nepsilon=1\nblock=1\n[]\n[]
+    [InterfaceKernels]\n[p]\ntype=ADPenaltyInterfaceDiffusion\nvariable=u\nneighbor_var=v\nboundary=mid\npenalty=3\n[]
+    [d]\ntype=InterfaceDiffusion\nvariable=u\nneighbor_var=v\nboundary=mid\nD=k\nD_neighbor=2\n[]\n[]
+    [BCs]\n[l]\ntype=DGFunctionDiffusionDirichletBC\nvariable=u\nboundary=left\nfunction=y\nsigma=6\nepsilon=-1\ndiff=k\n[]\n[]
+    [Materials]\n[k]\ntype=ADParsedMaterial\nproperty_name=k\ncoupled_variables=u\nexpression='1+u*u'\nblock=0\n[]\n[other]\ntype=GenericConstantMaterial\nprop_names=c\nprop_values=1\nblock=1\n[]\n[]
+    [Executioner]\ntype=Transient\nnum_steps=2\ndt=0.1\nsolve_type=NEWTON\n[]";
+
 #[test]
 fn jacobian_agrees_with_differences_of_the_residual() {
-    let text = COUPLED.replace("ADVacuumBC", "VacuumBC");
-    let (mut p, _) = build(&text).expect("valid input");
+    differentiates(&COUPLED.replace("ADVacuumBC", "VacuumBC"));
+}
+
+#[test]
+fn jacobian_of_face_terms_agrees_with_differences() {
+    differentiates(FACES);
+}
+
+fn differentiates(text: &str) {
+    let (mut p, _) = build(text).expect("valid input");
     p.apply_ics().expect("initial conditions");
     let n = p.fields.u.len();
     // u_dot = c (u - u_old)
@@ -293,7 +318,7 @@ fn results_do_not_depend_on_the_thread_count() {
         [Kernels]\n[m]\ntype=ADScalarLMKernel\nvariable=u\nkappa=l\npp_name=area\nvalue=1.3\n[]\n[]
         [ScalarKernels]\n[n]\ntype=NullScalarKernel\nvariable=l\n[]\n[]
         [Postprocessors]\n[area]\ntype=VolumePostprocessor\nexecute_on=INITIAL\n[]\n[]";
-    for text in [&field, &scalar, &MEMORY.to_string()] {
+    for text in [&field[..], &scalar, MEMORY, FACES] {
         same_on_all_threads(text);
     }
 }

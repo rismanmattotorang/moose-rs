@@ -48,6 +48,12 @@ pub(crate) struct Run {
     /// Quadrature order for volumes and for sides, when given.
     pub quadrature: (Option<usize>, Option<usize>),
     pub coverage: bool,
+    /// Check that interface kernels act on their whole boundary.
+    pub interfaces: bool,
+    /// Check that boundary objects find their variables there: at nodes, on element sides.
+    pub boundary_variables: [bool; 2],
+    /// Check that side user objects do not read properties of interface materials.
+    pub side_properties: bool,
     /// Runs auxiliary kernels and user objects twice to compare their results.
     pub check_aux_state: bool,
 }
@@ -177,6 +183,30 @@ fn problem() -> InputParameters {
             "Whether to check that blocks and variables have kernels",
         )
         .def(
+            "interface_kernel_integrity_check",
+            Ty::Bool,
+            true,
+            "Whether to check that interface kernels act on their whole boundary",
+        )
+        .def(
+            "boundary_restricted_node_integrity_check",
+            Ty::Bool,
+            true,
+            "Whether to check that the variables of nodal objects exist on their boundaries",
+        )
+        .def(
+            "boundary_restricted_elem_integrity_check",
+            Ty::Bool,
+            true,
+            "Whether to check that the variables of elemental objects exist on their boundaries",
+        )
+        .def(
+            "side_uo_interface_mat_prop_integrity_check",
+            Ty::Bool,
+            true,
+            "Whether side user objects may not read properties of interface materials",
+        )
+        .def(
             "material_coverage_check",
             Ty::Enum("FALSE TRUE OFF ON SKIP_LIST ONLY_LIST"),
             "TRUE",
@@ -198,8 +228,6 @@ fn problem() -> InputParameters {
             "error_on_jacobian_nonzero_reallocation",
             "use_hash_table_matrix_assembly",
             "previous_nl_solution_required",
-            "boundary_restricted_node_integrity_check",
-            "boundary_restricted_elem_integrity_check",
             "ignore_zeros_in_jacobian",
             "material_dependency_check",
             "allow_initial_conditions_with_restart",
@@ -563,6 +591,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         }
     }
     let mut coverage = true;
+    let mut interfaces = true;
+    let mut boundary_variables = [true; 2];
+    let mut side_properties = true;
     let mut check_aux_state = false;
     if let Some(b) = r.root.find("Problem") {
         if let Some(t) = b.str("type")
@@ -574,6 +605,12 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         let p = r.block(p, b, "Problem")?;
         solver.solve = p.bool("solve")?;
         check_aux_state = p.bool("check_uo_aux_state")?;
+        interfaces = p.bool("interface_kernel_integrity_check")?;
+        boundary_variables = [
+            p.bool("boundary_restricted_node_integrity_check")?,
+            p.bool("boundary_restricted_elem_integrity_check")?,
+        ];
+        side_properties = p.bool("side_uo_interface_mat_prop_integrity_check")?;
         coverage = match p.option("kernel_coverage_check")?.as_str() {
             "TRUE" | "ON" | "YES" => solver.solve,
             "FALSE" | "OFF" | "NO" | "SKIP_LIST" => false,
@@ -596,6 +633,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         solver,
         quadrature,
         coverage,
+        interfaces,
+        boundary_variables,
+        side_properties,
         check_aux_state,
     })
 }
@@ -908,13 +948,13 @@ fn object_params(class: &str) -> InputParameters {
         "Exodus" => p
             .def("output_material_properties", Ty::Bool, false, "Flag indicating if material properties should be output")
             .opt("show_material_properties", Ty::Strs, "List of material properties that should be written to the output")
+            .def("discontinuous", Ty::Bool, false, "Enables discontinuous output format for Exodus files.")
             .def("overwrite", Ty::Bool, false, "When true the latest timestep will overwrite the existing file, so only a single timestep exists.")
             .def("position", Ty::Point, "0 0 0", "Set a positional offset, this vector will get added to the nodal coordinates to move the domain.")
             .ignored(&[
             "write_hdf5",
             "output_dimension",
             "sequence",
-            "discontinuous",
         ]),
         "Console" => p
             .def(
@@ -1128,6 +1168,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
             o.sync_only = p.bool("sync_only")?;
             if format == Format::Exodus {
                 o.overwrite = p.bool("overwrite")?;
+                o.discontinuous = p.bool("discontinuous")?;
                 o.position = p.point("position")?;
             }
             if format == Format::Console {

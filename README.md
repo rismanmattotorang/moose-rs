@@ -81,11 +81,11 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **948 tests pass unchanged** in fourteen framework directories and the heat transfer module, 23 fail for listed reasons, 1,449 stop with "not ported" and 387 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
-| Builds the same equations | 213 of 215 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 2 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
+| Passes MOOSE's own tests | **1,019 tests pass unchanged** in sixteen framework directories and the heat transfer module, 23 fail for listed reasons, 1,452 stop with "not ported" and 396 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Builds the same equations | 262 of 267 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 5 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |
-| Knows MOOSE's parameters | 430 ported classes, 6,917 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 463 ported classes, 7,536 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |

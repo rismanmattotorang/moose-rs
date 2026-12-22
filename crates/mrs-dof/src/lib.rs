@@ -250,10 +250,17 @@ impl DofMap {
     }
 
     /// Compressed row pattern (row pointers, sorted columns) of the fully coupled system.
-    pub fn sparsity(&self, mesh: &Mesh) -> (Vec<usize>, Vec<u32>) {
+    /// The unknowns of the two elements of each pair in `faces` couple as well.
+    pub fn sparsity(&self, mesh: &Mesh, faces: &[[u32; 2]]) -> (Vec<usize>, Vec<u32>) {
         let mut rows: Vec<Vec<u32>> = (0..self.n_dofs as u32).map(|i| vec![i]).collect();
         for e in 0..mesh.n_elems() {
             let d = self.all_elem_dofs(mesh, e);
+            for &i in &d {
+                rows[i as usize].extend_from_slice(&d);
+            }
+        }
+        for f in faces {
+            let d = self.face_dofs(mesh, *f);
             for &i in &d {
                 rows[i as usize].extend_from_slice(&d);
             }
@@ -274,15 +281,32 @@ impl DofMap {
     /// Greedy in element order, hence deterministic. [`is_valid_coloring`] states the property
     /// that lock-free assembly relies on.
     pub fn color(&self, mesh: &Mesh) -> Vec<Vec<u32>> {
+        self.color_by(mesh.n_elems(), |e| self.all_elem_dofs(mesh, e))
+    }
+
+    /// Unknowns of two elements, those of the first before those of the second. An unknown that
+    /// both have occurs twice.
+    pub fn face_dofs(&self, mesh: &Mesh, [a, b]: [u32; 2]) -> Vec<u32> {
+        let mut d = self.all_elem_dofs(mesh, a as usize);
+        d.extend(self.all_elem_dofs(mesh, b as usize));
+        d
+    }
+
+    /// The same partition for pairs of elements.
+    pub fn color_faces(&self, mesh: &Mesh, faces: &[[u32; 2]]) -> Vec<Vec<u32>> {
+        self.color_by(faces.len(), |f| self.face_dofs(mesh, faces[f]))
+    }
+
+    fn color_by(&self, n: usize, of: impl Fn(usize) -> Vec<u32>) -> Vec<Vec<u32>> {
         let mut used: Vec<u128> = vec![0; self.n_dofs];
         let mut colors: Vec<Vec<u32>> = Vec::new();
-        let mut rest: Vec<u32> = (0..mesh.n_elems() as u32).collect();
+        let mut rest: Vec<u32> = (0..n as u32).collect();
         // passes of 128 colours each; one pass is enough for any reasonable mesh
         while !rest.is_empty() {
             used.fill(0);
             let base = colors.len();
             rest.retain(|&e| {
-                let mut d = self.all_elem_dofs(mesh, e as usize);
+                let mut d = of(e as usize);
                 d.retain(|&i| (i as usize) < self.n_local);
                 let taken = d.iter().fold(0, |m, &i| m | used[i as usize]);
                 let c = (!taken).trailing_zeros() as usize;
@@ -304,14 +328,38 @@ impl DofMap {
 /// True when every element occurs exactly once and no two elements of a colour share a dof
 /// other than scalar unknowns, which the scatter must treat apart.
 pub fn is_valid_coloring(dofs: &DofMap, mesh: &Mesh, colors: &[Vec<u32>]) -> bool {
-    let mut seen = vec![false; mesh.n_elems()];
+    valid_by(
+        dofs,
+        mesh.n_elems(),
+        |e| dofs.all_elem_dofs(mesh, e),
+        colors,
+    )
+}
+
+/// The same property for pairs of elements.
+pub fn is_valid_face_coloring(
+    dofs: &DofMap,
+    mesh: &Mesh,
+    faces: &[[u32; 2]],
+    colors: &[Vec<u32>],
+) -> bool {
+    valid_by(
+        dofs,
+        faces.len(),
+        |f| dofs.face_dofs(mesh, faces[f]),
+        colors,
+    )
+}
+
+fn valid_by(dofs: &DofMap, n: usize, of: impl Fn(usize) -> Vec<u32>, colors: &[Vec<u32>]) -> bool {
+    let mut seen = vec![false; n];
     let mut owner = vec![usize::MAX; dofs.n_dofs];
     for (c, elems) in colors.iter().enumerate() {
         for &e in elems {
             if std::mem::replace(&mut seen[e as usize], true) {
                 return false;
             }
-            let mut d = dofs.all_elem_dofs(mesh, e as usize);
+            let mut d = of(e as usize);
             d.sort_unstable();
             d.dedup();
             for d in d.into_iter().filter(|&d| (d as usize) < dofs.n_local) {
@@ -381,5 +429,11 @@ mod tests {
         let merged = vec![c.concat()];
         assert!(!is_valid_coloring(&d, &m, &merged));
         assert!(!is_valid_coloring(&d, &m, &c[1..]));
+        let sides = m.internal_sides();
+        assert_eq!(sides.len(), 24);
+        let pairs: Vec<_> = sides.iter().map(|f| [f[0], f[2]]).collect();
+        let c = d.color_faces(&m, &pairs);
+        assert!(is_valid_face_coloring(&d, &m, &pairs, &c));
+        assert!(!is_valid_face_coloring(&d, &m, &pairs, &[c.concat()]));
     }
 }

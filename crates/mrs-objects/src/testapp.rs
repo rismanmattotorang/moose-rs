@@ -464,6 +464,35 @@ impl Material for Types {
             .for_each(|(o, &v)| *o = T::cst(v));
     }
 }
+/// `ADCoupledMaterial`: four times a variable, in two properties. MOOSE leaves the derivative of
+/// the second one out.
+struct FourTimes(Coupled);
+impl Material for FourTimes {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>, out: &mut [T]) {
+        out.fill(q.val(self.0) * 4.0);
+    }
+}
+fn p_four_times() -> InputParameters {
+    none()
+        .req("coupled_var", Ty::Str, "A coupledvariable")
+        .req(
+            "ad_mat_prop",
+            Ty::Str,
+            "Name of the ad property this material defines",
+        )
+        .req(
+            "regular_mat_prop",
+            Ty::Str,
+            "Name of the regular property this material defines",
+        )
+}
+fn four_times(b: &mut Build) -> Result<Box<dyn MaterialObj>> {
+    for n in ["ad_mat_prop", "regular_mat_prop"] {
+        b.declare(&b.p.str(n)?, 1)?;
+    }
+    Ok(Box::new(FourTimes(b.coupled("coupled_var")?)))
+}
+
 fn p_types() -> InputParameters {
     none().def(
         "std_vec_prop_entry1",
@@ -610,4 +639,10 @@ pub(crate) const CLASSES: &[Class] = &[
         Builder::Function(pp_function),
     ),
     Class::new("ZeroIC", Base::Ic, none, Builder::Ic(zero)),
+    Class::new(
+        "ADCoupledMaterial",
+        Base::Material,
+        p_four_times,
+        Builder::Material(four_times),
+    ),
 ];

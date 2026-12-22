@@ -979,6 +979,15 @@ impl Weak for Diffusion {
         Flux::flux(q.grad(self.0).map(|g| g * k))
     }
 }
+/// The same without the derivatives of the coefficient, for a property that is not declared with
+/// automatic differentiation.
+struct FrozenDiffusion(Coupled, Prop);
+impl Weak for FrozenDiffusion {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let k = T::cst(q.prop(self.1).val());
+        Flux::flux(q.grad(self.0).map(|g| g * k))
+    }
+}
 fn p_diffusion() -> InputParameters {
     none()
         .req(
@@ -1014,8 +1023,12 @@ fn ad_diffusion(b: &mut Build) -> W {
     let ad = b.prop("ad_mat_prop")?;
     let regular = b.prop("regular_mat_prop")?;
     let use_ad = b.p.option("prop_to_use")?.eq_ignore_ascii_case("AdAd");
-    let k = if use_ad { ad } else { regular };
-    Ok(Box::new(Diffusion(b.variable()?, k)))
+    let v = b.variable()?;
+    Ok(if use_ad {
+        Box::new(Diffusion(v, ad))
+    } else {
+        Box::new(FrozenDiffusion(v, regular))
+    })
 }
 /// `MTBC`, `MatTestNeumannBC`: (test, -g p).
 struct Neumann(Prop, f64);

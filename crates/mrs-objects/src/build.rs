@@ -7,7 +7,9 @@
 use crate::functions::{Constant, FunctionRef, inline_function};
 use crate::postprocessors::{Postprocessor, PpRef};
 use crate::user::{Column, SpatialRef};
-use crate::{Aux, Coupled, Ctx, Ic, MaterialObj, NodalObj, Prop, Qp, WeakObj};
+use crate::{
+    Aux, Coupled, Ctx, FaceMaterialObj, FaceObj, Ic, MaterialObj, NodalObj, Prop, Qp, WeakObj,
+};
 use mrs_ad::Scalar;
 use mrs_core::{Error, Result};
 use mrs_params::{InputParameters, Ty};
@@ -30,6 +32,9 @@ pub enum Base {
     AuxScalarKernel,
     UserObject,
     VectorPostprocessor,
+    DgKernel,
+    InterfaceKernel,
+    InterfaceMaterial,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -47,6 +52,9 @@ impl Base {
             Self::AuxScalarKernel => "AuxScalarKernel",
             Self::UserObject => "UserObject",
             Self::VectorPostprocessor => "VectorPostprocessor",
+            Self::DgKernel => "DGKernel",
+            Self::InterfaceKernel => "InterfaceKernel",
+            Self::InterfaceMaterial => "InterfaceMaterial",
         }
     }
 }
@@ -149,6 +157,10 @@ pub struct Env {
     pub aux: Vec<String>,
     /// Whether the unknowns and the auxiliary variables are nodal.
     pub nodal: [Vec<bool>; 2],
+    /// Orders of the unknowns.
+    pub orders: Vec<u8>,
+    /// Some object reads the size of the element behind a side.
+    pub sizes: bool,
     /// Vector and array variables: their kind and components, in order.
     pub fields: BTreeMap<String, (Field, Vec<Coupled>)>,
     /// Some object reads the time derivative of a gradient.
@@ -209,6 +221,8 @@ pub struct Build<'a> {
     pub comp: usize,
     /// Properties this object reads.
     pub used: Vec<String>,
+    /// Properties it reads on the other side of an interface.
+    pub used_there: Vec<String>,
     /// Properties it reads at earlier steps, which does not order the materials.
     pub recalled: Vec<String>,
     /// Properties it reads as zero where they do not exist; also listed in `used`.
@@ -224,6 +238,8 @@ pub struct Build<'a> {
     pub gives_spatial: bool,
     /// Parameter whose postprocessors should run whenever the object does.
     pub also_on: Option<&'static str>,
+    /// Variables the object reads: parameter, name and the variable or its first component.
+    pub read: std::cell::RefCell<Vec<(String, String, Coupled)>>,
 }
 
 impl<'a> Build<'a> {
@@ -233,6 +249,7 @@ impl<'a> Build<'a> {
             env,
             comp: 0,
             used: vec![],
+            used_there: vec![],
             recalled: vec![],
             optional: vec![],
             declared: vec![],
@@ -241,6 +258,7 @@ impl<'a> Build<'a> {
             extra: vec![],
             gives_spatial: false,
             also_on: None,
+            read: Default::default(),
         }
     }
 
@@ -262,8 +280,11 @@ impl<'a> Build<'a> {
             }
             return Err(self.wrong_field(param, name, Field::Standard, *kind));
         }
-        self.lookup_var(name)
-            .or_else(|| name.parse().ok().map(Coupled::Const))
+        if let Some(v) = self.lookup_var(name) {
+            self.note(param, name, v);
+            return Ok(v);
+        }
+        (name.parse().ok().map(Coupled::Const))
             .ok_or_else(|| {
                 if param != "variable" {
                     let text = format_args!("coupled variable '{name}' was not found");
@@ -276,6 +297,10 @@ impl<'a> Build<'a> {
                 };
                 self.p.err(param, text)
             })
+    }
+    fn note(&self, param: &str, name: &str, v: Coupled) {
+        let entry = (param.to_string(), name.to_string(), v);
+        self.read.borrow_mut().push(entry);
     }
     /// System (1 for auxiliary) and position of a scalar variable of first order.
     pub fn scalar_position(&self, name: &str) -> Option<(usize, usize)> {
@@ -351,13 +376,27 @@ impl<'a> Build<'a> {
     }
     pub fn components_of(&self, param: &str, name: &str) -> Result<Vec<Coupled>> {
         match self.env.fields.get(name) {
-            Some((_, v)) => Ok(v.clone()),
+            Some((_, v)) => {
+                if let Some(&c) = v.first() {
+                    self.note(param, name, c);
+                }
+                Ok(v.clone())
+            }
             None => Ok(vec![self.var_named(param, name)?]),
         }
     }
     /// A coupled variable; a number stands for a constant field.
     pub fn coupled(&self, param: &str) -> Result<Coupled> {
         self.var_named(param, &self.p.str(param)?)
+    }
+    /// The component of a coupled variable that belongs to the current component of the
+    /// object's own variable.
+    pub fn coupled_component(&self, param: &str) -> Result<Coupled> {
+        let all = self.components_of(param, &self.p.str(param)?)?;
+        all.get(self.comp).copied().ok_or_else(|| {
+            let text = "the variable has fewer components than 'variable'";
+            self.p.err(param, text)
+        })
     }
     pub fn coupled_list(&self, param: &str) -> Result<Vec<Coupled>> {
         self.p
@@ -460,6 +499,29 @@ impl<'a> Build<'a> {
             Ok(v) => Ok(Prop::Const(v)),
             Err(_) => self.prop_slot(name, 1).map(Prop::At),
         }
+    }
+    /// A property on the other side of an interface, given by name or number.
+    pub fn neighbor_prop(&mut self, param: &str) -> Result<Prop> {
+        let name = self.p.str(param)?;
+        let known = self.used.contains(&name);
+        let p = self.prop_named(&name)?;
+        if let Prop::At(_) = p {
+            if !known {
+                self.used.retain(|u| *u != name);
+            }
+            self.used_there.push(name);
+        }
+        Ok(p)
+    }
+    /// Square of the order of the object's variable, at least 1; the object divides it by the
+    /// size of the element, [`crate::Qp::size`].
+    pub fn order_squared(&mut self) -> Result<f64> {
+        self.env.sizes = true;
+        let order = match self.variable()? {
+            Coupled::Sol(i) => self.env.orders[i],
+            _ => 1,
+        };
+        Ok(f64::from(order.max(1)).powi(2))
     }
     /// A property that is zero where it does not exist.
     pub fn prop_or_zero(&mut self, name: &str) -> Result<Prop> {
@@ -599,6 +661,8 @@ pub enum Builder {
     Nodal(Make<Box<dyn NodalObj>>),
     Function(Make<FunctionRef>),
     Material(Make<Box<dyn MaterialObj>>),
+    Face(Make<Box<dyn FaceObj>>),
+    FaceMaterial(Make<Box<dyn FaceMaterialObj>>),
     Ic(Make<Box<dyn Ic>>),
     Aux(Make<Box<dyn Aux>>),
     Postprocessor(Make<Postprocessor>),
@@ -720,6 +784,28 @@ pub fn common_params(base: Base) -> InputParameters {
     };
     match base {
         Base::Kernel => implicit(block(residual(p))),
+        Base::DgKernel => block(residual(p))
+            .only(&[("implicit", "true")])
+            .opt(
+                "exclude_boundary",
+                Strs,
+                "The internal side set(s) to be excluded from this kernel",
+            )
+            .unported(&["boundary"]),
+        Base::InterfaceKernel => boundary(residual(p))
+            .req(
+                "neighbor_var",
+                Str,
+                "The variable on the other side of the interface.",
+            )
+            .only(&[("implicit", "true")])
+            .unported(&["save_in_var_side", "diag_save_in_var_side"]),
+        Base::InterfaceMaterial => boundary(displaced(p)).ignored(&["seed"]).only(&[
+            ("constant_on", "NONE"),
+            ("compute", "true"),
+            ("implicit", "true"),
+            ("outputs", "none"),
+        ]),
         Base::IntegratedBc => {
             implicit(boundary(residual(p))).ignored(&["skip_execution_outside_variable_domain"])
         }
@@ -824,6 +910,7 @@ pub const EXEC: &str = "NONE INITIAL LINEAR LINEAR_CONVERGENCE NONLINEAR NONLINE
 pub fn registry() -> impl Iterator<Item = &'static Class> {
     [
         crate::kernels::CLASSES,
+        crate::faces::CLASSES,
         crate::bcs::CLASSES,
         crate::functions::CLASSES,
         crate::materials::CLASSES,

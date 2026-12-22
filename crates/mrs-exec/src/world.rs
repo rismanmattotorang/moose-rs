@@ -113,6 +113,7 @@ impl World for View<'_> {
         for n in self.p.term_nodes(self.term) {
             self.p.asm.at_node::<f64>(&st, n, &mut v, &mut w);
             let q = Qp {
+                size: 0.0,
                 p: mesh.nodes[n as usize],
                 normal: [0.0; 3],
                 vars: &v,

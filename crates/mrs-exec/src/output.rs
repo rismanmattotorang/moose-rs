@@ -37,6 +37,8 @@ pub struct Output {
     pub sync_only: bool,
     /// Exodus: keeps only the last state, and shifts the coordinates.
     pub overwrite: bool,
+    /// Exodus: every element has its own nodes, and all variables are written at nodes.
+    pub discontinuous: bool,
     pub position: [f64; 3],
     /// Variables and postprocessors to write (`None` for all) and to leave out.
     pub show: Option<Vec<String>>,
@@ -85,6 +87,7 @@ impl Output {
             sync_times: Vec::new(),
             sync_only: false,
             overwrite: false,
+            discontinuous: false,
             position: [0.0; 3],
             show: None,
             hide: Vec::new(),
@@ -376,6 +379,43 @@ impl Problem {
                 let (m, x) = maps[usize::from(aux)];
                 let mut out = vec![0.0; mesh.n_nodes()];
                 let mut d = Vec::new();
+                if o.discontinuous {
+                    out.clear();
+                    for e in 0..mesh.n_elems() {
+                        d.clear();
+                        m.elem_dofs(mesh, v, e, &mut d);
+                        let (t, fe) = (mesh.types[e], m.vars[v].fe);
+                        out.extend((0..t.n_nodes()).map(|i| {
+                            (d.iter().enumerate())
+                                .map(|(k, &d)| {
+                                    x[d as usize] * mrs_fe::shape(fe, t, k, t.node_ref(i)).0
+                                })
+                                .sum::<f64>()
+                        }));
+                    }
+                    return out;
+                }
+                if !m.vars[v].fe.is_nodal() {
+                    // the average over the elements at the node, with zero where the variable
+                    // does not exist, as `EquationSystems::build_parallel_solution_vector` does
+                    let mut count = vec![0.0; mesh.n_nodes()];
+                    for e in 0..mesh.n_elems() {
+                        d.clear();
+                        m.elem_dofs(mesh, v, e, &mut d);
+                        let (t, fe) = (mesh.types[e], m.vars[v].fe);
+                        for (i, &n) in mesh.elem(e).iter().enumerate() {
+                            let r = t.node_ref(i);
+                            count[n as usize] += 1.0;
+                            out[n as usize] += (d.iter().enumerate())
+                                .map(|(k, &d)| x[d as usize] * mrs_fe::shape(fe, t, k, r).0)
+                                .sum::<f64>();
+                        }
+                    }
+                    out.iter_mut()
+                        .zip(&count)
+                        .for_each(|(o, c)| *o /= f64::max(*c, 1.0));
+                    return out;
+                }
                 for e in 0..mesh.n_elems() {
                     d.clear();
                     m.elem_dofs(mesh, v, e, &mut d);
@@ -429,7 +469,11 @@ impl Problem {
 
     fn create_exodus(&self, o: &Output, globals: Vec<String>) -> Result<ExodusFile> {
         let mesh = self.asm.mesh();
-        let (mut x, order) = Exodus::from_mesh(mesh);
+        let (mut x, order) = if o.discontinuous {
+            Exodus::from_mesh(&mesh.torn())
+        } else {
+            Exodus::from_mesh(mesh)
+        };
         for (c, d) in x.coords.iter_mut().zip(o.position) {
             c.iter_mut().for_each(|c| *c += d);
         }
@@ -439,17 +483,12 @@ impl Problem {
                 if s.fe.is_scalar() {
                     continue;
                 }
-                if s.fe.is_nodal() {
+                if o.discontinuous || s.fe.is_nodal() || s.fe.order > 0 {
                     nodal.push((aux == 1, v));
                     x.results.nodal_names.push(s.name.clone());
-                } else if s.fe.order == 0 {
+                } else {
                     elem.push((aux == 1, v));
                     x.results.elem_names.push(s.name.clone());
-                } else {
-                    return Err(Error::not_ported(format!(
-                        "Exodus output of the discontinuous variable '{}' of order {} is not ported yet",
-                        s.name, s.fe.order
-                    )));
                 }
             }
         }
