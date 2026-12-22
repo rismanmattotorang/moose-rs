@@ -46,7 +46,7 @@ fn same(b: &Build, param: &str) -> Result<Coupled> {
     })
 }
 /// First component of the coupled scalar variable `param`.
-fn first(b: &Build, param: &str) -> Result<Coupled> {
+pub(crate) fn first(b: &Build, param: &str) -> Result<Coupled> {
     let v = scalar(b, param)?;
     v.first()
         .copied()

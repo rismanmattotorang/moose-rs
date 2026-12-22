@@ -187,7 +187,15 @@ impl Assembler {
         s.re.clear();
         s.re.resize(start[nv], 0.0);
         s.ke.clear();
-        self.terms::<f64, ABS>(ph, st, Parts::STATIC, e, Some(side), &start, s, terms)?;
+        self.terms::<f64, ABS>(
+            ph,
+            st,
+            Parts::STATIC,
+            self.place(e, Some(side)),
+            &start,
+            s,
+            terms,
+        )?;
         s.dofs.clear();
         for v in 0..nv {
             self.dofs.elem_dofs(&self.mesh, v, e, &mut s.dofs);

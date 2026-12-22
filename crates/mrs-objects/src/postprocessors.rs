@@ -550,6 +550,54 @@ fn function_value(b: &mut Build) -> R {
     }))
 }
 
+fn p_control_point() -> InputParameters {
+    none()
+        .req(
+            "function",
+            Ty::Str,
+            "The function which supplies the postprocessor value.",
+        )
+        .def(
+            "point",
+            Ty::Point,
+            "0 0 0",
+            "A point in space to be given to the function Default: (0, 0, 0)",
+        )
+        .def(
+            "scale_factor",
+            Ty::Real,
+            1,
+            "A scale factor to be applied to the function",
+        )
+}
+fn control_point(b: &mut Build) -> R {
+    Ok(Postprocessor::General(General::Function {
+        f: b.function("function")?,
+        point: b.p.point("point")?.map(PpRef::Const),
+        time: None,
+        scale: b.p.real("scale_factor")?,
+    }))
+}
+
+fn p_control_parameter() -> InputParameters {
+    none().req("parameter", Ty::Str, "The input parameter to control, the name must be complete (e.g. Kernels/object/param_name).")
+}
+/// The value changes only with the parameter, and then all objects are built again.
+fn control_parameter(b: &mut Build) -> R {
+    let name = b.p.str("parameter")?;
+    let Some(&v) = b.env.numbers.get(&name) else {
+        let object = name.rsplit_once('/').map_or("", |n| n.0);
+        let known = |k: &String| k.rsplit_once('/').is_some_and(|k| k.0 == object);
+        return Err(match b.env.numbers.keys().any(known) {
+            true => (b.p).obj_err(format_args!("Unable to locate the parameter: {name}")),
+            false => (b.p).obj_err(format_args!("Unknown InputParameters object {object}")),
+        });
+    };
+    Ok(Postprocessor::General(General::Of(Box::new(move |_| {
+        Ok(v)
+    }))))
+}
+
 fn p_point() -> InputParameters {
     p_var().req(
         "point",
@@ -983,6 +1031,12 @@ pub(crate) const CLASSES: &[Class] = &[
         "FunctionValuePostprocessor",
         p_function_value,
         function_value,
+    ),
+    p("TestControlPointPP", p_control_point, control_point),
+    p(
+        "RealControlParameterReporter",
+        p_control_parameter,
+        control_parameter,
     ),
     p("PointValue", p_point, point),
     p("NodalVariableValue", p_node, node),

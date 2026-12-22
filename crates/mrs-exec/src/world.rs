@@ -136,7 +136,7 @@ impl World for View<'_> {
         self.p.sample(v, p)
     }
     fn elements_at(&self, p: Point) -> Vec<usize> {
-        let of = |e: &usize| self.p.locate(*e, p).is_some();
+        let of = |e: &usize| mrs_assembly::locate(self.p.asm.mesh(), *e, p).is_some();
         (0..self.mesh().n_elems()).filter(of).collect()
     }
     fn on_side(&self, e: usize, side: usize, p: Point) -> bool {

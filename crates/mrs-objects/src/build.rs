@@ -154,7 +154,7 @@ impl Props {
 }
 
 /// Names that objects may refer to.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Env {
     pub solution: Vec<String>,
     pub aux: Vec<String>,
@@ -194,6 +194,8 @@ pub struct Env {
     pub deprecated: Vec<String>,
     /// Dimension of the mesh.
     pub dim: usize,
+    /// Values of the real parameters of all objects, by path, if some object asks for them.
+    pub numbers: BTreeMap<String, f64>,
     /// Directory of the input file, for relative data files.
     pub dir: std::path::PathBuf,
 }
@@ -748,6 +750,8 @@ pub enum Builder {
     Aux(Make<Box<dyn Aux>>),
     /// A source on the other side of a gap; the slot of the search.
     GapSource(Make<usize>),
+    /// A source at points.
+    Points(Make<crate::Points>),
     Postprocessor(Make<Postprocessor>),
 }
 
@@ -893,7 +897,11 @@ pub fn common_params(base: Base) -> InputParameters {
             implicit(boundary(residual(p))).ignored(&["skip_execution_outside_variable_domain"])
         }
         Base::DiracKernel => block(residual(p))
-            .only(&[("implicit", "true"), ("drop_duplicate_points", "true")]),
+            .only(&[("implicit", "true")])
+            .def("drop_duplicate_points", Bool, true, "By default points added to a DiracKernel are dropped if a point at the same location has been added before. If this option is set to false duplicate points are retained and contribute to residual and Jacobian.")
+            .def("point_not_found_behavior", Enum("ERROR WARNING IGNORE"), "IGNORE", "By default (IGNORE), it is ignored if an added point cannot be located in the specified subdomains. If this option is set to ERROR, this situation will result in an error. If this option is set to WARNING, then a warning will be issued.")
+            // only lifts a check of the cache that MOOSE keeps, which is not needed here
+            .ignored(&["allow_moving_sources"]),
         Base::NodalBc => boundary(residual(p)).only(&[("implicit", "true")]),
         Base::ScalarKernel => residual(p).only(&[("implicit", "true")]),
         Base::ScalarIc => p
@@ -1006,6 +1014,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::postprocessors::CLASSES,
         crate::fields::CLASSES,
         crate::gap::CLASSES,
+        crate::points::CLASSES,
         crate::scalars::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,

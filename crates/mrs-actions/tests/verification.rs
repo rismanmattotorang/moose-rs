@@ -508,3 +508,54 @@ fn sources_across_a_gap_conserve_the_flux() {
     assert!(a < -0.1 && (a + b).abs() < 1e-9, "{a} {b}");
     same_on_all_threads(&text);
 }
+
+/// A region without losses, heated at three points: inside an element, on an edge between two
+/// elements and on a node of four. `controls` act on the sources over ten steps of 0.1.
+fn heated(controls: &str) -> String {
+    let source = |name: &str, point: &str, value: f64| {
+        format!(
+            "[{name}]\ntype=ConstantPointSource\nvariable=u\npoint='{point}'\nvalue={value}\n[]\n"
+        )
+    };
+    let sources = [
+        source("inside", "0.3 0.1 0", 2.0),
+        source("edge", "0.25 0.6 0", 3.0),
+        source("node", "0.5 0.5 0", 5.0),
+    ];
+    format!(
+        "[Mesh]\ntype=GeneratedMesh\ndim=2\nnx=4\nny=4\n[]\n[Variables]\n[u]\n[]\n[]
+        [Kernels]\n[t]\ntype=TimeDerivative\nvariable=u\n[]\n[d]\ntype=Diffusion\nvariable=u\n[]\n[]
+        [DiracKernels]\n{}[]\n[Controls]\n{controls}\n[]
+        [Postprocessors]\n[heat]\ntype=ElementIntegralVariablePostprocessor\nvariable=u\n[]\n[]
+        [Executioner]\ntype=Transient\nnum_steps=10\ndt=0.1\nsolve_type=NEWTON\nnl_rel_tol=1e-12\nnl_abs_tol=1e-14\n[]",
+        sources.concat()
+    )
+}
+
+/// All that the sources supply stays in the region, whichever elements share a point, and
+/// whatever a control does to the sources.
+#[test]
+fn controlled_point_sources_supply_what_they_say() {
+    let begin = "execute_on='INITIAL TIMESTEP_BEGIN'";
+    let period = format!(
+        "[a]\ntype=TimePeriod\nenable_objects='DiracKernels/node'\nstart_time=0.25\nend_time=0.55\n{begin}\n[]"
+    );
+    let ramp = format!(
+        "[b]\ntype=RealFunctionControl\nparameter='DiracKernel::inside/value'\nfunction='10*t'\n{begin}\n[]"
+    );
+    for (controls, heat) in [
+        (String::new(), 10.0),
+        // three steps of the source on the node
+        (period.clone(), 5.0 + 3.0 * 0.5),
+        // 10 dt sum of the times
+        (ramp.clone(), 8.0 + 5.5),
+        (format!("{period}\n{ramp}"), 3.0 + 1.5 + 5.5),
+    ] {
+        let text = heated(&controls);
+        let (mut p, e) = build(&text).expect("valid input");
+        p.run(&e).expect("converges");
+        let v = pp(&p, "heat");
+        assert!((v - heat).abs() < 1e-10, "{controls}: {v} is not {heat}");
+        same_on_all_threads(&text);
+    }
+}

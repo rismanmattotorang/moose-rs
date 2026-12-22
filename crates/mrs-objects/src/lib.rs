@@ -22,6 +22,7 @@ mod kernels;
 mod layered;
 mod materials;
 mod matlib;
+mod points;
 mod postprocessors;
 mod scalars;
 mod testapp;
@@ -40,6 +41,7 @@ pub use ics::Ic;
 pub use kernels::{body_force, p_body_force};
 pub use materials::derivative_name;
 pub use matlib::tensor_entries;
+pub use points::Points;
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 

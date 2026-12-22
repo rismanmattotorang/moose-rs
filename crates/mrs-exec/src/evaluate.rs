@@ -5,9 +5,9 @@
 //! Auxiliary variables and postprocessors.
 
 use crate::{Exec, Problem};
-use mrs_assembly::Scratch;
+use mrs_assembly::{Scratch, hmax, locate};
 use mrs_core::{Error, Result};
-use mrs_fe::{eval_at, inverse_map};
+use mrs_fe::eval_at;
 use mrs_mesh::Point;
 use mrs_objects::{Coupled, General, OnLine, Postprocessor, Qp, Reduce, Sampler};
 
@@ -54,9 +54,18 @@ impl Acc {
 }
 
 impl Problem {
+    /// Runs the controls and then all other objects scheduled on `flag`; the controls of
+    /// `INITIAL` run after the initial set-up instead.
+    pub fn execute(&mut self, flag: Exec) -> Result<()> {
+        if flag != Exec::INITIAL && flag != Exec::LINEAR && flag != Exec::NONLINEAR {
+            self.steered(|s, p| s.steer(flag, p))?;
+        }
+        self.run_objects(flag)
+    }
+
     /// Runs the auxiliary kernels and postprocessors scheduled on `flag`. Postprocessors that
     /// an auxiliary kernel reads run before the auxiliary system, all others after it.
-    pub fn execute(&mut self, flag: Exec) -> Result<()> {
+    fn run_objects(&mut self, flag: Exec) -> Result<()> {
         let mut early = vec![false; self.pps.len()];
         let mut stack: Vec<usize> = self
             .aux
@@ -94,7 +103,7 @@ impl Problem {
     fn check_state(&mut self, flag: Exec) -> Result<()> {
         let kept = self.fields.clone();
         self.check_aux_state = false;
-        let again = self.execute(flag);
+        let again = self.run_objects(flag);
         self.check_aux_state = true;
         let new = std::mem::replace(&mut self.fields, kept);
         again?;
@@ -552,7 +561,7 @@ impl Problem {
         };
         let mesh = self.asm.mesh();
         for e in 0..mesh.n_elems() {
-            let Some((c, r)) = self.locate(e, at) else {
+            let Some((c, r)) = locate(mesh, e, at) else {
                 continue;
             };
             let mut d = Vec::new();
@@ -567,37 +576,4 @@ impl Problem {
         }
         Ok(None)
     }
-
-    /// Nodes of an element and the reference coordinates of a point in it, if it is there.
-    pub(crate) fn locate(&self, e: usize, at: Point) -> Option<(Vec<Point>, [f64; 3])> {
-        let mesh = self.asm.mesh();
-        let c: Vec<Point> = (mesh.elem(e).iter())
-            .map(|&n| mesh.nodes[n as usize])
-            .collect();
-        // cheap rejection by the bounding box, widened for curved elements
-        let h = hmax(mesh, e);
-        let near = (0..3).all(|k| {
-            let (lo, hi) = c
-                .iter()
-                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
-            at[k] >= lo - 0.1 * h && at[k] <= hi + 0.1 * h
-        });
-        if !near {
-            return None;
-        }
-        inverse_map(mesh.types[e], &c, at, 1e-8).map(|r| (c, r))
-    }
-}
-
-/// Largest distance between two vertices of an element.
-fn hmax(mesh: &mrs_mesh::Mesh, e: usize) -> f64 {
-    let v = &mesh.elem(e)[..mesh.types[e].n_vertices()];
-    let mut h = 0.0f64;
-    for (i, &a) in v.iter().enumerate() {
-        for &b in &v[..i] {
-            let (p, q) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
-            h = h.max((0..3).map(|k| (p[k] - q[k]).powi(2)).sum());
-        }
-    }
-    h.sqrt()
 }

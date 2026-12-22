@@ -162,7 +162,7 @@ pub fn schema(upstream: &[&str], ours: &str) -> Res<()> {
     };
     let (mut classes, mut params, mut problems) = (0, 0, BTreeSet::new());
     let (mut notes, mut refused, mut table) = (BTreeSet::new(), 0, String::new());
-    let head = "# class, then its parameters in MOOSE (! = required); written by `cargo xtask parity schema`\n";
+    let head = "# class, then its parameters in MOOSE (! = required, ~ = controllable); written by `cargo xtask parity schema`\n";
     for (class, decls) in ours.as_object().ok_or("our schema is an object")? {
         let Some(up) = theirs.get(class).and_then(Value::as_object) else {
             problems.insert(format!("{class}: not in the dump of MOOSE"));
@@ -215,7 +215,10 @@ pub fn schema(upstream: &[&str], ours: &str) -> Res<()> {
         let names: Vec<String> = up
             .iter()
             .filter(|(n, _)| *n != "type")
-            .map(|(n, u)| format!("{n}{}", if u["required"] == true { "!" } else { "" }))
+            .map(|(n, u)| {
+                let mark = |k: &str, m| if u[k] == true { m } else { "" };
+                format!("{n}{}{}", mark("required", "!"), mark("controllable", "~"))
+            })
             .collect();
         table += &format!("{class}\t{}\n", names.join(" "));
         refused += up

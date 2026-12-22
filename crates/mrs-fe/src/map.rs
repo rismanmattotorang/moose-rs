@@ -38,6 +38,12 @@ impl Table {
         Self::build(t, r.points, r.weights, [0.0; 3])
     }
 
+    /// Given points of the reference element, with unit weights.
+    pub fn points(t: ElemType, points: Vec<[f64; 3]>) -> Self {
+        let weights = vec![1.0; points.len()];
+        Self::build(t, points, weights, [0.0; 3])
+    }
+
     pub fn side(t: ElemType, s: usize, order: usize) -> Self {
         let st = t.side_type().linear();
         let v: Vec<Point> = t

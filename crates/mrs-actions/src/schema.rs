@@ -123,6 +123,7 @@ pub fn schema(class: &str) -> Option<InputParameters> {
         .map(|c| c.params())
         .or_else(|| mesh::schema(class))
         .or_else(|| crate::run::schema(class))
+        .or_else(|| crate::control::schema(class))
 }
 
 /// Names of all ported classes, sorted.
@@ -135,6 +136,7 @@ pub fn ported_classes() -> Vec<&'static str> {
         .chain(crate::extruding::CLASSES)
         .collect();
     v.extend(crate::run::CLASSES);
+    v.extend(crate::control::CLASSES);
     v.sort_unstable();
     v
 }

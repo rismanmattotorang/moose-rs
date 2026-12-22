@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod gaps;
+mod points;
 #[allow(unsafe_code)]
 mod scatter;
 
@@ -25,6 +26,7 @@ pub use mrs_objects::Coord;
 use mrs_objects::{
     Ctx, Datum, FaceMaterialObj, FaceObj, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj,
 };
+pub use points::{Missing, PointTerm, hmax, locate};
 use rayon::prelude::*;
 use scatter::{Shared, Wide};
 use std::collections::BTreeMap;
@@ -136,6 +138,8 @@ pub struct Physics {
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
     pub sources: Vec<GapSource>,
+    /// Sources concentrated at points; [`Assembler::locate_points`] finds their elements.
+    pub points: Vec<PointTerm>,
 }
 
 /// Solution vectors at which the problem is evaluated.
@@ -190,6 +194,19 @@ struct TypeTables {
     basis: Vec<Vec<Vec<(f64, [f64; 3])>>>,
 }
 
+/// Quadrature points of a volume, of a side, or the points of concentrated sources, in one
+/// element.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    e: usize,
+    side: Option<usize>,
+    tables: &'a TypeTables,
+    /// The table of `tables` that holds the points.
+    k: usize,
+    /// Weights of concentrated sources, which are not integrated.
+    weights: Option<&'a [f64]>,
+}
+
 /// Mesh, numbering and precomputed tables.
 pub struct Assembler {
     // private: the colouring, and with it the safety of `scatter`, holds only for these values
@@ -206,6 +223,8 @@ pub struct Assembler {
     faces: Vec<Face>,
     face_colors: Vec<Vec<u32>>,
     gaps: Vec<gaps::Gap>,
+    /// Concentrated sources by element.
+    spots: BTreeMap<u32, Vec<points::Spot>>,
 }
 
 /// Mark of a side in `Assembler::sides` that only face terms visit; no mesh uses this number.
@@ -386,6 +405,7 @@ impl Assembler {
             faces: Vec::new(),
             face_colors: Vec::new(),
             gaps: Vec::new(),
+            spots: BTreeMap::new(),
         })
     }
 
@@ -505,10 +525,32 @@ impl Assembler {
         side: Option<usize>,
         s: &mut Scratch<T>,
     ) -> Result<()> {
+        self.reinit_at(ph, st, self.place(e, side), s)
+    }
+
+    /// The quadrature points of the volume or of one side of element `e`.
+    fn place(&self, e: usize, side: Option<usize>) -> Place<'_> {
+        Place {
+            e,
+            side,
+            tables: &self.tables[&self.mesh.types[e]],
+            k: side.map_or(0, |s| s + 1),
+            weights: None,
+        }
+    }
+
+    fn reinit_at<T: Datum>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        at: Place,
+        s: &mut Scratch<T>,
+    ) -> Result<()> {
         let mesh = &*self.mesh;
-        let t = mesh.types[e];
-        let tt = &self.tables[&t];
-        let k = side.map_or(0, |s| s + 1);
+        let Place {
+            e, side, tables, k, ..
+        } = at;
+        let (t, tt) = (mesh.types[e], tables);
         let table = &tt.geo[k];
         s.coords.clear();
         s.coords
@@ -524,8 +566,12 @@ impl Assembler {
             )));
         }
         let nq = table.n_qp();
-        for (x, j) in s.geom.xyz.iter().zip(&mut s.geom.jxw) {
-            *j *= ph.coord.factor(x);
+        if let Some(w) = at.weights {
+            s.geom.jxw.copy_from_slice(w);
+        } else {
+            for (x, j) in s.geom.xyz.iter().zip(&mut s.geom.jxw) {
+                *j *= ph.coord.factor(x);
+            }
         }
         s.batch
             .resize(nq, self.dofs.vars.len(), self.aux.vars.len(), ph.n_props);
@@ -558,7 +604,7 @@ impl Assembler {
                 }));
             }
         }
-        self.values(ph, st, e, k, s);
+        self.values(ph, st, at, s);
         s.batch.gaps.clear();
         if let (Some(k), false) = (side, self.gaps.is_empty()) {
             self.across(st, e, k, nq, &mut s.batch.gaps);
@@ -567,8 +613,13 @@ impl Assembler {
         s.batch.past.iter_mut().for_each(Vec::clear);
         let mut starting = false;
         if let Some(h) = st.history {
+            if at.weights.is_some() {
+                return Err(Error::not_ported(
+                    "point sources in problems with stateful material properties are not ported yet",
+                ));
+            }
             let n = ph.remembered.len();
-            let at = self.place(h, e, side, n)?;
+            let at = self.remembered_at(h, e, side, n)?;
             s.batch.n_past = n;
             for (to, from) in s.batch.past.iter_mut().zip(&h.past) {
                 to.extend_from_slice(&from[at..at + nq * n]);
@@ -595,10 +646,12 @@ impl Assembler {
         Ok(())
     }
 
-    /// Values of the variables at the quadrature points of table `k` of element `e`.
-    fn values<T: Datum>(&self, ph: &Physics, st: &State, e: usize, k: usize, s: &mut Scratch<T>) {
+    /// Values of the variables at the points of a place.
+    fn values<T: Datum>(&self, ph: &Physics, st: &State, at: Place, s: &mut Scratch<T>) {
         let mesh = &*self.mesh;
-        let tt = &self.tables[&mesh.types[e]];
+        let Place {
+            e, tables: tt, k, ..
+        } = at;
         let (nq, nv, na) = (s.batch.len(), self.dofs.vars.len(), self.aux.vars.len());
         for v in 0..nv + na {
             let is_sol = v < nv;
@@ -655,7 +708,7 @@ impl Assembler {
     }
 
     /// First remembered value of the volume or of one side of element `e`.
-    fn place(&self, h: &History, e: usize, side: Option<usize>, n: usize) -> Result<usize> {
+    fn remembered_at(&self, h: &History, e: usize, side: Option<usize>, n: usize) -> Result<usize> {
         let geo = &self.tables[&self.mesh.types[e]].geo;
         let mut at = h.start[e];
         let Some(side) = side else { return Ok(at) };
@@ -766,10 +819,17 @@ impl Assembler {
             .iter()
             .filter(|k| k.ids.contains(&block))
             .collect();
-        self.terms::<T, ABS>(ph, st, parts, e, None, &start, s, &kernels)?;
+        self.terms::<T, ABS>(ph, st, parts, self.place(e, None), &start, s, &kernels)?;
         for &(side, id) in &self.sides[e] {
             let bcs: Vec<&Term> = ph.side_bcs.iter().filter(|b| b.ids.contains(&id)).collect();
-            self.terms::<T, ABS>(ph, st, parts, e, Some(side as usize), &start, s, &bcs)?;
+            let at = self.place(e, Some(side as usize));
+            self.terms::<T, ABS>(ph, st, parts, at, &start, s, &bcs)?;
+        }
+        if !self.spots.is_empty() {
+            for spot in self.spots.get(&(e as u32)).into_iter().flatten() {
+                let term = [&ph.points[spot.term].term];
+                self.terms::<T, ABS>(ph, st, parts, spot.place(e), &start, s, &term)?;
+            }
         }
         s.dofs.clear();
         for v in 0..nv {
@@ -783,8 +843,7 @@ impl Assembler {
         ph: &Physics,
         st: &State,
         parts: Parts,
-        e: usize,
-        side: Option<usize>,
+        at: Place,
         start: &[usize],
         s: &mut Scratch<T>,
         terms: &[&Term],
@@ -792,15 +851,15 @@ impl Assembler {
         if terms.is_empty() {
             return Ok(());
         }
-        self.reinit(ph, st, e, side, s)?;
+        self.reinit_at(ph, st, at, s)?;
         let n = start[self.dofs.vars.len()];
         let (old, now): (Vec<&Term>, Vec<&Term>) = terms.iter().partition(|t| t.old);
         let lumped = |t: &&Term| parts.lump && t.lump;
         let (lump, now): (Vec<&Term>, Vec<&Term>) = now.into_iter().partition(lumped);
-        self.add_terms::<T, ABS>(&st.ctx, parts, e, side, start, s, (&now, true));
+        self.add_terms::<T, ABS>(&st.ctx, parts, at, start, s, (&now, true));
         if !lump.is_empty() && T::CAP > 0 {
             let full = std::mem::replace(&mut s.ke, vec![0.0; n * n]);
-            self.add_terms::<T, ABS>(&st.ctx, parts, e, side, start, s, (&lump, true));
+            self.add_terms::<T, ABS>(&st.ctx, parts, at, start, s, (&lump, true));
             let own = std::mem::replace(&mut s.ke, full);
             for a in start.windows(2) {
                 for i in a[0]..a[1] {
@@ -812,9 +871,9 @@ impl Assembler {
             // the properties stay those of the present state, as in MOOSE
             let (u, aux, t) = st.old;
             let ctx = Ctx { t, ..st.ctx };
-            let at = State { ctx, u, aux, ..*st };
-            self.values(ph, &at, e, side.map_or(0, |s| s + 1), s);
-            self.add_terms::<T, ABS>(&ctx, parts, e, side, start, s, (&old, false));
+            let before = State { ctx, u, aux, ..*st };
+            self.values(ph, &before, at, s);
+            self.add_terms::<T, ABS>(&ctx, parts, at, start, s, (&old, false));
         }
         Ok(())
     }
@@ -824,8 +883,7 @@ impl Assembler {
         &self,
         ctx: &Ctx,
         parts: Parts,
-        e: usize,
-        side: Option<usize>,
+        at: Place,
         start: &[usize],
         s: &mut Scratch<T>,
         (terms, derivatives): (&[&Term], bool),
@@ -833,8 +891,7 @@ impl Assembler {
         let nv = self.dofs.vars.len();
         let nq = s.batch.len();
         let n = start[nv];
-        let tt = &self.tables[&self.mesh.types[e]];
-        let table = side.map_or(0, |s| s + 1);
+        let (tt, table) = (at.tables, at.k);
         for a in 0..nv {
             let na = start[a + 1] - start[a];
             // sum of all terms of the row variable, so that the products with the shape

@@ -112,6 +112,17 @@ pub struct IcTerm {
     pub pps: Vec<usize>,
 }
 
+/// Changes a problem while it runs; implemented by the controls of an input file.
+pub trait Steer {
+    /// Runs what is scheduled on `flag`.
+    fn steer(&mut self, flag: Exec, problem: &mut Problem) -> mrs_core::Result<()>;
+    /// The last step failed and is about to be repeated.
+    fn retry(&mut self, problem: &mut Problem) -> mrs_core::Result<()>;
+    /// Text for the terminal: what can be changed (on `INITIAL`) or what was changed since the
+    /// last call that asked to `clear`, and the enabled `objects`.
+    fn report(&mut self, flag: Exec, clear: bool, objects: bool) -> String;
+}
+
 /// Solution vectors and time of the running problem.
 #[derive(Clone, Debug, Default)]
 pub struct Fields {
@@ -165,6 +176,7 @@ pub struct Problem {
     pub error_on_warning: bool,
     /// Runs auxiliary kernels and user objects twice to find those that depend on their past.
     pub check_aux_state: bool,
+    pub steer: Option<Box<dyn Steer>>,
     /// A user object asked to end the run, or to repeat the step.
     pub(crate) end_run: bool,
     pub(crate) fail_step: bool,
@@ -176,6 +188,12 @@ pub struct Problem {
     row_scale: Vec<f64>,
     /// Lumped mass: row and value.
     lumped: Vec<(usize, f64)>,
+}
+
+fn lumped(asm: &Assembler, physics: &Physics) -> Vec<(usize, f64)> {
+    (physics.lumped.iter())
+        .flat_map(|(_, v, ids)| asm.lumped_mass(physics, *v, ids))
+        .collect()
 }
 
 impl Problem {
@@ -198,9 +216,7 @@ impl Problem {
                 }
             }
         }
-        let lumped = (physics.lumped.iter())
-            .flat_map(|(_, v, ids)| asm.lumped_mass(&physics, *v, ids))
-            .collect();
+        let lumped = lumped(&asm, &physics);
         Self {
             asm,
             physics,
@@ -225,6 +241,7 @@ impl Problem {
             console: true,
             error_on_warning: false,
             check_aux_state: false,
+            steer: None,
             end_run: false,
             fail_step: false,
             nonlinear_its: 0,
@@ -233,6 +250,32 @@ impl Problem {
             row_scale,
             lumped,
         }
+    }
+
+    /// Replaces the terms. The postprocessors keep their places.
+    pub fn set_terms(
+        &mut self,
+        physics: Physics,
+        aux: Vec<AuxTerm>,
+        pps: Vec<PpTerm>,
+    ) -> mrs_core::Result<()> {
+        self.asm.locate_points(&physics.points)?;
+        self.lumped = lumped(&self.asm, &physics);
+        (self.physics, self.aux, self.pps) = (physics, aux, pps);
+        Ok(())
+    }
+
+    /// Lets the controls that are scheduled on `flag` change the problem.
+    fn steered(
+        &mut self,
+        with: impl FnOnce(&mut dyn Steer, &mut Self) -> mrs_core::Result<()>,
+    ) -> mrs_core::Result<()> {
+        let Some(mut s) = self.steer.take() else {
+            return Ok(());
+        };
+        let done = with(&mut *s, self);
+        self.steer = Some(s);
+        done
     }
 
     pub(crate) fn say(&self, text: impl std::fmt::Display) {

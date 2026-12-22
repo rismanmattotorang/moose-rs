@@ -455,6 +455,9 @@ fn p_source() -> InputParameters {
             Ty::Real,
             "Tangential distance to extend edges of contact surfaces",
         )
+        .only(&[("drop_duplicate_points", "true")])
+        // its points are quadrature points of the other surface, which exist
+        .ignored(&["point_not_found_behavior"])
         .unported(&["normal_smoothing_distance", "normal_smoothing_method"])
 }
 fn source(b: &mut Build) -> Result<usize> {

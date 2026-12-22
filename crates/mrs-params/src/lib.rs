@@ -195,7 +195,7 @@ impl InputParameters {
             "use_displaced_mesh",
         ];
         if let Some(up) = upstream_params(&self.class) {
-            let has = |n: &str| up.iter().any(|u| u.trim_end_matches('!') == n);
+            let has = |n: &str| up.iter().any(|u| u.trim_end_matches(MARKS) == n);
             self.decls
                 .retain(|d| !SHARED.contains(&d.name) || has(d.name));
             if up.contains(&"boundary!") {
@@ -204,6 +204,14 @@ impl InputParameters {
             }
         }
         self
+    }
+    /// Names of the parameters through which the object may be steered during the run.
+    pub fn controllables(&self) -> Vec<&'static str> {
+        let up = upstream_params(&self.class).unwrap_or_default();
+        let up = up.into_iter().filter(|u| u.ends_with('~'));
+        up.map(|u| u.trim_end_matches(MARKS))
+            .filter(|n| self.declares(n))
+            .collect()
     }
     pub fn decls(&self) -> &[Param] {
         &self.decls
@@ -252,7 +260,7 @@ impl InputParameters {
     /// Error about a parameter that is not declared.
     pub fn unused(&self, name: &str, loc: &Loc) -> Error {
         let known = upstream_params(&self.class).unwrap_or_default();
-        if known.iter().any(|u| u.trim_end_matches('!') == name) {
+        if known.iter().any(|u| u.trim_end_matches(MARKS) == name) {
             return Error::not_ported(format!(
                 "parameter '{}/{name}' of '{}' is not ported yet",
                 self.path, self.class
@@ -504,7 +512,11 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Parameters that MOOSE declares for a ported class; a `!` marks the required ones.
+/// Marks after the names in the table of upstream parameters.
+const MARKS: [char; 2] = ['!', '~'];
+
+/// Parameters that MOOSE declares for a ported class; a `!` marks the required ones and a `~`
+/// those that a control may change.
 fn upstream_params(class: &str) -> Option<Vec<&'static str>> {
     include_str!("upstream_params.tsv")
         .lines()

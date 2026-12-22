@@ -10,12 +10,14 @@
 
 mod batch;
 mod contact;
+mod control;
 mod extruding;
 mod generators;
 pub mod graph;
 mod joining;
 mod matout;
 mod mesh;
+mod objects;
 mod periodic;
 mod run;
 mod schema;
@@ -23,9 +25,10 @@ mod steppers;
 
 pub use schema::{ported_classes, schema};
 
+use control::Start;
 use mrs_assembly::{
-    Assembler, FaceMaterialTerm, FaceTerm, Faces, GapSource, GapSpec, MaterialTerm, NodalTerm,
-    Physics, Term,
+    Assembler, FaceMaterialTerm, FaceTerm, Faces, GapSource, GapSpec, MaterialTerm, Missing,
+    NodalTerm, Physics, PointTerm, Term,
 };
 use mrs_core::{Error, ErrorKind, Result};
 use mrs_dof::{DofMap, VarSpec};
@@ -36,6 +39,7 @@ use mrs_mesh::Mesh;
 use mrs_objects::WeakObj;
 use mrs_objects::{Base, Build, Builder, Coupled, Env, Field};
 use mrs_params::{InputParameters, unknown_object};
+use objects::{Made, Objects, Setting};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +56,8 @@ pub struct Options {
     /// Treat warnings, or uses of deprecated input, as errors.
     pub error_on_warning: bool,
     pub error_on_deprecated: bool,
+    /// Lists what can be controlled, and what the controls change.
+    pub show_controls: bool,
 }
 
 /// Access to the input tree with the context that parameters need.
@@ -60,6 +66,8 @@ pub(crate) struct Reader<'a> {
     pub dir: PathBuf,
     pub refinements: usize,
     pub allow_unused: bool,
+    /// Something may enable or change objects during the run.
+    pub steered: bool,
     /// Unused parameters. They are reported last, so that other errors come first, as in MOOSE.
     pub unused: RefCell<Vec<Error>>,
     /// Warnings of the mesh generators.
@@ -82,6 +90,7 @@ impl<'a> Reader<'a> {
             dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
             refinements: options.refinements,
             allow_unused: options.allow_unused,
+            steered: root.find("Controls").is_some() || run::reports_controls(root, options),
             unused: RefCell::default(),
             warnings: RefCell::default(),
         }
@@ -188,10 +197,8 @@ impl<'a> Reader<'a> {
                 return Err(a.p.obj_err("an object with this name already exists"));
             }
         }
-        Ok(out
-            .into_iter()
-            .filter(|i| i.p.bool("enable").unwrap_or(true))
-            .collect())
+        out.retain(|i| self.steered || i.p.bool("enable").unwrap_or(true));
+        Ok(out)
     }
 
     /// Residual objects fill the default vectors and matrices; other tags are not ported.
@@ -261,14 +268,15 @@ impl<'a> Reader<'a> {
 }
 
 /// An object of the input with its parameters.
-struct Item {
+pub(crate) struct Item {
     class: &'static mrs_objects::Class,
     p: InputParameters,
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 25] = [
+const BLOCKS: [&str; 26] = [
     "ThermalContact",
+    "Controls",
     "DiracKernels",
     "UserObjects",
     "VectorPostprocessors",
@@ -310,7 +318,8 @@ fn sections(root: &Node) -> Result<()> {
         if s.name() == "Debug" {
             for f in s.fields() {
                 let value = f.text().unwrap_or_default();
-                if ["", "false", "0"].contains(&value.trim()) {
+                let done = f.name() == "show_controllable";
+                if done || ["", "false", "0"].contains(&value.trim()) {
                     continue;
                 }
                 let text = format!("parameter 'Debug/{}' is not ported yet", f.name());
@@ -503,10 +512,7 @@ pub fn build(
     postprocessors.extend(users.extract_if(.., |u| u.class.base == Base::Postprocessor));
     users.extend(r.objects("VectorPostprocessors", &[Base::VectorPostprocessor])?);
     let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
-    for i in inline
-        .into_iter()
-        .filter(|i| i.p.bool("enable").unwrap_or(true))
-    {
+    for i in (inline.into_iter()).filter(|i| r.steered || i.p.bool("enable").unwrap_or(true)) {
         match i.class.base {
             Base::AuxKernel => aux_kernels.push(i),
             Base::AuxScalarKernel => aux_scalars.push(i),
@@ -514,6 +520,28 @@ pub fn build(
         }
     }
 
+    let is_vector = |u: &Item| u.class.base == Base::VectorPostprocessor;
+    let slots = [&postprocessors, &users].map(|v| {
+        (v.iter())
+            .map(|i| (i.p.name.clone(), is_vector(i)))
+            .collect::<Vec<_>>()
+    });
+    postprocessors.extend(users);
+    let objects = Objects {
+        functions,
+        kernels,
+        scalar_kernels,
+        aux_scalars,
+        bcs,
+        dg_kernels,
+        sources,
+        interface_kernels,
+        materials,
+        interface_materials,
+        aux_kernels,
+        postprocessors,
+        ics,
+    };
     let names = |v: &[VarSpec]| v.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     let mut env = Env {
         solution: names(&solution),
@@ -533,265 +561,47 @@ pub fn build(
         coord,
         refined: r.refinements > 0
             || (root.str("Mesh/uniform_refine")).is_some_and(|n| n.trim() != "0"),
-        postprocessors: postprocessors.iter().map(|p| p.p.name.clone()).collect(),
-        users: (users.iter())
-            .map(|u| (u.p.name.clone(), u.class.base == Base::VectorPostprocessor))
-            .collect(),
+        postprocessors: slots[0].iter().map(|s| s.0.clone()).collect(),
+        users: slots[1].clone(),
         dir: r.dir.clone(),
         dim: mesh.dim,
         ..Env::default()
     };
-    build_functions(&functions, &mut env)?;
-
-    let mut physics = Physics {
-        coord,
-        ..Physics::default()
-    };
-    let mut requests: Vec<Request> = Vec::new();
-    let mut readers: Vec<Reads> = Vec::new();
-    let mut declared = build_materials(&materials, &mesh, &mut env, &mut physics, &mut requests)?;
-    let behind = blocks_behind(&mesh);
-    let mut built = Vec::new();
-    let mut interface_properties = Vec::new();
-    for i in &interface_materials {
-        let on = interface(i, &mesh)?;
-        let Builder::FaceMaterial(make) = i.class.build else {
-            return Err(wrong(i));
-        };
-        let mut b = Build::new(&i.p, &mut env);
-        let obj = make(&mut b)?;
-        requests.extend(face_requests(&b, &mesh, &behind, &on));
-        let term = FaceMaterialTerm {
-            obj,
-            offsets: b.offsets,
-            boundaries: on,
-        };
-        let supplied = (
-            i.p.name.clone(),
-            b.declared.clone(),
-            term.boundaries.clone(),
-        );
-        interface_properties.push(supplied);
-        built.push((term, b.used, b.declared));
-    }
-    let needs: Vec<Vec<usize>> = (built.iter())
-        .map(|a| {
-            (0..built.len())
-                .filter(|&j| built[j].2.iter().any(|d| a.1.contains(d)))
-                .collect()
-        })
-        .collect();
-    let order = graph::order("Materials", &located(&interface_materials), &needs)?;
-    let mut built: Vec<Option<_>> = built.into_iter().map(Some).collect();
-    for (term, _, names) in order.into_iter().filter_map(|i| built[i].take()) {
-        declared.push((names, Vec::new(), term.boundaries.clone()));
-        physics.face_materials.push(term);
-    }
-    let outputs = run::outputs(&r, file)?;
+    let outputs = run::outputs(&r, file, options)?;
     let (everything, print) = run::material_output(&r)?;
-    let added = matout::add(
-        &materials,
-        &outputs,
-        everything.as_deref(),
+    let kinds: Vec<_> = (outputs.iter())
+        .map(|o| (o.name.clone(), o.format))
+        .collect();
+    let set = Setting {
+        mesh: &mesh,
+        solution: &solution,
+        outputs: &kinds,
+        everything: everything.as_deref(),
         print,
-        &mesh,
-        &mut env,
-        &mut aux,
-    )?;
-
-    postprocessors.extend(users);
-    let (pp_terms, pp_order, side_users) = build_postprocessors(
-        &postprocessors,
-        &mesh,
-        (&solution, &aux),
-        &mut env,
-        &mut requests,
-        &mut readers,
-    )?;
-
-    for (k, comp) in components(&kernels, &mut env)? {
-        let mut b = Build::new(&k.p, &mut env);
-        b.comp = comp;
-        let v = own_variable(&b, true)?;
-        let ids = object_blocks(&k.p, &mesh, &solution[v])?;
-        if let Builder::Lumped = k.class.build {
-            physics.lumped.push((k.p.name.clone(), v, ids));
-            continue;
-        }
-        let Builder::Weak(make) = k.class.build else {
-            return Err(wrong(k));
-        };
-        let obj = make(&mut b)?;
-        requests.push(Request::new(&b, &ids, None));
-        physics.kernels.extend(terms(k, v, obj, b.extra, &ids)?);
-    }
-    for (k, comp) in components(&dg_kernels, &mut env)? {
-        let mut b = Build::new(&k.p, &mut env);
-        b.comp = comp;
-        let v = own_variable(&b, true)?;
-        let ids = object_blocks(&k.p, &mesh, &solution[v])?;
-        let Builder::Face(make) = k.class.build else {
-            return Err(wrong(k));
-        };
-        let obj = make(&mut b)?;
-        requests.push(Request::new(&b, &ids, None));
-        let (mut excluded, mut unknown) = (Vec::new(), Vec::new());
-        for n in k.p.strs("exclude_boundary") {
-            match mesh
-                .boundary_id(&n)
-                .filter(|id| mesh.side_sets.contains_key(id))
-            {
-                Some(id) => excluded.push(id),
-                None => unknown.push(n),
-            }
-        }
-        if !unknown.is_empty() {
-            return Err(k.p.err("exclude_boundary", format_args!("DGKernel '{}' contains the following boundary names that do not exist on the mesh: {}", k.p.name, unknown.join(", "))));
-        }
-        let mut except: Vec<(u32, u8)> = (excluded.iter())
-            .filter_map(|id| mesh.side_sets.get(id))
-            .flatten()
-            .copied()
-            .collect();
-        except.sort_unstable();
-        physics.faces.push(FaceTerm {
-            name: k.p.name.clone(),
-            obj,
-            vars: [Some(v); 2],
-            except,
-            on: Faces::Inside(ids),
-            time: k.class.time,
-        });
-    }
-    let mut facing = Vec::new();
-    for (k, comp) in components(&interface_kernels, &mut env)? {
-        let on = interface(k, &mesh)?;
-        let mut b = Build::new(&k.p, &mut env);
-        b.comp = comp;
-        let v = own_variable(&b, true)?;
-        let there = b.coupled_component("neighbor_var")?;
-        facing.push((k, on.clone(), v, there));
-        let there = match there {
-            Coupled::Sol(w) => Some(w),
-            _ => None,
-        };
-        let Builder::Face(make) = k.class.build else {
-            return Err(wrong(k));
-        };
-        let obj = make(&mut b)?;
-        requests.extend(face_requests(&b, &mesh, &behind, &on));
-        physics.faces.push(FaceTerm {
-            name: k.p.name.clone(),
-            obj,
-            vars: [Some(v), there],
-            except: Vec::new(),
-            on: Faces::Of(on),
-            time: k.class.time,
-        });
-    }
-    for (k, comp) in components(&scalar_kernels, &mut env)? {
-        let mut b = Build::new(&k.p, &mut env);
-        b.comp = comp;
-        let v = own_variable(&b, true)?;
-        let Builder::Weak(make) = k.class.build else {
-            return Err(wrong(k));
-        };
-        let obj = make(&mut b)?;
-        physics.scalars.extend(terms(k, v, obj, vec![], &[])?);
-    }
-    for i in ics.iter().filter(|i| i.p.is_set("boundary")) {
-        let nodal = match Build::new(&i.p, &mut env).own()?.first() {
-            Some(&Coupled::Sol(v)) => solution[v].fe.is_nodal(),
-            Some(&Coupled::Aux(v)) => aux[v].fe.is_nodal(),
-            _ => true,
-        };
-        if !nodal {
-            return Err(i.p.obj_err("You are trying to set a boundary restricted variable on non-nodal variable. That is not allowed."));
-        }
-    }
-    for (k, comp) in components(&bcs, &mut env)? {
-        let mut b = Build::new(&k.p, &mut env);
-        b.comp = comp;
-        let v = own_variable(&b, true)?;
-        let nodal = k.class.base == Base::NodalBc;
-        let ids = boundaries_on(&k.p, &mesh, nodal)?.ok_or_else(|| {
-            Error::input(format!(
-                "missing required parameter '{}/boundary'",
-                k.p.path
-            ))
-            .at(&k.p.loc)
-        })?;
-        match k.class.build {
-            Builder::Weak(make) => {
-                let obj = make(&mut b)?;
-                readers.push(Reads::new(&b, &ids, On::Sides, None));
-                let blocks = side_blocks(&mesh, &ids);
-                if let Some(o) = blocks.iter().find(|&&o| !solution[v].on_block(o)) {
-                    return Err(k.p.obj_err(format_args!(
-                        "This boundary condition is being executed outside the domain of definition of its variable (block {o})"
-                    )));
-                }
-                requests.push(Request::new(&b, &blocks, Some(&ids)));
-                let flux = b.gives_flux;
-                let mut new = terms(k, v, obj, b.extra, &ids)?;
-                new[0].flux = flux;
-                physics.side_bcs.extend(new);
-            }
-            Builder::Nodal(make) => {
-                if !solution[v].fe.is_nodal() {
-                    return Err(k.p.err(
-                        "variable",
-                        format_args!(
-                            "Trying to use nodal boundary condition '{}' on a non-nodal variable '{}'",
-                            k.p.name, solution[v].name
-                        ),
-                    ));
-                }
-                let obj = make(&mut b)?;
-                let own = Some(Coupled::Sol(v));
-                readers.push(Reads::new(&b, &ids, On::Nodes, own));
-                physics.nodal_bcs.push(NodalTerm {
-                    name: k.p.name.clone(),
-                    obj,
-                    var: v,
-                    boundaries: ids,
-                });
-            }
-            _ => return Err(wrong(k)),
-        }
-    }
-    for i in &sources {
-        let mut b = Build::new(&i.p, &mut env);
-        let var = own_variable(&b, true)?;
-        let Builder::GapSource(make) = i.class.build else {
-            return Err(wrong(i));
-        };
-        let gap = make(&mut b)?;
-        physics.sources.push(GapSource { gap, var });
-    }
-    // scalar variables first, as in MOOSE
-    let mut aux_terms = build_aux(
-        &aux_scalars,
-        &mesh,
-        (&solution, &aux),
-        &mut env,
-        &mut requests,
-        &mut readers,
-    )?;
-    aux_terms.extend(build_aux(
-        &aux_kernels,
-        &mesh,
-        (&solution, &aux),
-        &mut env,
-        &mut requests,
-        &mut readers,
-    )?);
-    aux_terms.extend(added.terms);
-    let ic_terms = build_ics(&ics, &mesh, &solution, &aux, &pp_terms, &mut env)?;
-    physics.n_props = env.props.n;
-    physics.remembered.clone_from(&env.remembered);
-    physics.grad_dot = env.grad_dot;
-    physics.sizes = env.sizes;
+    };
+    // where a control starts from when it repeats the construction
+    let start = r.steered.then(|| Start {
+        env: env.clone(),
+        aux: aux.clone(),
+        solution: solution.clone(),
+        mesh: mesh.clone(),
+        outputs: kinds.clone(),
+        everything: everything.clone(),
+    });
+    let Made {
+        mut physics,
+        aux: mut aux_terms,
+        pps: mut pp_terms,
+        pp_order,
+        ics: ic_terms,
+        hidden,
+        requests,
+        readers,
+        declared,
+        side_users,
+        facing,
+        interface_properties,
+    } = objects.make(&set, None, &mut env, &mut aux)?;
     let check = r
         .root
         .find("Problem")
@@ -825,9 +635,6 @@ pub fn build(
             orientation(k, &mesh, on, (&solution[*v], *there), (&solution, &aux))?;
         }
     }
-    if run.coverage {
-        coverage(&physics, &solution, &mesh)?;
-    }
 
     // MOOSE's default quadrature is exact to twice the highest order used, plus one; nodal
     // auxiliary variables do not count
@@ -853,15 +660,20 @@ pub fn build(
         });
     }
     let (qo, qs) = run.quadrature;
-    let asm = Assembler::new(
+    let mut asm = Assembler::new(
         mesh.clone(),
-        DofMap::tied(&mesh, solution, &ties)?,
+        DofMap::tied(&mesh, solution.clone(), &ties)?,
         DofMap::new(&mesh, aux)?,
         qo.unwrap_or(order),
         qs.unwrap_or(order),
     )?
     .with_faces(&physics)?
     .with_gaps(&gaps)?;
+    env.warnings.extend(asm.locate_points(&physics.points)?);
+    objects.drop_disabled(&mut physics, &mut aux_terms, &mut pp_terms)?;
+    if run.coverage {
+        coverage(&physics, &solution, asm.mesh())?;
+    }
     let mut problem = Problem::new(asm, physics);
     problem.aux = aux_terms;
     problem.pps = pp_terms;
@@ -922,7 +734,7 @@ pub fn build(
             )));
         }
         o.hide
-            .extend(added.hidden.get(&o.name).cloned().unwrap_or_default());
+            .extend(hidden.get(&o.name).cloned().unwrap_or_default());
         for (v, list) in &limited {
             if !list.iter().any(|l| *l == o.name || l == "all") {
                 o.hide.push(v.clone());
@@ -932,6 +744,18 @@ pub fn build(
         if let Some(s) = &mut o.show {
             names(s);
         }
+    }
+    let mut executioner = run.executioner;
+    if let Some(start) = start {
+        let controller = control::read(
+            &r,
+            objects,
+            start,
+            &mut env,
+            &mut executioner,
+            (problem.options.solve, options.error_on_warning),
+        )?;
+        problem.steer = Some(Box::new(controller));
     }
     if !options.allow_unused {
         let mut all = r.unused.take();
@@ -954,7 +778,7 @@ pub fn build(
     ] {
         warn(list, error)?;
     }
-    Ok((problem, run.executioner))
+    Ok((problem, executioner))
 }
 
 /// Prints warnings, or fails with the first one.
@@ -1005,6 +829,26 @@ fn terms(
                 .obj_err("the coupled scalar variable must be a nonlinear variable")),
         })
         .collect()
+}
+
+/// A source at points. Points at the same place count once, or with their number.
+fn point_term(i: &Item, term: Term, points: &[[f64; 3]]) -> Result<PointTerm> {
+    let once = i.p.bool("drop_duplicate_points")?;
+    let mut at: Vec<([f64; 3], f64)> = Vec::new();
+    for p in points {
+        let same = |q: &[f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>() < 1e-12;
+        match at.iter_mut().find(|q| same(&q.0)) {
+            Some(q) if !once => q.1 += 1.0,
+            Some(_) => {}
+            None => at.push((*p, 1.0)),
+        }
+    }
+    let missing = match &*i.p.option("point_not_found_behavior")? {
+        "ERROR" => Missing::Error,
+        "WARNING" => Missing::Warn,
+        _ => Missing::Ignore,
+    };
+    Ok(PointTerm { term, at, missing })
 }
 
 /// The objects, once per component of the variable they act on.
@@ -1581,8 +1425,10 @@ fn build_materials(
     }
     let overlap = |a: &[i32], b: &[i32]| a.iter().any(|x| b.contains(x));
     let mut deps = Vec::new();
-    for (i, a) in built.iter().enumerate() {
-        for b in &built[..i] {
+    // a control may run two materials in turn
+    let runs = |i: usize| items[i].p.bool("enable").unwrap_or(true);
+    for (i, a) in built.iter().enumerate().filter(|x| runs(x.0)) {
+        for (_, b) in built[..i].iter().enumerate().filter(|x| runs(x.0)) {
             let Some(d) = a.2.iter().find(|d| b.2.contains(d)) else {
                 continue;
             };

@@ -8,7 +8,7 @@
 use crate::{Item, boundaries};
 use mrs_core::{Error, Result};
 use mrs_dof::VarSpec;
-use mrs_exec::{AuxTerm, Exec, Format, Output};
+use mrs_exec::{AuxTerm, Exec, Format};
 use mrs_fe::FeType;
 use mrs_mesh::Mesh;
 use mrs_objects::{Env, property_aux};
@@ -26,7 +26,7 @@ pub(crate) struct Added {
 /// wants. `print`: names the new variables, and the properties that cannot be written.
 pub(crate) fn add(
     items: &[Item],
-    outputs: &[Output],
+    outputs: &[(String, Format)],
     everything: Option<&[String]>,
     print: [bool; 2],
     mesh: &Mesh,
@@ -38,8 +38,8 @@ pub(crate) fn add(
     let mut all: BTreeSet<String> = BTreeSet::new();
     let mut unsupported: BTreeSet<&str> = BTreeSet::new();
     let able: Vec<&str> = (outputs.iter())
-        .filter(|o| o.format == Format::Exodus)
-        .map(|o| &*o.name)
+        .filter(|o| o.1 == Format::Exodus)
+        .map(|o| &*o.0)
         .collect();
     let mut parts = Vec::new();
     for i in items {
@@ -54,7 +54,7 @@ pub(crate) fn add(
                     return Err(Error::input(format!("When setting output name to reserved name '{o}', only one entry is allowed in outputs parameter.")).at(i.p.loc_of("outputs")));
                 }
             } else if !able.contains(&&**o) {
-                return Err(Error::input(if outputs.iter().any(|x| x.name == *o) {
+                return Err(Error::input(if outputs.iter().any(|x| x.0 == *o) {
                     format!("The output object '{o}' does not support material output.")
                 } else {
                     format!("The output object '{o}' is not a defined output object.")

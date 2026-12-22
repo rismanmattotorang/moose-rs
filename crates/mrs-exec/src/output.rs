@@ -17,6 +17,8 @@ pub enum Format {
     Csv,
     /// Table of postprocessors on the terminal.
     Console,
+    /// What can be controlled and what the controls changed, on the terminal.
+    Controls,
 }
 
 /// One output object.
@@ -47,6 +49,8 @@ pub struct Output {
     pub scalars: bool,
     /// Significant digits (CSV).
     pub precision: usize,
+    /// Controls: forgets the changes once shown, and lists the enabled objects.
+    pub controls: [bool; 2],
     /// Separator, time columns and symbolic links (CSV).
     pub delimiter: String,
     pub time_column: bool,
@@ -92,6 +96,7 @@ impl Output {
             show: None,
             hide: Vec::new(),
             scalars: true,
+            controls: [true; 2],
             precision: 14,
             delimiter: ",".into(),
             time_column: true,
@@ -164,6 +169,12 @@ impl Problem {
                             println!("\nFINAL:");
                         }
                         self.write_tables(o);
+                        Ok(())
+                    }
+                    Format::Controls => {
+                        if let Some(s) = &mut self.steer {
+                            println!("{}", s.report(flag, o.controls[0], o.controls[1]));
+                        }
                         Ok(())
                     }
                 };

@@ -125,6 +125,7 @@ impl Problem {
         }
         self.execute(Exec::INITIAL)?;
         self.fields.pps_initial = self.fields.pps.clone();
+        self.steered(|s, p| s.steer(Exec::INITIAL, p))?;
         Ok(())
     }
 
@@ -169,6 +170,9 @@ impl Problem {
         self.fields.step = 1;
         self.fields.keep_past();
         self.execute(Exec::TIMESTEP_BEGIN)?;
+        self.fields.t = 1.0;
+        self.output(Exec::TIMESTEP_BEGIN)?;
+        self.fields.t = s.time;
         let sys = System::new([0.0; 3]);
         if !self.newton(&sys)? {
             self.say(" Solve Did NOT Converge!");
@@ -255,6 +259,7 @@ impl Problem {
                 let f = &mut self.fields;
                 f.u.clone_from(&f.u_old);
                 f.aux.clone_from(&f.aux_old);
+                self.steered(|s, p| s.retry(p))?;
             }
             // step size
             self.fields.t = time;
@@ -307,6 +312,7 @@ impl Problem {
             ));
             self.fail_step = false;
             self.execute(Exec::TIMESTEP_BEGIN)?;
+            self.output(Exec::TIMESTEP_BEGIN)?;
             let (sys, ok) = match &x.scheme {
                 _ if self.fail_step => (System::new([0.0; 3]), false),
                 Scheme::Stages(s) => self.stages(s, dt)?,

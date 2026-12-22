@@ -9,7 +9,9 @@ MPI, optional libraries, or a test that did not pass.
 |---|---:|---:|---:|---:|---:|
 | auxkernels | 32 | 0 | 121 | 16 | 169 |
 | bcs | 75 | 0 | 33 | 10 | 118 |
+| controls | 44 | 0 | 26 | 36 | 106 |
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
+| dirackernels | 15 | 0 | 18 | 2 | 35 |
 | functions | 37 | 0 | 43 | 26 | 106 |
 | ics | 29 | 0 | 25 | 7 | 61 |
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
@@ -17,15 +19,15 @@ MPI, optional libraries, or a test that did not pass.
 | materials | 111 | 0 | 136 | 19 | 266 |
 | mesh | 33 | 0 | 76 | 33 | 142 |
 | meshgenerators | 280 | 0 | 499 | 102 | 881 |
-| misc | 113 | 3 | 139 | 75 | 330 |
+| misc | 114 | 3 | 138 | 75 | 330 |
 | modules/heat_transfer | 101 | 3 | 159 | 48 | 311 |
 | outputs | 44 | 1 | 180 | 69 | 294 |
-| postprocessors | 97 | 14 | 120 | 10 | 241 |
+| postprocessors | 100 | 14 | 117 | 10 | 241 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
 | userobjects | 66 | 0 | 134 | 21 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1380** | **24** | **1873** | **494** | **3771** |
+| **Total** | **1443** | **24** | **1913** | **532** | **3912** |
 
 ## Known failures
 

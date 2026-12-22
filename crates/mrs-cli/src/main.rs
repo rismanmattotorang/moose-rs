@@ -105,6 +105,7 @@ fn solve(args: &[String]) -> Result<()> {
                     .map_err(|_| Error::input(format!("invalid count '{v}'")))?;
             }
             "-w" | "--allow-unused" => options.allow_unused = true,
+            "--show-controls" => options.show_controls = true,
             "--error" => options.error_on_warning = true,
             "--error-deprecated" => options.error_on_deprecated = true,
             "--error-unused"

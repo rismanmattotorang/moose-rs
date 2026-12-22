@@ -15,7 +15,7 @@ use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 24] = [
+pub(crate) const CLASSES: [&str; 25] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -36,6 +36,7 @@ pub(crate) const CLASSES: [&str; 24] = [
     "SMP",
     "FDP",
     "FEProblem",
+    "ControlOutput",
     "Exodus",
     "CSV",
     "Console",
@@ -271,7 +272,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         "SMP" => smp(),
         "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
-        "Exodus" | "CSV" | "Console" => object_params(class),
+        "Exodus" | "CSV" | "Console" | "ControlOutput" => object_params(class),
         "MooseVariable" => crate::schema::variable(),
         _ => return None,
     })
@@ -793,6 +794,12 @@ fn outputs_params() -> InputParameters {
             Ty::Reals,
             "Times at which the output and solution is forced to occur",
         )
+        .def(
+            "controls",
+            Ty::Bool,
+            false,
+            "Enable the screen output of Control systems.",
+        )
         // a table of run times, which has no counterpart here
         .ignored(&["perf_graph"])
         .only(&[("progress", "false")])
@@ -824,7 +831,6 @@ fn outputs_params() -> InputParameters {
             "solution_history",
             "checkpoint",
             "dofmap",
-            "controls",
             "output_if_base_contains",
             "append_date",
             "append_date_format",
@@ -956,6 +962,10 @@ fn object_params(class: &str) -> InputParameters {
             "output_dimension",
             "sequence",
         ]),
+        "ControlOutput" => p
+            .set_default("execute_on", "INITIAL TIMESTEP_BEGIN")
+            .def("clear_after_output", Ty::Bool, true, "Clear the active control display after each output.")
+            .def("show_active_objects", Ty::Bool, true, "List active MooseObjects."),
         "Console" => p
             .def(
                 "max_rows",
@@ -1043,8 +1053,25 @@ pub(crate) fn material_output(r: &Reader) -> Result<(Option<Vec<String>>, [bool;
     Ok((names, print))
 }
 
+/// `Debug/show_controllable`
+fn shows_controllable(debug: &Node) -> bool {
+    let on = |s: String| ["true", "on", "yes", "1"].contains(&&*s.to_ascii_lowercase());
+    debug.str("show_controllable").is_some_and(on)
+}
+
+/// Some output lists what is controlled.
+pub(crate) fn reports_controls(root: &Node, options: &Options) -> bool {
+    let yes = |s: String| !["false", "off", "no", "0"].contains(&&*s.to_ascii_lowercase());
+    let own = |s: &Node| s.str("type").as_deref() == Some("ControlOutput");
+    options.show_controls
+        || root.find("Debug").is_some_and(shows_controllable)
+        || root
+            .find("Outputs")
+            .is_some_and(|b| b.str("controls").is_some_and(yes) || b.sections().any(own))
+}
+
 /// Output objects of the input file at `file`.
-pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
+pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<Output>> {
     let common = match outputs_block(r)? {
         Some(p) => p,
         None => outputs_params(),
@@ -1094,6 +1121,22 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
             out.push(o);
         }
     }
+    let debug = r.root.find("Debug");
+    let common_controls = common.bool("controls")?;
+    let name = ["show_controls", "controls"][usize::from(common_controls)];
+    for (name, on) in [
+        (name, common_controls || options.show_controls),
+        (
+            "_moose_controllable_debug_output",
+            debug.is_some_and(shows_controllable),
+        ),
+    ] {
+        if on {
+            let mut o = Output::new(name, Format::Controls, name.into());
+            o.on = Exec(Exec::INITIAL.0 | Exec::TIMESTEP_BEGIN.0);
+            out.push(o);
+        }
+    }
     let own = |s: &Node| s.str("type").as_deref() == Some("Console");
     let block = r.root.find("Outputs");
     if common.bool("console")? && !block.is_some_and(|b| b.sections().any(own)) {
@@ -1125,6 +1168,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
                 "Exodus" => Format::Exodus,
                 "CSV" => Format::Csv,
                 "Console" => Format::Console,
+                "ControlOutput" => Format::Controls,
                 c => return Err(unknown_object(c, "Outputs", &s.loc)),
             };
             let p = r.block(object_params(&class), s, &path)?;
@@ -1171,6 +1215,15 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
                 o.discontinuous = p.bool("discontinuous")?;
                 o.position = p.point("position")?;
             }
+            if format == Format::Controls {
+                if !p.is_set("execute_on") {
+                    o.on = exec_flags(&p)?;
+                }
+                o.controls = [
+                    p.bool("clear_after_output")?,
+                    p.bool("show_active_objects")?,
+                ];
+            }
             if format == Format::Console {
                 o.max_rows = p.uint("max_rows")?;
             }
@@ -1190,7 +1243,10 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
             out.push(o);
         }
     }
-    for o in out.iter().filter(|o| o.format != Format::Console) {
+    for o in out
+        .iter()
+        .filter(|o| ![Format::Console, Format::Controls].contains(&o.format))
+    {
         if o.on.has(Exec::LINEAR) || o.on.has(Exec::NONLINEAR) {
             return Err(Error::not_ported(format!(
                 "output of '{}' at every linear or nonlinear iteration is not ported yet",
@@ -1201,7 +1257,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
     for (i, o) in out
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.format != Format::Console)
+        .filter(|(_, o)| ![Format::Console, Format::Controls].contains(&o.format))
     {
         let Some(other) = out[..i]
             .iter()

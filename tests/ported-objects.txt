@@ -134,6 +134,7 @@ BadStatefulMaterial
 BlockDeletionGenerator
 BlockToMeshConverterGenerator
 BodyForce
+BoolFunctionControl
 BoundaryDeletionGenerator
 BoundaryIntegralValueConstraint
 BoundingBoxIC
@@ -143,6 +144,7 @@ BreakMeshByBlockGenerator
 CSV
 CSVReader
 CSVReaderVectorPostprocessor
+CachingPointSource
 CartesianMeshGenerator
 ChangeOverTimePostprocessor
 CoefDiffusion
@@ -154,6 +156,7 @@ CombinedVectorPostprocessor
 CombinerGenerator
 CompositeFunction
 ConcentricCircleMeshGenerator
+ConditionalFunctionEnableControl
 ConjugateHeatTransfer
 ConservativeAdvection
 ConservativeAdvectionBC
@@ -161,9 +164,11 @@ Console
 ConstantAux
 ConstantFunction
 ConstantIC
+ConstantPointSource
 ConstantScalarAux
 ConstantVectorPostprocessor
 ConsumerInterfaceMaterial
+ControlOutput
 ConvectiveFluxBC
 ConvectiveFluxFunction
 ConvectiveHeatFluxBC
@@ -241,6 +246,7 @@ FuncCoefDiffusion
 FunctionArrayAux
 FunctionAux
 FunctionDiffusion
+FunctionDiracSource
 FunctionDirichletBC
 FunctionElementIntegral
 FunctionIC
@@ -330,6 +336,8 @@ MatNeumannBC
 MatReaction
 MatchedValueBC
 MaterialADConverter
+MaterialMultiPointSource
+MaterialPointSource
 MaterialRealAux
 MaterialRealTensorValueAux
 MaterialRealVectorValueAux
@@ -353,6 +361,7 @@ NodalL2Norm
 NodalSum
 NodalValueSampler
 NodalVariableValue
+NonlinearSource
 NormalizationAux
 NullKernel
 NullScalarKernel
@@ -365,6 +374,7 @@ NumNonlinearIterations
 ODETimeDerivative
 OneSideDiffusion
 OutputTestMaterial
+PIDTransientControl
 ParsedAux
 ParsedCurveGenerator
 ParsedFunction
@@ -403,9 +413,13 @@ QuotientScalarAux
 Ralston
 RankTwoTensorFromComponentProperties
 Reaction
+RealControlParameterReporter
+RealFunctionControl
+RealVectorFunctionControl
 Receiver
 RenameBlockGenerator
 RenameBoundaryGenerator
+ReportingConstantSource
 RobinBC
 SMP
 ScalarComponentIC
@@ -454,12 +468,15 @@ SubdomainIDGenerator
 SubdomainPerElementGenerator
 TemplateStateful
 Terminator
+TestControl
+TestControlPointPP
 TestPostprocessor
 ThermalCompliance
 ThermalSensitivity
 ThinLayerHeatTransfer
 TimeDerivative
 TimeExtremeValue
+TimePeriod
 TimePostprocessor
 TimestepSize
 TransformGenerator
@@ -476,6 +493,7 @@ VectorBodyForce
 VectorCoefDiffusion
 VectorCoeffReaction
 VectorConstantIC
+VectorConstantPointSource
 VectorCoupledGradientTimeDerivative
 VectorCoupledTimeDerivative
 VectorDiffusion
