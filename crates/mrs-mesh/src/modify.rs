@@ -6,7 +6,7 @@
 
 use crate::{Mesh, Point};
 
-/// Assigns `id` to the elements whose centroid is inside (or outside) a box.
+/// Gives the elements whose centroid lies inside (or outside) a box the block `id`.
 pub fn subdomain_box(
     m: &mut Mesh,
     lo: Point,
@@ -15,9 +15,21 @@ pub fn subdomain_box(
     name: Option<&str>,
     inside: bool,
 ) {
-    for e in 0..m.n_elems() {
+    let all = vec![true; m.n_elems()];
+    subdomain_box_among(m, [&lo, &hi], id, name, inside, &all);
+}
+/// Assigns `id` to the elements whose centroid is inside (or outside) a box.
+pub fn subdomain_box_among(
+    m: &mut Mesh,
+    [lo, hi]: [&Point; 2],
+    id: i32,
+    name: Option<&str>,
+    inside: bool,
+    part: &[bool],
+) {
+    for e in (0..m.n_elems()).filter(|&e| part[e]) {
         let c = m.centroid(e);
-        if in_box(&c, &lo, &hi) == inside {
+        if in_box(&c, lo, hi) == inside {
             m.subdomain[e] = id;
         }
     }
@@ -27,7 +39,7 @@ pub fn subdomain_box(
 }
 
 /// libMesh's bounding-box test: only the directions with a finite extent of the mesh count.
-fn in_box(p: &Point, lo: &Point, hi: &Point) -> bool {
+pub fn in_box(p: &Point, lo: &Point, hi: &Point) -> bool {
     (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k])
 }
 
@@ -103,30 +115,13 @@ pub fn second_order(m: &Mesh) -> Mesh {
             Quad4 => Quad9,
             Tet4 => Tet10,
             Hex8 => Hex27,
+            Prism6 => Prism18,
+            Pyramid5 => Pyramid14,
             t => t,
         };
         let mut nodes = m.elem(e).to_vec();
-        let n = t.n_vertices();
         for i in nodes.len()..t.n_nodes() {
-            // the vertices whose mean is the new node
-            let r = t.node_ref(i);
-            let simplex = matches!(t, Tri6 | Tet10);
-            let on: Vec<usize> = if simplex {
-                (0..n * n)
-                    .map(|k| [k / n, k % n])
-                    .find(|[a, b]| {
-                        let (p, q) = (t.node_ref(*a), t.node_ref(*b));
-                        a < b && (0..3).all(|k| (p[k] + q[k] - 2.0 * r[k]).abs() < 1e-12)
-                    })
-                    .map_or(Vec::new(), |v| v.to_vec())
-            } else {
-                (0..n)
-                    .filter(|&v| {
-                        let p = t.node_ref(v);
-                        (0..t.dim()).all(|k| r[k] == 0.0 || r[k] == p[k])
-                    })
-                    .collect()
-            };
+            let on: Vec<usize> = t.vertices_around(i).collect();
             let mut key: Vec<u32> = on.iter().map(|&v| nodes[v]).collect();
             key.sort_unstable();
             let next = out.nodes.len() as u32;
@@ -154,6 +149,7 @@ pub fn second_order(m: &Mesh) -> Mesh {
     for (e, nodes) in lists.iter().enumerate() {
         fresh.add_elem(out.types[e], nodes, m.subdomain[e]);
     }
+    fresh.integers = out.integers;
     fresh
 }
 
@@ -166,6 +162,7 @@ pub fn reduce(m: &Mesh, to: impl Fn(crate::ElemType) -> crate::ElemType) -> Mesh
         let t = to(m.types[e]);
         out.add_elem(t, &m.elem(e)[..t.n_nodes()], m.subdomain[e]);
     }
+    out.integers.clone_from(&m.integers);
     out.side_sets.clone_from(&m.side_sets);
     out.node_sets.clone_from(&m.node_sets);
     out.joined.clone_from(&m.joined);

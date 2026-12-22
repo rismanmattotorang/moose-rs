@@ -85,7 +85,7 @@ impl Surface {
             [0.0, 0.0, 1.0]
         };
         Self {
-            kind: t.side_type(),
+            kind: t.side_type(side),
             coords: nodes.iter().map(|&n| at(n)).collect(),
             nodes,
             out_of_plane,
@@ -586,7 +586,7 @@ impl Contact {
     /// Nodes of the side whose Lagrange functions of some order do not vanish there, with the
     /// values of these functions.
     pub fn weights(&self, mesh: &Mesh, fe: FeType) -> Vec<(u32, f64)> {
-        let t = mesh.types[self.elem].side_type();
+        let t = mesh.types[self.elem].side_type(self.side);
         let nodes = mesh.side_nodes(self.elem, self.side);
         if t.dim() == 0 {
             return vec![(nodes[0], 1.0)];

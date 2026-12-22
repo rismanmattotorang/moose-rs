@@ -416,6 +416,7 @@ fn transfer(b: &mut Build) -> Result<Box<dyn WeakObj>> {
 }
 
 /// `GapPerfectConductance`: a penalty on the jump, (test, p (T - T_beyond)).
+/// Upstream leaves out the test function, so that its penalty also acts on nodes away from the gap.
 struct Perfect(Coupled, Coupled, f64);
 impl Weak for Perfect {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {

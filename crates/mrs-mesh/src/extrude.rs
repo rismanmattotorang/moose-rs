@@ -2,7 +2,7 @@
 // Derived from MOOSE and libMesh at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
 // Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
 
-//! Extrusion of lines into quadrilaterals and of quadrilaterals into hexahedra, after libMesh's
+//! Extrusion of lines, triangles and quadrilaterals, after libMesh's
 //! `MeshTools::Generation::build_extrusion` and MOOSE's `AdvancedExtruderGenerator`.
 
 use crate::ElemType::{self, *};
@@ -17,7 +17,7 @@ pub struct Layers<'a> {
     pub block: &'a dyn Fn(usize, i32) -> i32,
     /// Boundary of a side in a layer, from its layer and its number in the section.
     pub boundary: &'a dyn Fn(usize, i32) -> i32,
-    /// Turn over hexahedra of negative volume.
+    /// Turn over elements of negative volume.
     pub flip: bool,
 }
 
@@ -71,6 +71,13 @@ fn column(t: ElemType) -> Option<(ElemType, Vec<(u8, usize)>)> {
                 (2, 1),
             ],
         ),
+        Tri3 => (Prism6, row(0, 3, 0).chain(row(0, 3, 2)).collect()),
+        Tri6 => {
+            let corners = row(0, 3, 0).chain(row(0, 3, 2));
+            let edges = row(3, 6, 0).chain(row(0, 3, 1)).chain(row(3, 6, 2));
+            let all = corners.chain(edges).chain(row(3, 6, 1));
+            (Prism18, all.collect())
+        }
         Quad4 => (Hex8, row(0, 4, 0).chain(row(0, 4, 2)).collect()),
         Quad8 | Quad9 => {
             let corners = row(0, 4, 0).chain(row(0, 4, 2));
@@ -108,15 +115,21 @@ pub fn extrude(m: &Mesh, layers: &Layers) -> Result<Extruded, ElemType> {
                 on[n as usize] + (layer * order + k * order / 2) as u32 * count
             };
             let mut conn: Vec<u32> = nodes.iter().map(|&n| at(n, false)).collect();
-            let turned = layers.flip && new.dim() == 3 && inverted(&out.nodes, &conn);
+            let turned =
+                layers.flip && new.dim() == 3 && inverted(&out.nodes, &conn, t.n_vertices());
             if turned {
                 conn = nodes.iter().map(|&n| at(n, true)).collect();
             }
             out.add_elem(new, &conn, (layers.block)(layer, m.subdomain[e]));
-            let top = if new.dim() == 3 { 5 } else { 2 };
+            let top = match new.dim() {
+                3 => t.n_vertices() as u8 + 1,
+                _ => 2,
+            };
             ends.push(if turned { [top, 0] } else { [0, top] });
         }
     }
+    let sections = (0..n_layers).flat_map(|_| 0..m.n_elems());
+    out.inherit(m, 0, sections);
     for layer in 0..n_layers {
         for (&id, set) in &m.side_sets {
             let to = out
@@ -159,16 +172,21 @@ pub fn extrude(m: &Mesh, layers: &Layers) -> Result<Extruded, ElemType> {
     })
 }
 
-/// Whether the upper face of a hexahedron lies below the lower one.
-fn inverted(x: &[Point], conn: &[u32]) -> bool {
+/// Whether the upper face of a hexahedron or prism, with this number of corners, lies below the lower one.
+fn inverted(x: &[Point], conn: &[u32], corners: usize) -> bool {
     let at = |i: usize| x[conn[i] as usize];
     let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|k| a[k] - b[k]) };
-    let (a, b) = (sub(at(2), at(0)), sub(at(3), at(1)));
+    let (a, b) = if corners == 4 {
+        (sub(at(2), at(0)), sub(at(3), at(1)))
+    } else {
+        (sub(at(1), at(0)), sub(at(2), at(0)))
+    };
     let n = [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ];
-    let up: Point = std::array::from_fn(|k| (0..4).map(|i| at(i + 4)[k] - at(i)[k]).sum());
+    let up: Point =
+        std::array::from_fn(|k| (0..corners).map(|i| at(i + corners)[k] - at(i)[k]).sum());
     (0..3).map(|k| n[k] * up[k]).sum::<f64>() < 0.0
 }

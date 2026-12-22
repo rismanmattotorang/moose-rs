@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub fn append(m: &mut Mesh, other: &Mesh, blocks: i32, boundaries: i32) {
     let (nodes, elems) = (m.n_nodes() as u32, m.n_elems() as u32);
     m.dim = m.dim.max(other.dim);
+    m.keeps_numbers &= other.keeps_numbers;
     m.nodes.extend(&other.nodes);
     for e in 0..other.n_elems() {
         let conn: Vec<u32> = other.elem(e).iter().map(|n| n + nodes).collect();
         m.add_elem(other.types[e], &conn, other.subdomain[e] + blocks);
     }
+    m.inherit(other, elems as usize, 0..other.n_elems());
     for (id, set) in &other.side_sets {
         let to = m.side_sets.entry(id + boundaries).or_default();
         to.extend(set.iter().map(|(e, s)| (e + elems, *s)));
@@ -63,6 +65,7 @@ pub fn delete_elements(m: &Mesh, gone: &[bool], cut: Option<(i32, &str)>) -> Mes
         out.add_elem(m.types[e], &conn, m.subdomain[e]);
         out.dim = out.dim.max(m.types[e].dim());
     }
+    out.inherit(m, 0, (0..m.n_elems()).filter(|&e| !gone[e]));
     for (&id, set) in &m.side_sets {
         let left: Vec<_> = (set.iter().map(|&(e, s)| (elem[e as usize], s)))
             .filter(|(e, _)| *e != u32::MAX)

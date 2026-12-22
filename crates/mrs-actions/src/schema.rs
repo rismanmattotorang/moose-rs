@@ -146,7 +146,13 @@ pub fn ported_classes() -> Vec<&'static str> {
         .chain(crate::extruding::CLASSES)
         .chain(crate::reshaping::CLASSES)
         .chain(crate::quadrilateral::CLASSES)
-        .chain([crate::radiation::PATCHES, crate::spline::CLASS])
+        .chain(crate::numbering::CLASSES)
+        .chain(crate::splitting::CLASSES)
+        .chain([
+            crate::radiation::PATCHES,
+            crate::spline::CLASS,
+            crate::diagnostics::CLASS,
+        ])
         .chain(crate::metadata::CLASSES)
         .collect();
     v.extend(crate::run::CLASSES);

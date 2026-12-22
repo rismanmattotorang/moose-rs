@@ -13,6 +13,7 @@ mod chain;
 mod contact;
 mod control;
 mod convergence;
+mod diagnostics;
 mod extruding;
 mod generators;
 pub mod graph;
@@ -21,6 +22,7 @@ mod joining;
 mod matout;
 mod mesh;
 mod metadata;
+mod numbering;
 mod objects;
 mod periodic;
 mod properties;
@@ -31,6 +33,7 @@ mod reshaping;
 mod run;
 mod schema;
 mod spline;
+mod splitting;
 mod steppers;
 mod tags;
 
@@ -428,12 +431,17 @@ pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) 
         let text = format!("writing the mesh to '{}' is not ported yet", path.display());
         return Err(Error::not_ported(text));
     }
-    let (x, order) = mrs_io::Exodus::from_mesh(&mesh);
+    let (mut x, order) = mrs_io::Exodus::from_mesh(&mesh);
     if order.len() != mesh.n_elems() {
         let text = "Exodus output of blocks with mixed element types is not ported yet";
         return Err(Error::not_ported(text));
     }
-    mrs_io::Writer::create(&path, &x, &[])?;
+    let ids = numbering::written(&r, &mesh, options.error_on_warning)?;
+    x.results.elem_names = (ids.iter().map(|&k| mesh.integers[k].0.clone())).collect();
+    let mut writer = mrs_io::Writer::create(&path, &x, &[])?;
+    if !ids.is_empty() {
+        numbering::write(&mut writer, &x, &order, &mesh, &ids)?;
+    }
     Ok(format!(
         " Mesh Information:\n  elem_dimensions()={{{}}}\n  n_nodes()={}\n  n_elem()={}\n  n_subdomains()={}\n",
         mesh.dim,
@@ -494,6 +502,7 @@ pub fn build(
     let mut inline = Vec::new();
     let (solution, fields) = variables(&r, &mesh, "Variables", &mut inline)?;
     let (mut aux, aux_fields) = variables(&r, &mesh, "AuxVariables", &mut inline)?;
+    numbering::show(&r, &mesh, &solution, &mut aux, &mut inline)?;
     if let Some(v) = aux
         .iter()
         .find(|v| solution.iter().any(|s| s.name == v.name))
@@ -638,6 +647,11 @@ pub fn build(
         tags: r.tags.clone(),
         ..Env::default()
     };
+    let blocks = mesh.subdomain.iter().map(|&b| b as u64).collect();
+    env.ids = (mesh.integers.iter().cloned())
+        .chain([("subdomain_id".to_string(), blocks)])
+        .map(|(n, ids)| (n, Arc::new(ids)))
+        .collect();
     env.blocks = (mesh.subdomain.iter())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()

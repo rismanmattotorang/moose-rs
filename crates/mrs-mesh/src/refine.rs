@@ -23,13 +23,17 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
             sides_of.entry(s).or_default().push(id);
         }
     }
+    let mut parents = Vec::new();
     // A new node is identified by the parent nodes that define its position, with weights.
     // This needs no distance tolerance and keeps coincident nodes of separate parts apart.
     let mut known: HashMap<Vec<(u32, i64)>, u32> = HashMap::new();
     for e in 0..m.n_elems() {
         let t = m.types[e];
         let parent = m.elem(e);
-        for child in children(t)? {
+        let corners: Vec<Point> = (parent[..t.n_vertices()].iter())
+            .map(|&n| m.nodes[n as usize])
+            .collect();
+        for child in children(t, &corners)? {
             let mut nodes = Vec::with_capacity(t.n_nodes());
             let refs: Vec<[f64; 3]> = (0..t.n_nodes()).map(|i| child.map(t.node_ref(i))).collect();
             for r in &refs {
@@ -52,6 +56,7 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
             }
             let new = out.n_elems() as u32;
             out.add_elem(t, &nodes, m.subdomain[e]);
+            parents.push(e);
             // sides of the child inside sides of the parent
             for s in 0..t.n_sides() {
                 for big in 0..t.n_sides() {
@@ -72,6 +77,7 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
             }
         }
     }
+    out.inherit(m, 0, parents.into_iter());
     // node sets: the old nodes, and those of refined sides
     for (&id, set) in &m.node_sets {
         let new = set
@@ -105,7 +111,57 @@ impl Child {
     }
 }
 
-fn children(t: ElemType) -> Result<Vec<Child>> {
+/// Corners of the children of a tetrahedron as middles of two of its corners (`_embedding_matrix`).
+const TETS: [[[usize; 2]; 4]; 8] = [
+    [[0, 0], [0, 1], [0, 2], [0, 3]],
+    [[0, 1], [1, 1], [1, 2], [1, 3]],
+    [[0, 2], [1, 2], [2, 2], [2, 3]],
+    [[0, 3], [1, 3], [2, 3], [3, 3]],
+    [[0, 1], [1, 3], [0, 2], [0, 3]],
+    [[0, 1], [1, 2], [0, 2], [1, 3]],
+    [[0, 2], [1, 2], [2, 3], [1, 3]],
+    [[0, 2], [1, 3], [2, 3], [0, 3]],
+];
+
+/// The four corner tetrahedra, and the four around the shortest diagonal of the rest.
+fn tetrahedra(x: &[Point]) -> Vec<Child> {
+    let length = |a: usize, b: usize, c: usize, d: usize| -> f64 {
+        (0..3)
+            .map(|k| (x[a][k] + x[b][k] - x[c][k] - x[d][k]).powi(2))
+            .sum()
+    };
+    let diagonals = [length(0, 2, 1, 3), length(0, 3, 1, 2), length(0, 1, 2, 3)];
+    let mut turn = 0;
+    for k in 1..3 {
+        if diagonals[k] < diagonals[turn] {
+            turn = k;
+        }
+    }
+    (TETS.iter().enumerate())
+        .map(|(i, rows)| {
+            let turn = if i > 3 { turn } else { 0 };
+            let corner = |j: usize| -> Point {
+                let row = rows[if j < 3 { (j + turn) % 3 } else { 3 }];
+                let mut p = [0.0; 3];
+                for v in row {
+                    let v = if v < 3 { (v + 3 - turn) % 3 } else { 3 };
+                    if v > 0 {
+                        p[v - 1] += 0.5;
+                    }
+                }
+                p
+            };
+            let offset = corner(0);
+            let axes = std::array::from_fn(|k| {
+                let p = corner(k + 1);
+                std::array::from_fn(|c| p[c] - offset[c])
+            });
+            Child { offset, axes }
+        })
+        .collect()
+}
+
+fn children(t: ElemType, corners: &[Point]) -> Result<Vec<Child>> {
     match t.linear() {
         ElemType::Edge2 | ElemType::Quad4 | ElemType::Hex8 => {
             let d = t.dim();
@@ -134,6 +190,20 @@ fn children(t: ElemType) -> Result<Vec<Child>> {
                 axes: [[0.0, 0.5, 0.0], [-0.5, 0.5, 0.0], [0.0; 3]],
             },
         ]),
+        ElemType::Tet4 => Ok(tetrahedra(corners)),
+        // the children of the triangle below and above
+        ElemType::Prism6 => {
+            let flat = children(ElemType::Tri3, corners)?;
+            Ok([-0.5, 0.5]
+                .iter()
+                .flat_map(|&z| {
+                    flat.iter().map(move |c| Child {
+                        offset: [c.offset[0], c.offset[1], z],
+                        axes: [c.axes[0], c.axes[1], [0.0, 0.0, 0.5]],
+                    })
+                })
+                .collect())
+        }
         _ => Err(Error::not_ported(format!(
             "refinement of {t:?} elements is not ported yet"
         ))),
@@ -151,6 +221,14 @@ fn on_side(t: ElemType, s: usize, r: [f64; 3]) -> bool {
         // the side joins v0 and v1
         let cross = (v[1][0] - v[0][0]) * (r[1] - v[0][1]) - (v[1][1] - v[0][1]) * (r[0] - v[0][0]);
         return cross.abs() < 1e-12;
+    }
+    if matches!(t.linear(), ElemType::Tet4 | ElemType::Prism6) {
+        // the plane through the first three vertices
+        let d = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| p[k] - v[0][k]) };
+        let (a, b, c) = (d(v[1]), d(v[2]), d(r));
+        let volume = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        return volume.abs() < 1e-12;
     }
     // sides of edges, quadrilaterals and hexahedra have one constant coordinate
     (0..t.dim()).any(|k| v.iter().all(|p| p[k] == v[0][k]) && (r[k] - v[0][k]).abs() < 1e-12)

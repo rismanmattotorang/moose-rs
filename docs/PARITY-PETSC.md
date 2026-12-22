@@ -8,7 +8,7 @@ MPI, optional libraries, or a test that did not pass.
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | actions | 11 | 0 | 11 | 0 | 22 |
-| auxkernels | 67 | 0 | 88 | 14 | 169 |
+| auxkernels | 70 | 0 | 85 | 14 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
 | bcs | 77 | 0 | 31 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
@@ -29,10 +29,10 @@ MPI, optional libraries, or a test that did not pass.
 | interfaces | 1 | 0 | 51 | 7 | 59 |
 | kernels | 155 | 2 | 85 | 20 | 262 |
 | materials | 133 | 0 | 116 | 17 | 266 |
-| mesh | 43 | 0 | 66 | 33 | 142 |
-| meshgenerators | 417 | 0 | 386 | 78 | 881 |
+| mesh | 55 | 0 | 54 | 33 | 142 |
+| meshgenerators | 533 | 0 | 270 | 78 | 881 |
 | misc | 124 | 2 | 134 | 70 | 330 |
-| modules/heat_transfer | 153 | 2 | 110 | 46 | 311 |
+| modules/heat_transfer | 158 | 2 | 105 | 46 | 311 |
 | nodalkernels | 17 | 0 | 13 | 1 | 31 |
 | outputs | 105 | 0 | 137 | 52 | 294 |
 | parser | 18 | 0 | 20 | 4 | 42 |
@@ -52,8 +52,8 @@ MPI, optional libraries, or a test that did not pass.
 | userobjects | 74 | 0 | 128 | 19 | 221 |
 | utils | 2 | 0 | 20 | 20 | 42 |
 | variables | 14 | 0 | 52 | 3 | 69 |
-| vectorpostprocessors | 66 | 0 | 35 | 13 | 114 |
-| **Total** | **2216** | **10** | **1983** | **629** | **4838** |
+| vectorpostprocessors | 77 | 0 | 24 | 13 | 114 |
+| **Total** | **2363** | **10** | **1836** | **629** | **4838** |
 
 ## Known failures
 

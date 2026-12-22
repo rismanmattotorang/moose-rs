@@ -238,7 +238,7 @@ pub fn smooth(m: &mut Mesh, iterations: usize) {
                 on.iter().for_each(|&n| fixed[n as usize] = true);
             }
             if other.is_none_or(|o| e as u32 > o) {
-                let n = m.types[e].side_type().n_vertices();
+                let n = m.types[e].side_type(s).n_vertices();
                 for k in 0..if n > 2 { n } else { 1 } {
                     let (a, b) = (on[k], on[(k + 1) % n]);
                     edges[a as usize].push(b);

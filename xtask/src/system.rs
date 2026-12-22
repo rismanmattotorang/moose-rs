@@ -14,6 +14,10 @@ const LIMIT: f64 = 1e-12;
 /// the map, so its shape functions that vanish there have values of the order of the rounding.
 const ZERO: f64 = 1e-14;
 
+/// Largest accepted difference of derivatives across gaps, relative to the largest of them. Here
+/// they are the action of the terms at gaps, which the program takes by differences.
+const ACROSS: f64 = 1e-6;
+
 type Entries = HashMap<(u32, u32), f64>;
 
 /// First matrix or vector in a PETSc binary file; vectors use column 0.
@@ -116,6 +120,47 @@ fn worst(
     top
 }
 
+/// Compares the derivatives across gaps and takes them out of the matrix of MOOSE. Those between
+/// unknowns that are coupled within the elements too are subtracted, and checked with the rest.
+/// The flag tells whether MOOSE leaves some out, which is not a difference.
+fn beyond(
+    across: &Entries,
+    ours: &HashMap<(u32, u32), (f64, f64)>,
+    theirs: &mut Entries,
+) -> Option<(f64, String, bool)> {
+    if across.is_empty() {
+        return None;
+    }
+    let largest = across.values().fold(0.0, |m: f64, v| m.max(v.abs()));
+    let mut top = (0.0, String::new());
+    let mut lacks = false;
+    let mut keys: Vec<(u32, u32)> = across.keys().copied().collect();
+    let only = |k: &&(u32, u32)| !ours.contains_key(k) && !across.contains_key(k);
+    keys.extend(theirs.keys().filter(only));
+    for k in keys {
+        let near = ours.get(&k).map(|v| v.0);
+        let b = theirs.remove(&k).unwrap_or(0.0);
+        let a = across.get(&k).copied().unwrap_or(0.0) + near.unwrap_or(0.0);
+        let q = (a - b).abs() / largest;
+        // what is left of a large entry of the elements has its rounding
+        let none = (b - near.unwrap_or(0.0)).abs() <= ACROSS * largest + LIMIT * b.abs();
+        if q > ACROSS && none {
+            lacks = true;
+            if let Some(near) = near {
+                theirs.insert(k, near);
+            }
+            continue;
+        }
+        if q > top.0 || q.is_nan() {
+            top = (q, format!("({}, {}): {a:e} here, {b:e} in MOOSE", k.0, k.1));
+        }
+        if let Some(near) = near {
+            theirs.insert(k, near);
+        }
+    }
+    Some((top.0, top.1, lacks))
+}
+
 fn norms(text: &str) -> Vec<f64> {
     text.lines()
         .filter_map(|l| l.split_once(" Nonlinear |R| = "))
@@ -135,6 +180,7 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
     let (mut same, mut history, mut seen) = (0, 0, Vec::new());
     let (mut differ, mut skipped, mut other) = (Vec::new(), Vec::new(), Vec::new());
     let (mut top, mut zeros) = (0.0f64, 0);
+    let (mut gaps, mut left, mut beyond) = (0, 0, Vec::new());
     for dir in dirs {
         let text = std::fs::read_to_string(root().join(format!(
             "target/reports/{}.json",
@@ -162,6 +208,14 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
             if !to.is_dir() {
                 std::fs::create_dir_all(to.parent().unwrap_or(&work))?;
                 crate::run(Command::new("cp").arg("-R").arg(&from).arg(&to))?;
+                // some inputs include a file of the directory above
+                let above = from.parent().unwrap_or(&from).read_dir()?;
+                for f in above.flatten().map(|f| f.path()) {
+                    if f.extension().is_some_and(|e| e == "i") {
+                        let name = f.file_name().unwrap_or_default();
+                        std::fs::copy(&f, to.with_file_name(name))?;
+                    }
+                }
             }
             let input = c.get("input").unwrap_or("").trim().to_string();
             match one(
@@ -179,7 +233,15 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
                     j,
                     norms,
                     rounding,
+                    gap,
                 } => {
+                    if let Some((q, at, lacks)) = gap {
+                        gaps += 1;
+                        left += usize::from(lacks);
+                        if q > ACROSS {
+                            beyond.push(format!("{name}: {q:.1e} at {at}"));
+                        }
+                    }
                     let q = r.0.max(j.0);
                     if q <= LIMIT {
                         same += 1;
@@ -203,11 +265,16 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
     }
     for (what, l) in [
         ("DIFFERENT", &differ),
+        ("ACROSS", &beyond),
         ("HISTORY", &other),
         ("skipped", &skipped),
     ] {
         l.iter().for_each(|d| println!("{what} {d}"));
     }
+    println!(
+        "{} of {gaps} systems with gaps agree there within {ACROSS:e} of the largest derivative, except that MOOSE leaves out derivatives in {left}",
+        gaps - beyond.len()
+    );
     println!(
         "{same} of {} first systems agree within {LIMIT:e} of the summand scale (largest {top:.1e}), \
          {zeros} of them with entries that are zero here and below {ZERO:e} of the largest summand in MOOSE; \
@@ -243,6 +310,8 @@ enum Outcome {
         /// Difference of the residual norms over the iterations, if any.
         norms: Option<String>,
         rounding: bool,
+        /// Largest difference of the derivatives across gaps, if there are any.
+        gap: Option<(f64, String, bool)>,
     },
     Skipped(String),
 }
@@ -270,11 +339,19 @@ fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> R
         .current_dir(dir)
         .args(&common)
         .args(["--allow-unused", "--dump-system", "ours.txt"])
+        // scaled rows would hide which entry differs, and the factors come from the Jacobian
+        .arg("Executioner/automatic_scaling=false")
         .output()?;
     if !files[0].exists() {
         return Ok(Outcome::Skipped("no solve".into()));
     }
     let mut m = Command::new(moose);
+    // the build of PETSc with all direct solvers, see scripts/oracle-build.sh
+    let full = root().join("oracle/moose/petsc/arch-full/lib");
+    if full.is_dir() {
+        m.env("DYLD_LIBRARY_PATH", &full)
+            .env("LD_LIBRARY_PATH", &full);
+    }
     m.current_dir(dir).args(&common).args([
         "--allow-unused",
         "Executioner/solve_type=NEWTON",
@@ -296,11 +373,20 @@ fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> R
     if !files[1].exists() || !files[2].exists() {
         return Ok(Outcome::Skipped("MOOSE did not write a system".into()));
     }
+    if std::fs::metadata(&files[1])?.len() == 0 {
+        let why = String::from_utf8_lossy(&b.stderr);
+        let why = why.lines().find(|l| !l.trim().is_empty());
+        let why = why.unwrap_or("MOOSE has no system to solve");
+        return Ok(Outcome::Skipped(why.to_string()));
+    }
     let (mut r, mut j) = (HashMap::new(), HashMap::new());
+    let mut across = Entries::new();
     for l in std::fs::read_to_string(&files[0])?.lines() {
         let w: Vec<&str> = l.split(' ').collect();
         if w[0] == "r" {
             r.insert((w[1].parse()?, 0), (w[2].parse()?, w[3].parse()?));
+        } else if w[0] == "c" {
+            across.insert((w[1].parse()?, w[2].parse()?), w[3].parse::<f64>()?);
         } else {
             j.insert(
                 (w[1].parse()?, w[2].parse()?),
@@ -323,8 +409,10 @@ fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> R
     if r2.len() > r.len() {
         condense(&mut r2, &mut j2);
     }
+    let gap = beyond(&across, &j, &mut j2);
     let mut rounding = false;
     Ok(Outcome::Compared {
+        gap,
         r: worst(&r, &r2, &mut rounding),
         j: worst(&j, &j2, &mut rounding),
         norms: diff,

@@ -48,7 +48,7 @@ impl Table {
     }
 
     pub fn side(t: ElemType, s: usize, order: usize) -> Self {
-        let st = t.side_type().linear();
+        let st = t.side_type(s).linear();
         let v: Vec<Point> = t
             .side_vertices(s)
             .iter()
@@ -245,8 +245,12 @@ pub fn eval_at(fe: FeType, t: ElemType, coords: &[Point], r: [f64; 3]) -> Vec<(f
 /// Reference coordinates of `p` if the element contains it (within `tol` in reference space).
 pub fn inverse_map(t: ElemType, coords: &[Point], p: Point, tol: f64) -> Option<[f64; 3]> {
     let d = t.dim();
-    let simplex = matches!(t.linear(), ElemType::Tri3 | ElemType::Tet4);
-    let mut r = if simplex { [0.25; 3] } else { [0.0; 3] };
+    let mut r = match t.linear() {
+        ElemType::Tri3 | ElemType::Tet4 => [0.25; 3],
+        ElemType::Prism6 => [0.25, 0.25, 0.0],
+        ElemType::Pyramid5 => [0.0, 0.0, 0.25],
+        _ => [0.0; 3],
+    };
     r[d..].fill(0.0);
     let mut done = false;
     for _ in 0..30 {
@@ -276,10 +280,12 @@ pub fn inverse_map(t: ElemType, coords: &[Point], p: Point, tol: f64) -> Option<
             return None;
         }
     }
-    let inside = if simplex {
-        r[..d].iter().all(|&x| x >= -tol) && r[..d].iter().sum::<f64>() <= 1.0 + tol
-    } else {
-        r[..d].iter().all(|x| x.abs() <= 1.0 + tol)
+    let simplex = |r: &[f64]| r.iter().all(|&x| x >= -tol) && r.iter().sum::<f64>() <= 1.0 + tol;
+    let inside = match t.linear() {
+        ElemType::Tri3 | ElemType::Tet4 => simplex(&r[..d]),
+        ElemType::Prism6 => simplex(&r[..2]) && r[2].abs() <= 1.0 + tol,
+        ElemType::Pyramid5 => r[2] >= -tol && r[..2].iter().all(|x| x.abs() + r[2] <= 1.0 + tol),
+        _ => r[..d].iter().all(|x| x.abs() <= 1.0 + tol),
     };
     (done && inside).then_some(r)
 }
@@ -294,7 +300,8 @@ mod tests {
     fn divergence_theorem() {
         use ElemType::*;
         for t in [
-            Edge2, Edge3, Tri3, Tri6, Quad4, Quad8, Quad9, Hex8, Hex20, Hex27,
+            Edge2, Edge3, Tri3, Tri6, Quad4, Quad8, Quad9, Hex8, Hex20, Hex27, Tet4, Tet10, Prism6,
+            Prism15, Prism18, Pyramid5, Pyramid13, Pyramid14,
         ] {
             let d = t.dim();
             let b = Box3 {

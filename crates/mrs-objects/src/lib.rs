@@ -22,6 +22,7 @@ mod functions;
 mod functors;
 mod gap;
 mod ics;
+mod ids;
 mod kernels;
 mod layered;
 mod materials;
@@ -157,7 +158,8 @@ pub struct Qp<'a, T> {
     pub size: f64,
     /// Results of the searches across gaps, see [`Build::gap`]; empty where none starts.
     pub gaps: &'a [Option<Across>],
-    /// Block of the element; no block at nodes.
+    /// The element and its block; at nodes there is neither.
+    pub elem: u32,
     pub block: i32,
 }
 impl<'a, T> Qp<'a, T> {
@@ -173,6 +175,7 @@ impl<'a, T> Qp<'a, T> {
             past: [&[]; 2],
             size: 0.0,
             gaps: &[],
+            elem: u32::MAX,
             block: i32::MIN,
         }
     }
@@ -396,6 +399,7 @@ impl<T: Scalar> QpBatch<T> {
             },
             past: [0, 1].map(|k| &self.past[k][q * self.n_past..(q + 1) * self.n_past]),
             size: self.size,
+            elem: self.site.elem,
             block: self.site.block,
             gaps: {
                 let n = self.gaps.len() / self.p.len().max(1);

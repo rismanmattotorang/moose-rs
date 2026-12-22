@@ -17,21 +17,26 @@ mod generate;
 mod modify;
 mod refine;
 mod sides;
+mod split;
 mod stitch;
 
 pub use ball::ball;
 pub use combine::*;
 pub use disc::{Disc, quarter_disc};
-pub use elem::ElemType;
+pub use elem::{ElemType, PRISM_NODES};
 pub use extrude::{Extruded, Layers, extrude, section_order, wall};
 pub use generate::{Box3, generate, rectilinear};
 pub use modify::*;
 pub use refine::refine;
 pub use sides::{SideFilter, outward_normal};
+pub use split::{
+    Cut, LineCut, Suffixes, all_tets, blocks_fit, cut, cut_by_line, move_to_line, simplices,
+    transition,
+};
 pub use stitch::{Stitch, renumber_boundary, smooth, stitch, stitch_row};
 
 use mrs_core::{Error, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Point = [f64; 3];
 
@@ -48,6 +53,8 @@ pub struct Mesh {
     pub offsets: Vec<u32>,
     pub conn: Vec<u32>,
     pub subdomain: Vec<i32>,
+    /// Further numbers of the elements, by name; an element without one has [`NO_ID`].
+    pub integers: Vec<(String, Vec<u64>)>,
     pub side_sets: BTreeMap<i32, Vec<(u32, u8)>>,
     pub node_sets: BTreeMap<i32, Vec<u32>>,
     pub block_names: BTreeMap<i32, String>,
@@ -59,10 +66,27 @@ pub struct Mesh {
     /// Numbers of the nodes in the file they come from; without meaning once nodes are added
     /// or removed.
     pub file_numbers: Vec<u32>,
-    /// Set by `allow_renumbering = false`.
+    /// Set by `allow_renumbering = false`, and by generators that give their nodes numbers.
     pub keeps_numbers: bool,
     /// Data that generators attach, by name: its type and its value as text.
     pub data: BTreeMap<String, (String, String)>,
+}
+
+/// The number of an element that has none.
+pub const NO_ID: u64 = u64::MAX;
+
+/// Numbers the different combinations of the named numbers in ascending order, for the elements
+/// that take part, and lists them (`MooseMeshUtils::getExtraIDUniqueCombinationMap`).
+pub fn combinations(columns: &[&[u64]], part: &[bool]) -> (Vec<Option<usize>>, Vec<Vec<u64>>) {
+    let key = |e: usize| -> Vec<u64> { columns.iter().map(|c| c[e]).collect() };
+    let inside = || (0..part.len()).filter(|&e| part[e]);
+    let all: BTreeSet<Vec<u64>> = inside().map(key).collect();
+    let all: Vec<Vec<u64>> = all.into_iter().collect();
+    let mut out = vec![None; part.len()];
+    for e in inside() {
+        out[e] = all.binary_search(&key(e)).ok();
+    }
+    (out, all)
 }
 
 impl Mesh {
@@ -87,6 +111,32 @@ impl Mesh {
         self.conn.extend_from_slice(nodes);
         self.offsets.push(self.conn.len() as u32);
         self.subdomain.push(subdomain);
+        self.integers.iter_mut().for_each(|c| c.1.push(NO_ID));
+    }
+    /// Place of the further numbers of this name.
+    pub fn integer(&self, name: &str) -> Option<usize> {
+        self.integers.iter().position(|c| c.0 == name)
+    }
+    /// The same, adding them if they are missing.
+    pub fn add_integer(&mut self, name: &str) -> usize {
+        self.integer(name).unwrap_or_else(|| {
+            let none = vec![NO_ID; self.n_elems()];
+            self.integers.push((name.to_string(), none));
+            self.integers.len() - 1
+        })
+    }
+    /// Gives the elements from `first` on the further numbers of their `parents` in `from`.
+    pub fn inherit(&mut self, from: &Self, first: usize, parents: impl Iterator<Item = usize>) {
+        if from.integers.is_empty() {
+            return;
+        }
+        let parents: Vec<usize> = parents.collect();
+        for (name, ids) in &from.integers {
+            let k = self.add_integer(name);
+            for (to, &p) in self.integers[k].1[first..].iter_mut().zip(&parents) {
+                *to = ids[p];
+            }
+        }
     }
     /// Average of the vertices of an element.
     pub fn centroid(&self, e: usize) -> Point {

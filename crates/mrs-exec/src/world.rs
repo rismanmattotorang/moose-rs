@@ -139,7 +139,7 @@ impl World for View<'_> {
         let nodes = mesh.side_nodes(e, side);
         let c: Vec<Point> = nodes.iter().map(|&n| mesh.nodes[n as usize]).collect();
         // libMesh's tolerance for a point of an element
-        inverse_map(mesh.types[e].side_type(), &c, p, 1e-6).is_some()
+        inverse_map(mesh.types[e].side_type(side), &c, p, 1e-6).is_some()
     }
     fn warn(&self, text: &str) -> Result<()> {
         self.p.warn(text)

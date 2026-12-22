@@ -4,11 +4,10 @@
 
 //! The `[Mesh]` block: mesh types and mesh generators.
 
-use crate::generators::{
-    self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
-};
+use crate::generators::{self, assign, by_normal, choosing, external, filter, on_boundaries};
 use crate::{
-    Reader, extruding, graph, joining, metadata, quadrilateral, radiation, reshaping, spline,
+    Reader, diagnostics, extruding, graph, joining, metadata, numbering, quadrilateral, radiation,
+    reshaping, spline, splitting,
 };
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
@@ -147,7 +146,11 @@ fn file() -> InputParameters {
     InputParameters::new()
         .req("file", Ty::Str, "The name of the mesh file to read")
         .ignored(&["skip_partitioning", "clear_spline_nodes"])
-        .unported(&["exodus_extra_element_integers"])
+        .opt(
+            "exodus_extra_element_integers",
+            Ty::Strs,
+            "The variable names in the mesh file for loading extra element integers",
+        )
 }
 
 pub(crate) fn input() -> InputParameters {
@@ -203,7 +206,8 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 "This offset is added to the generated boundary IDs",
             )
             .ignored(&["show_info", "save_with_name"])
-            .unported(&["extra_element_integers", "output", "boundary_names"]),
+            .opt("extra_element_integers", Ty::Strs, "Names of extra element integers")
+            .unported(&["output", "boundary_names"]),
         "FileMeshGenerator" => file()
             .def(
                 "use_for_exodus_restart",
@@ -259,8 +263,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Str,
                 "Subdomain name to set for inside/outside the bounding box",
             )
-            .unported(&["integer_name", "restricted_subdomains"]),
-        "ParsedSubdomainMeshGenerator" => input()
+            .opt("restricted_subdomains", Ty::Strs, "Only reset subdomain ID for given subdomains within the bounding box")
+            .opt("integer_name", Ty::Str, "Element integer to be assigned (default to subdomain ID)"),
+        "ParsedSubdomainMeshGenerator" => numbering::with_ids(input())
             .req(
                 "combinatorial_geometry",
                 Ty::Str,
@@ -296,7 +301,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Strs,
                 "Subdomains that may change subdomain/block",
             )
-            .unported(&["excluded_subdomain_ids", "extra_element_integer_names"]),
+            .unported(&["excluded_subdomain_ids"]),
         "SideSetsBetweenSubdomainsGenerator" => by_normal(on_boundaries(choosing(input())))
             .req(
                 "primary_block",
@@ -384,6 +389,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .or_else(|| radiation::schema(class))
             .or_else(|| reshaping::schema(class))
             .or_else(|| quadrilateral::schema(class))
+            .or_else(|| numbering::schema(class))
+            .or_else(|| splitting::schema(class))
+            .or_else(|| (class == diagnostics::CLASS).then(diagnostics::schema))
             .or_else(|| (class == spline::CLASS).then(spline::schema))
             .or_else(|| metadata::schema(class))?,
     };
@@ -587,9 +595,14 @@ fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
         ))
         .at(p.loc_of("file")));
     }
-    mrs_io::Exodus::read(&r.dir.join(&name))
-        .and_then(|x| x.to_mesh())
-        .map_err(|e| e.at(p.loc_of("file")))
+    let (x, mut m) = mrs_io::Exodus::read(&r.dir.join(&name))
+        .and_then(|x| x.to_mesh().map(|m| (x, m)))
+        .map_err(|e| e.at(p.loc_of("file")))?;
+    let param = "exodus_extra_element_integers";
+    if p.declares(param) {
+        (x.add_integers(&mut m, &p.strs(param))).map_err(|e| e.at(p.loc_of(param)))?;
+    }
+    Ok(m)
 }
 
 /// Runs the generators in dependency order and returns the mesh of the final one.
@@ -743,6 +756,17 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     if extruding::CLASSES.contains(&p.class.as_str()) {
         return extruding::run(p, m, inputs.collect());
     }
+    if p.class == diagnostics::CLASS {
+        diagnostics::run(r, p, &m)?;
+        return Ok(m);
+    }
+    if splitting::CLASSES.contains(&p.class.as_str()) {
+        return splitting::run(r, p, &m);
+    }
+    if numbering::CLASSES.contains(&p.class.as_str()) {
+        numbering::run(p, &mut m)?;
+        return Ok(m);
+    }
     let single = |param: &str| -> Result<String> {
         match &p.strs(param)[..] {
             [one] => Ok(one.clone()),
@@ -785,22 +809,33 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
                 n.insert_str(0, &prefix);
             }
             m.shift_boundaries(offset);
+            for n in p.strs("extra_element_integers") {
+                m.add_integer(&n);
+            }
         }
         "FileMeshGenerator" => m = read_file(r, p)?,
         "CartesianMeshGenerator" => m = cartesian(p)?,
-        "SubdomainBoundingBoxGenerator" => modify::subdomain_box(
-            &mut m,
-            p.point("bottom_left")?,
-            p.point("top_right")?,
-            p.int("block_id")? as i32,
-            p.get("block_name"),
-            p.option("location")? == "INSIDE",
-        ),
+        "SubdomainBoundingBoxGenerator" => {
+            let ends = [&p.point("bottom_left")?, &p.point("top_right")?];
+            let inside = p.option("location")? == "INSIDE";
+            let part = numbering::admitted(p, &m)?;
+            let id = p.int("block_id")? as i32;
+            if let Some(name) = p.get("integer_name") {
+                let k = numbering::existing(p, &m, "integer_name", name)?;
+                for e in (0..m.n_elems()).filter(|&e| part[e]) {
+                    if modify::in_box(&m.centroid(e), ends[0], ends[1]) == inside {
+                        m.integers[k].1[e] = id as u64;
+                    }
+                }
+            } else {
+                modify::subdomain_box_among(&mut m, ends, id, p.get("block_name"), inside, &part);
+            }
+        }
         "ParsedSubdomainMeshGenerator" => {
-            let e = parsed(p, "combinatorial_geometry", &["x", "y", "z"])?;
+            let value = numbering::by_element(p, &m, "combinatorial_geometry", Mesh::centroid)?;
             let id = p.int("block_id")? as i32;
             for k in joining::changeable(p, &m)? {
-                if e(&m.centroid(k)) != 0.0 {
+                if value(&m, k) != 0.0 {
                     m.subdomain[k] = id;
                 }
             }

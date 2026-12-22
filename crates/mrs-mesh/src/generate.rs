@@ -47,8 +47,9 @@ pub fn generate(b: &Box3, t: ElemType) -> Result<Mesh> {
     rectilinear(b.dim, &ticks, t)
 }
 
-/// Splits every 27-node cell into 24 tetrahedra, four on each face, that meet in its centre.
-fn tetrahedra(hexes: &Mesh) -> Mesh {
+/// Splits every 27-node cell into elements that meet in its centre: four tetrahedra on each face,
+/// or one pyramid.
+fn around_centres(hexes: &Mesh, pyramids: bool) -> Mesh {
     let mut m = Mesh::new(3);
     let mut of: HashMap<(u32, u8), i32> = HashMap::new();
     for (&id, sides) in &hexes.side_sets {
@@ -59,9 +60,13 @@ fn tetrahedra(hexes: &Mesh) -> Mesh {
         let apex = hexes.elem(e)[26];
         for s in 0..6u8 {
             let face = hexes.side_nodes(e, s as usize);
-            for k in 0..4 {
-                let old = [face[k], face[8], face[(k + 1) % 4], apex];
-                let nodes = old.map(|n| {
+            for k in 0..if pyramids { 1 } else { 4 } {
+                let old = if pyramids {
+                    vec![face[0], face[3], face[2], face[1], apex]
+                } else {
+                    vec![face[k], face[8], face[(k + 1) % 4], apex]
+                };
+                let nodes = old.into_iter().map(|n| {
                     let to = &mut new[n as usize];
                     if *to == u32::MAX {
                         *to = m.nodes.len() as u32;
@@ -69,11 +74,17 @@ fn tetrahedra(hexes: &Mesh) -> Mesh {
                     }
                     *to
                 });
+                let nodes: Vec<u32> = nodes.collect();
                 if let Some(&id) = of.get(&(e as u32, s)) {
-                    let at = (m.n_elems() as u32, 0);
+                    let at = (m.n_elems() as u32, if pyramids { 4 } else { 0 });
                     m.side_sets.entry(id).or_default().push(at);
                 }
-                m.add_elem(ElemType::Tet4, &nodes, 0);
+                let t = if pyramids {
+                    ElemType::Pyramid5
+                } else {
+                    ElemType::Tet4
+                };
+                m.add_elem(t, &nodes, 0);
             }
         }
     }
@@ -89,12 +100,16 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
             "element type {t:?} cannot be used in a {dim}D mesh"
         )));
     }
-    if matches!(t, ElemType::Tet4 | ElemType::Tet10) {
-        let m = tetrahedra(&rectilinear(dim, ticks, ElemType::Hex27)?);
-        return Ok(if t == ElemType::Tet10 {
-            crate::second_order(&m)
-        } else {
-            m
+    let around = t.linear();
+    if matches!(around, ElemType::Tet4 | ElemType::Pyramid5) {
+        let hexes = rectilinear(dim, ticks, ElemType::Hex27)?;
+        let m = around_centres(&hexes, around == ElemType::Pyramid5);
+        return Ok(match t {
+            ElemType::Tet10 | ElemType::Pyramid14 => crate::second_order(&m),
+            ElemType::Pyramid13 => {
+                crate::modify::reduce(&crate::second_order(&m), |_| ElemType::Pyramid13)
+            }
+            _ => m,
         });
     }
     let n: [usize; 3] = std::array::from_fn(|d| if d < dim { ticks[d].len() - 1 } else { 0 });
@@ -120,7 +135,9 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
             for i in 0..np[0] {
                 let odd = i % p + j % p + k % p;
                 // serendipity elements have no nodes inside faces and cells
-                if matches!(t, ElemType::Quad8 | ElemType::Hex20) && odd > 1 {
+                if matches!(t, ElemType::Quad8 | ElemType::Hex20) && odd > 1
+                    || t == ElemType::Prism15 && k % p == 1 && odd > 1
+                {
                     continue;
                 }
                 id[i + np[0] * (j + np[1] * k)] = m.nodes.len() as u32;
@@ -133,7 +150,12 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
         [[-1., -1.], [1., -1.], [1., 1.]],
         [[-1., -1.], [1., 1.], [-1., 1.]],
     ];
-    let is_tri = t.linear() == ElemType::Tri3;
+    // The prisms of libMesh divide the cell along the other diagonal.
+    const PRISMS: [[[f64; 2]; 3]; 2] = [
+        [[-1., -1.], [1., -1.], [-1., 1.]],
+        [[1., -1.], [1., 1.], [-1., 1.]],
+    ];
+    let is_tri = matches!(t.linear(), ElemType::Tri3 | ElemType::Prism6);
     let ids = IDS[dim - 1];
     for c in 0..n[..dim].iter().product() {
         let cell = [c % n[0], c / n[0] % n[1].max(1), c / (n[0] * n[1].max(1))];
@@ -161,7 +183,7 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
         };
         let mut sets = Vec::new();
         if is_tri {
-            for (k, corners) in TRIS.iter().enumerate() {
+            for (k, corners) in if dim == 3 { PRISMS } else { TRIS }.iter().enumerate() {
                 let nodes: Vec<u32> = (0..t.n_nodes())
                     .map(|i| {
                         let r = t.node_ref(i);
@@ -170,12 +192,17 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
                             if d < 2 {
                                 (0..3).map(|v| l[v] * corners[v][d]).sum()
                             } else {
-                                0.0
+                                r[2]
                             }
                         }))
                     })
                     .collect();
-                if k == 0 {
+                if dim == 3 {
+                    let walls = [[(3, 0, false), (1, 1, false)], [(1, 0, true), (2, 1, true)]][k];
+                    for (s, d, up) in walls.into_iter().chain([(0, 2, false), (4, 2, true)]) {
+                        side(&m, s, d, up, &mut sets);
+                    }
+                } else if k == 0 {
                     side(&m, 0, 1, false, &mut sets);
                     side(&m, 1, 0, true, &mut sets);
                 } else {

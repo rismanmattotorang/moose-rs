@@ -189,6 +189,23 @@ fn lagrange<T: Scalar>(t: ElemType, i: usize, x: [T; 3]) -> T {
             if corner { p * s } else { p }
         }
         Tri3 => simplex(2)[i],
+        Prism6 => simplex(2)[i % 3] * lin(2),
+        Prism18 => lagrange(Tri6, mrs_mesh::PRISM_NODES[i].0, x) * quad(2),
+        Prism15 => {
+            let l = simplex(2);
+            match i {
+                0..6 => {
+                    let l = l[i % 3];
+                    l * lin(2) * (l * 2.0 + x[2] * n[2] - 2.0)
+                }
+                9..12 => l[i - 9] * bubble(2),
+                _ => {
+                    let k = i % 3;
+                    l[k] * l[(k + 1) % 3] * lin(2) * 4.0
+                }
+            }
+        }
+        Pyramid5 | Pyramid13 | Pyramid14 => pyramid(t, i, x),
         Tet4 => simplex(3)[i],
         Tri6 | Tet10 => {
             const E: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
@@ -204,13 +221,51 @@ fn lagrange<T: Scalar>(t: ElemType, i: usize, x: [T; 3]) -> T {
     }
 }
 
+/// Rational functions of the pyramids (Bedrosian 1992 for 5 and 13 nodes, Graglia 1999 for 14).
+fn pyramid<T: Scalar>(t: ElemType, i: usize, [x, y, z]: [T; 3]) -> T {
+    // keeps the quotients finite at the apex
+    let den = -z + 1.0 + 1e-35;
+    // half the distances from the planes of the sides: behind, left, in front, right
+    let p = [-y - z + 1.0, x - z + 1.0, y - z + 1.0, -x - z + 1.0].map(|p| p * 0.5);
+    // the planes that do not contain the corners 0 to 3
+    let away = |c: usize| p[(c + 3) % 4] * p[c];
+    let sign = |c: usize| [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]][c];
+    match (t, i) {
+        (ElemType::Pyramid5, 4) => z,
+        (ElemType::Pyramid5, _) => away(i) / den,
+        (_, 4) => z * (z * 2.0 - 1.0),
+        (ElemType::Pyramid13, 0..4) => {
+            let [a, b] = sign(i);
+            let (u, v) = (x * a, y * b);
+            (u + v - 1.0) * ((u + 1.0) * (v + 1.0) - z + u * v * z / den) * 0.25
+        }
+        (_, 0..4) => {
+            let [a, b] = sign(i);
+            away(i) * (x * y * (a * b) - z + z * z) / (den * den)
+        }
+        (_, 9..13) => away(i - 9) * z * 4.0 / den,
+        (ElemType::Pyramid13, _) => {
+            // the two planes across the edge, and the opposite one
+            let e = i - 5;
+            p[(e + 1) % 4] * p[(e + 3) % 4] * p[e] * 4.0 / den
+        }
+        (_, 13) => p[0] * p[1] * p[2] * p[3] * 16.0 / (den * den),
+        (_, _) => {
+            let e = i - 5;
+            let across = [-y, x, y, -x][e];
+            p[(e + 1) % 4] * p[(e + 3) % 4] * p[e] * across * 4.0 / (den * den)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ElemType::*;
 
-    pub const ALL: [ElemType; 12] = [
-        Edge2, Edge3, Tri3, Tri6, Quad4, Quad8, Quad9, Tet4, Tet10, Hex8, Hex20, Hex27,
+    pub const ALL: [ElemType; 18] = [
+        Edge2, Edge3, Tri3, Tri6, Quad4, Quad8, Quad9, Tet4, Tet10, Hex8, Hex20, Hex27, Prism6,
+        Prism15, Prism18, Pyramid5, Pyramid13, Pyramid14,
     ];
 
     #[test]

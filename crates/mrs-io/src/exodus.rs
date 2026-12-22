@@ -75,6 +75,9 @@ pub struct Exodus {
     pub results: Results,
 }
 
+/// A side that a file does not name.
+const NO_SIDE: u32 = u32::MAX;
+
 /// Element name in Exodus, and the position in Exodus order of each libMesh node.
 fn element(t: ElemType) -> (&'static str, Vec<usize>) {
     let same = (0..t.n_nodes()).collect();
@@ -92,6 +95,12 @@ fn element(t: ElemType) -> (&'static str, Vec<usize>) {
         Tet10 => ("TETRA10", same),
         Hex8 => ("HEX8", same),
         Hex20 => ("HEX20", same),
+        Prism6 => ("WEDGE", same),
+        Prism15 => ("WEDGE15", same),
+        Prism18 => ("WEDGE18", same),
+        Pyramid5 => ("PYRAMID5", same),
+        Pyramid13 => ("PYRAMID13", same),
+        Pyramid14 => ("PYRAMID14", same),
         Hex27 => (
             "HEX27",
             (0..20).chain([21, 25, 24, 26, 23, 22, 20]).collect(),
@@ -113,6 +122,10 @@ fn element_type(name: &str, n: usize) -> Option<ElemType> {
         &[Tet4, Tet10]
     } else if is(&["HEX"]) {
         &[Hex8, Hex20, Hex27]
+    } else if is(&["WEDGE", "BEX_WEDGE"]) {
+        &[Prism6, Prism15, Prism18]
+    } else if is(&["PYRAMID"]) {
+        &[Pyramid5, Pyramid13, Pyramid14]
     } else {
         &[]
     };
@@ -124,6 +137,8 @@ fn side_map(t: ElemType) -> &'static [u8] {
     match t.linear() {
         ElemType::Hex8 => &[1, 2, 3, 4, 0, 5],
         ElemType::Tet4 => &[1, 2, 3, 0],
+        ElemType::Prism6 => &[1, 2, 3, 0, 4],
+        ElemType::Pyramid5 => &[0, 1, 2, 3, 4],
         _ => &[0, 1, 2, 3],
     }
 }
@@ -239,9 +254,11 @@ impl Exodus {
                 .iter()
                 .zip(&s)
                 .map(|(&e, &s)| {
-                    let ok = e >= 1 && (e as usize) <= n_elems && (1..=6).contains(&s);
+                    let ok = e >= 1 && (e as usize) <= n_elems && (s == -1 || (1..=6).contains(&s));
                     if ok {
-                        Ok(((e - 1) as u32, (s - 1) as u32))
+                        // older versions of libMesh wrote -1 for all sides of pyramids; such a
+                        // side is refused when the file becomes a mesh
+                        Ok(((e - 1) as u32, (s - 1).try_into().unwrap_or(NO_SIDE)))
                     } else {
                         Err(bad(format!("side {e}/{s}")))
                     }
@@ -310,6 +327,43 @@ impl Exodus {
         order
     }
 
+    /// Adds the last values of variables of the elements to `m`, which [`Self::to_mesh`] made, as
+    /// further numbers.
+    pub fn add_integers(&self, m: &mut Mesh, names: &[String]) -> Result<()> {
+        let order = self.elem_order();
+        for name in names {
+            let i = self.results.elem_names.iter().position(|n| n == name);
+            let i =
+                i.ok_or_else(|| Error::input(format!("Unable to locate variable named: {name}")))?;
+            let blocks = &self.results.elem[i];
+            let mut all: Vec<f64> = Vec::new();
+            for (values, b) in blocks.iter().zip(&self.blocks) {
+                // libMesh takes 0 where a block has no values
+                let none = vec![0.0; b.n_elems()];
+                all.extend(
+                    values
+                        .last()
+                        .filter(|v| v.len() == none.len())
+                        .unwrap_or(&none),
+                );
+            }
+            let k = m.add_integer(name);
+            for (to, &e) in m.integers[k].1.iter_mut().zip(&order) {
+                let v = all[e as usize];
+                if !(-1.0..=(1u64 << 53) as f64).contains(&v) {
+                    return Err(Error::input(format!(
+                        "{v} in the variable '{name}' is not a number of an element"
+                    )));
+                }
+                *to = match v.round() {
+                    -1.0 => mrs_mesh::NO_ID,
+                    v => v as u64,
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Mesh in libMesh numbering.
     pub fn to_mesh(&self) -> Result<Mesh> {
         // the dimension of the mesh is that of its elements, not of the coordinates
@@ -376,7 +430,7 @@ impl Exodus {
                             "side set {}: element {} has no side {}",
                             s.id,
                             e + 1,
-                            k + 1
+                            i64::from(k) + 1
                         ))),
                     }
                 })

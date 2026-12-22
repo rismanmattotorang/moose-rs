@@ -123,6 +123,8 @@ const DIRECT_LIMIT: f64 = 3e10;
 /// does not show in comparisons with reference results.
 const KRYLOV_TOL: f64 = 1e-12;
 
+/// Most unknowns for which the derivatives across gaps are written out.
+const ACROSS_DUMPED: usize = 5000;
 /// The same where part of the matrix acts through differences.
 const ACROSS_TOL: f64 = 1e-9;
 
@@ -534,7 +536,7 @@ impl Problem {
 
     /// Writes residual and Jacobian in libMesh's numbering, one entry per line with the sum of
     /// the absolute values of its summands: `r row value scale` and `j row column value scale`.
-    fn dump(&self, file: &std::path::Path, r: &[f64], jac: &Csr) -> Result<()> {
+    fn dump(&mut self, file: &std::path::Path, r: &[f64], jac: &Csr) -> Result<()> {
         use std::fmt::Write;
         let st = self.fields.state();
         let (mut sr, mut sj) = (vec![0.0; r.len()], self.matrix()?);
@@ -568,8 +570,39 @@ impl Problem {
                 let _ = writeln!(s, "j {} {c} {:e} {size:e}", to[i], jac.val[k]);
             }
         }
+        if self.asm.couples_across(&self.physics) && r.len() <= ACROSS_DUMPED {
+            self.dump_across(&to, &mut s)?;
+        }
         std::fs::write(file, s)
             .map_err(|e| Error::io(format!("cannot write '{}': {e}", file.display())))
+    }
+
+    /// Writes the derivatives across gaps, which the matrix lacks, as `c row column value`. They
+    /// come from central differences, so they are less exact than the other entries.
+    fn dump_across(&mut self, to: &[u32], s: &mut String) -> Result<()> {
+        use std::fmt::Write;
+        let n = to.len();
+        let (base, aux) = (self.fields.u.clone(), self.fields.aux.clone());
+        let mut mark = vec![f64::NAN; n];
+        self.asm
+            .nodal_bcs(&self.physics, &self.fields.state(), &mut mark, None);
+        let mut factor = vec![1.0; n];
+        self.scale_rows(&mut factor, None);
+        let (mut up, mut down) = (vec![0.0; n], vec![0.0; n]);
+        for c in 0..n {
+            let h = 1e-4 * base[c].abs().max(1.0);
+            self.fields.u[c] = base[c] + h;
+            self.across(&base, &mut up)?;
+            self.fields.u[c] = base[c] - h;
+            self.across(&base, &mut down)?;
+            self.fields.u[c] = base[c];
+            for i in (0..n).filter(|&i| mark[i].is_nan() && up[i] != down[i]) {
+                let v = factor[i] * (up[i] - down[i]) / (2.0 * h);
+                let _ = writeln!(s, "c {} {} {v:e}", to[i], to[c]);
+            }
+        }
+        self.fields.aux = aux;
+        Ok(())
     }
 
     /// Replaces `b` by the solution of `a x = b` for the mass matrix `a` of an explicit method.

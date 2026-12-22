@@ -196,6 +196,8 @@ pub struct Env {
     /// Array-valued properties: rows, columns of a matrix, and the declaring material.
     pub arrays: BTreeMap<String, (usize, Option<usize>, String)>,
     pub functions: BTreeMap<String, FunctionRef>,
+    /// Further numbers of the elements of the mesh, by name.
+    pub ids: BTreeMap<String, Arc<Vec<u64>>>,
     /// What the functor materials define, by name.
     pub functors: BTreeMap<String, Defined>,
     /// Postprocessor names; the position is the slot of the value.
@@ -1059,6 +1061,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::tags::CLASSES,
         crate::nodal::CLASSES,
         crate::functors::CLASSES,
+        crate::ids::CLASSES,
         crate::csv::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,

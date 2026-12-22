@@ -151,6 +151,10 @@ impl Build<'_> {
         if self.env.postprocessors.iter().any(|n| n == name) {
             return Ok(Functor::Pp(self.pp_named(param, name)?));
         }
+        if self.user_slot(name).is_some() {
+            let text = format!("the user object '{name}' as a functor is not ported yet");
+            return Err(Error::not_ported(text).at(self.p.loc_of(param)));
+        }
         self.function_named(param, name).map(Functor::Function)
     }
     /// The functor must be defined on all blocks of this object.

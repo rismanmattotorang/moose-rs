@@ -545,9 +545,9 @@ fn domains_of(w: &dyn World, sides: bool, items: &[String]) -> Result<Value> {
             o.insert("elems".into(), of.iter().map(one).collect());
         }
         if wants("elem_types") {
-            let name = |&(e, _): &(u32, u8)| {
+            let name = |&(e, s): &(u32, u8)| {
                 let t = mesh.types[e as usize];
-                let t = if sides { t.side_type() } else { t };
+                let t = if sides { t.side_type(s as usize) } else { t };
                 format!("{t:?}").to_uppercase()
             };
             let types: BTreeSet<String> = of.iter().map(name).collect();

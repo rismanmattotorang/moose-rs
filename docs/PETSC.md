@@ -27,8 +27,8 @@ builds one with hypre, MUMPS and SuperLU_DIST.
 The upstream tests run with both solvers. `PETSC=1 scripts/sweep.sh` writes
 [PARITY-PETSC.md](PARITY-PETSC.md) and fails on a failure that `tests/exceptions-petsc.txt` does not
 explain. All 16 upstream tests that compare the iteration counts of time integrators pass with
-PETSc. With the change that adds kernels at nodes and functor materials (2026-12-22, iMac, Core i3-8100, macOS 15.8) 2,216 tests passed and 10 failed with PETSc;
-with the built-in solver 2,194 passed and 33 failed.
+PETSc. With the change that adds extra element numbers, prisms and pyramids (2026-12-23, iMac, Core i3-8100, macOS 15.8) 2,363 tests passed and 10 failed with PETSc;
+with the built-in solver 2,341 passed and 33 failed.
 
 ## Limits
 

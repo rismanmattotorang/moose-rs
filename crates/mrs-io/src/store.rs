@@ -245,7 +245,7 @@ fn unpack(b: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-const TYPES: [ElemType; 13] = [
+const TYPES: [ElemType; 19] = [
     ElemType::Point,
     ElemType::Edge2,
     ElemType::Edge3,
@@ -259,6 +259,12 @@ const TYPES: [ElemType; 13] = [
     ElemType::Hex8,
     ElemType::Hex20,
     ElemType::Hex27,
+    ElemType::Prism6,
+    ElemType::Prism15,
+    ElemType::Prism18,
+    ElemType::Pyramid5,
+    ElemType::Pyramid13,
+    ElemType::Pyramid14,
 ];
 
 /// A mesh as arrays.
@@ -271,6 +277,11 @@ pub fn store_mesh(m: &Mesh) -> Store {
     s.put_ints("types", m.types.iter().map(place));
     s.put_ints("conn", ints(&m.conn));
     s.put_ints("subdomain", m.subdomain.iter().map(|&i| i.into()));
+    for (name, ids) in &m.integers {
+        s.put_ints(format!("integers/{name}"), ids.iter().map(|&i| i as i64));
+    }
+    let names: Vec<&str> = m.integers.iter().map(|c| &*c.0).collect();
+    s.put_text("integers", names.join("\n"));
     s.put_ints("file_numbers", ints(&m.file_numbers));
     s.put_ints("keeps_numbers", [m.keeps_numbers.into()]);
     let joined = m.joined.iter().flat_map(|&(a, b)| [a.into(), b.into()]);
@@ -341,6 +352,14 @@ pub fn mesh_of(s: &Store) -> Result<Mesh> {
     if ![0, m.nodes.len()].contains(&m.file_numbers.len()) {
         return Err(wrong("node numbers"));
     }
+    for name in s.text("integers")?.lines() {
+        let ids = s.ints(&format!("integers/{name}"))?;
+        if ids.len() != n {
+            return Err(wrong("numbers of elements"));
+        }
+        let ids = ids.iter().map(|&i| i as u64).collect();
+        m.integers.push((name.to_string(), ids));
+    }
     m.keeps_numbers = s.ints("keeps_numbers")? == [1];
     for [a, b] in pairs("joined")? {
         m.joined
@@ -354,6 +373,9 @@ pub fn mesh_of(s: &Store) -> Result<Mesh> {
         let Some((kind, id)) = name.split_once('/') else {
             continue;
         };
+        if kind == "integers" {
+            continue;
+        }
         let id: i32 = id.parse().map_err(|_| wrong("sets"))?;
         match kind {
             "sides" => {
@@ -398,6 +420,8 @@ mod tests {
         let mut m = generate(&b, ElemType::Quad9).unwrap();
         m.block_names.insert(0, "inner".into());
         m.node_sets_from_side_sets();
+        let k = m.add_integer("pin id");
+        m.integers[k].1[7] = 4;
         let mut s = store_mesh(&m);
         assert_eq!(format!("{:?}", mesh_of(&s).unwrap()), format!("{m:?}"));
         s.put_reals("special", [0.1, -0.0, f64::INFINITY, 5e-324]);

@@ -124,6 +124,25 @@ pub fn rule(t: ElemType, order: usize) -> Rule {
             }
         }
         Tri3 => triangle(&mut r, order),
+        Prism6 => {
+            let mut flat = Rule::default();
+            triangle(&mut flat, order);
+            for &(z, wz) in &g {
+                for (p, w) in flat.points.iter().zip(&flat.weights) {
+                    r.push([p[0], p[1], z], w * wz);
+                }
+            }
+        }
+        Pyramid5 => {
+            let up = jacobi(order / 2 + 1, 2);
+            for &(x, wx) in &g {
+                for &(y, wy) in &g {
+                    for &(z, wz) in &up {
+                        r.push([(1.0 - z) * x, (1.0 - z) * y, z], wx * wy * wz);
+                    }
+                }
+            }
+        }
         _ => tetrahedron(&mut r, order),
     }
     r
@@ -511,6 +530,12 @@ mod tests {
                 e[..d].iter().map(|&k| fact(k)).product::<f64>()
                     / fact(e[..d].iter().sum::<usize>() + d)
             }
+            ElemType::Prism6 => exact(ElemType::Tri3, e) * exact(ElemType::Edge2, [e[2], 0, 0]),
+            ElemType::Pyramid5 => {
+                let base = exact(ElemType::Quad4, e);
+                let n = e[0] + e[1] + 2;
+                base * fact(e[2]) * fact(n) / fact(e[2] + n + 1)
+            }
             _ => e[..d]
                 .iter()
                 .map(|&k| {
@@ -527,7 +552,7 @@ mod tests {
     #[test]
     fn rules_are_exact_to_their_order() {
         use ElemType::*;
-        for t in [Edge2, Tri3, Quad4, Tet4, Hex8] {
+        for t in [Edge2, Tri3, Quad4, Tet4, Hex8, Prism6, Pyramid5] {
             for order in 0..=12 {
                 let (r, plus) = (rule(t, order), positive_rule(t, order));
                 assert!(plus.weights.iter().all(|&w| w > 0.0));

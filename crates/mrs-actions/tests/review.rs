@@ -397,3 +397,55 @@ fn functors_with_gaps_and_cycles_are_refused() {
     let e = fails(round, "f");
     assert!(e.to_lowercase().contains("cycl"), "{e}");
 }
+
+/// Integral of the number `id` over a mesh made by `[Mesh]`.
+fn numbered(mesh: &str) -> mrs_core::Result<f64> {
+    let p = run(&format!(
+        "[Mesh]\n[g]\ntype=GeneratedMeshGenerator\ndim=1\nnx=4\n[]
+        [i]\ntype=ParsedExtraElementIDGenerator\ninput=g\nextra_elem_integer_name=id\nexpression='if(x<0.5,1,5)'\n[]\n{mesh}\n[]
+        [Kernels]\n[r]\ntype=Reaction\nvariable=u\n[]\n[]
+        [AuxVariables]\n[a]\nfamily=MONOMIAL\norder=CONSTANT\n[]\n[]
+        [AuxKernels]\n[a]\ntype=ExtraElementIDAux\nvariable=a\nextra_id_name=id\n[]\n[]
+        [Postprocessors]\n[a]\ntype=ElementIntegralVariablePostprocessor\nvariable=a\n[]\n[]
+        [Executioner]\ntype=Steady\n[]"
+    ))?;
+    Ok(pp(&p, "a"))
+}
+
+#[test]
+fn numbers_of_elements_follow_changes_of_the_mesh() {
+    close(numbered("").unwrap(), 3.0);
+    close(numbered("uniform_refine=2").unwrap(), 3.0);
+    // two layers of one half each; the upper one has 9 in place of 5
+    let extrude = "[e]\ntype=AdvancedExtruderGenerator\ninput=i\ndirection='0 1 0'\nheights='0.5 0.5'\nnum_layers='1 2'\n\
+         elem_integer_names_to_swap=id\nelem_integers_swaps='1 1;\n5 9'\n[]";
+    close(numbered(extrude).unwrap(), 4.0);
+    // without the first quarter
+    let delete = "[b]\ntype=SubdomainBoundingBoxGenerator\ninput=i\nblock_id=1\nbottom_left='0 0 0'\ntop_right='0.25 0 0'\n[]
+        [d]\ntype=BlockDeletionGenerator\ninput=b\nblock=1\n[]";
+    close(numbered(delete).unwrap(), 2.75);
+    // a mesh without numbers joins: its elements have none, which shows as -1
+    let join = "[h]\ntype=GeneratedMeshGenerator\ndim=1\nxmin=2\nxmax=3\n[]
+        [c]\ntype=CombinerGenerator\ninputs='h i'\n[]";
+    close(numbered(join).unwrap(), 2.0);
+}
+
+#[test]
+fn combinations_of_numbers_get_a_number() {
+    // (1, 0), (1, 1), (5, 2) and (5, 3) become 0, 1, 2 and 3
+    let planes = "[p]\ntype=PlaneIDMeshGenerator\ninput=i\nplane_axis=x\nplane_coordinates='0 0.25 0.5 0.75 1'\nid_name=plane\n[]";
+    let unique = |rest: &str| {
+        let input = format!(
+            "{planes}\n[q]\ntype=UniqueExtraIDMeshGenerator\ninput=p\nid_name='id plane'\nnew_id_name=id\n{rest}\n[]"
+        );
+        numbered(&input)
+    };
+    close(unique("").unwrap(), 6.0 / 4.0);
+    // 10 * id + plane
+    close(unique("new_id_rule='10 1'").unwrap(), 30.0 + 1.5);
+    let e = unique("new_id_rule='10'").err().unwrap().to_string();
+    assert!(e.contains("length equal"), "{e}");
+    let missing = "[q]\ntype=SubdomainBoundingBoxGenerator\ninput=i\nblock_id=1\ninteger_name=no\nbottom_left='0 0 0'\ntop_right='1 0 0'\n[]";
+    let e = numbered(missing).err().unwrap().to_string();
+    assert!(e.contains("does not have an element integer"), "{e}");
+}

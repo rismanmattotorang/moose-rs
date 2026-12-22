@@ -131,18 +131,10 @@ impl Problem {
             let mut val = vec![0.0; d.len()];
             let mut fixed = vec![false; d.len()];
             if fe.is_nodal() {
-                let edges = if t.dim() == 3 {
-                    t.side_type().n_nodes().min(d.len())
-                } else {
-                    0
-                };
+                let edges = t.dim() == 3 && d.len() > t.n_vertices();
                 for i in 0..d.len() {
                     // vertices, and edge nodes of three-dimensional elements
-                    let mid = t.node_ref(i).iter().take(3).filter(|c| **c == 0.0).count();
-                    let edge = edges > 0
-                        && d.len() > t.n_vertices()
-                        && (t.linear() == mrs_mesh::ElemType::Tet4 || mid == 1);
-                    if i < t.n_vertices() || edge {
+                    if i < t.n_vertices() || edges && t.vertices_around(i).count() == 2 {
                         val[i] = ic.obj.value_at(&ctx, &coords[i], At::Node(mesh.elem(e)[i]));
                         fixed[i] = true;
                     }

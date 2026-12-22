@@ -96,11 +96,11 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .def("x_function", Ty::Str, "x", "Function for the updated x component of the node")
             .def("y_function", Ty::Str, "y", "Function for the updated y component of the node")
             .def("z_function", Ty::Str, "z", "Function for the updated z component of the node"),
-        "ParsedSubdomainIDsGenerator" => parsing(input())
+        "ParsedSubdomainIDsGenerator" => crate::numbering::with_ids(parsing(input()))
             .req("expression", Ty::Str, "Parsed expression to determine the subdomain id of each involved element")
             .opt("excluded_subdomains", Ty::Strs, "A set of subdomain names that will be immune to change if set. This cannot be used together with included_subdomains.")
             .opt("included_subdomains", Ty::Strs, "A set of subdomain names that will only be subjected to change if set. This cannot be used together with excluded_subdomains.")
-            .unported(&["excluded_subdomain_ids", "extra_element_id_names"]),
+            .unported(&["excluded_subdomain_ids"]),
         "FlipSidesetGenerator" => {
             input().req("boundary", Ty::Str, "The sideset (boundary) that will be flipped")
         }
@@ -140,9 +140,9 @@ pub(crate) fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<
             }
         }
         "ParsedSubdomainIDsGenerator" => {
-            let value = parsed(p, "expression", &["x", "y", "z"])?;
+            let value = crate::numbering::by_element(p, &m, "expression", Mesh::centroid)?;
             for e in changeable(p, &m)? {
-                let v = value(&m.centroid(e));
+                let v = value(&m, e);
                 if v < 0.0 {
                     return Err(p.err("expression", format_args!("the value of the function is negative at the element with ID {e}. The function must be non-negative. Consider using the absolute value of the function.")));
                 }
@@ -512,12 +512,18 @@ fn patterned(p: &InputParameters, mut inputs: Vec<Mesh>) -> Result<Mesh> {
     Ok(out)
 }
 
-/// Turns a mesh by quarters about the z axis.
+/// Turns a mesh by quarters about the z axis. The rounding is that of
+/// `MeshTools::Modification::rotate`, because a cut may depend on it where two choices are equal.
 fn turn(m: &Mesh, quarters: usize) -> Mesh {
     let mut out = m.clone();
+    if quarters.is_multiple_of(4) {
+        return out;
+    }
+    let angle = -90.0 * (quarters % 4) as f64 / 180.0 * std::f64::consts::PI;
+    let (s, c) = (angle.sin(), angle.cos());
     for n in &mut out.nodes {
         let [x, y, z] = *n;
-        *n = [[x, y, z], [-y, x, z], [-x, -y, z], [y, -x, z]][quarters % 4];
+        *n = [c * x + s * y, -s * x + c * y, z];
     }
     out
 }
@@ -677,6 +683,7 @@ fn element(p: &InputParameters, m: &mut Mesh) -> Result<()> {
         return Err(p.err("element_connectivity", text));
     }
     m.nodes.extend(new);
+    m.keeps_numbers = true;
     let block = p.int("subdomain_id")? as i32;
     let e = m.n_elems() as u32;
     m.add_elem(t, &conn[..t.n_nodes()], block);
@@ -720,7 +727,7 @@ fn lower(p: &InputParameters, m: &mut Mesh) -> Result<()> {
     for (e, s) in sides {
         let nodes = m.side_nodes(e as usize, s as usize);
         m.parents.insert(m.n_elems() as u32, e);
-        m.add_elem(m.types[e as usize].side_type(), &nodes, block);
+        m.add_elem(m.types[e as usize].side_type(s as usize), &nodes, block);
     }
     if let Some(n) = p.get("new_block_name") {
         m.block_names.insert(block, n.to_string());
@@ -745,6 +752,7 @@ fn blocks_only(p: &InputParameters, m: &Mesh) -> Result<Mesh> {
     }
     let mut out = Mesh::new(0);
     let mut to: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut from = Vec::new();
     for b in ids {
         for e in (0..m.n_elems()).filter(|&e| m.subdomain[e] == b) {
             let mut conn = Vec::new();
@@ -755,12 +763,14 @@ fn blocks_only(p: &InputParameters, m: &Mesh) -> Result<Mesh> {
                 }));
             }
             out.add_elem(m.types[e], &conn, b);
+            from.push(e);
             out.dim = out.dim.max(m.types[e].dim());
         }
         if let Some(n) = m.block_names.get(&b) {
             out.block_names.insert(b, n.clone());
         }
     }
+    out.inherit(m, 0, from.into_iter());
     Ok(out)
 }
 
@@ -804,6 +814,8 @@ fn convert(p: &InputParameters, m: &Mesh) -> Result<Mesh> {
         "SECOND_ORDER_NONFULL" => modify::reduce(&modify::second_order(m), |t| match t {
             Quad9 => Quad8,
             Hex27 => Hex20,
+            Prism18 => Prism15,
+            Pyramid14 => Pyramid13,
             t => t,
         }),
         "COMPLETE_ORDER"

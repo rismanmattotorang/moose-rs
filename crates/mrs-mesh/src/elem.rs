@@ -21,6 +21,12 @@ pub enum ElemType {
     Hex8,
     Hex20,
     Hex27,
+    Prism6,
+    Prism15,
+    Prism18,
+    Pyramid5,
+    Pyramid13,
+    Pyramid14,
 }
 
 use ElemType::*;
@@ -43,6 +49,43 @@ const HEX: &[&[u8]] = &[
     &[4, 5, 6, 7, 16, 17, 18, 19, 25],
 ];
 
+const PRISM: &[&[u8]] = &[
+    &[0, 2, 1, 8, 7, 6],
+    &[0, 1, 4, 3, 6, 10, 12, 9, 15],
+    &[1, 2, 5, 4, 7, 11, 13, 10, 16],
+    &[2, 0, 3, 5, 8, 9, 14, 11, 17],
+    &[3, 4, 5, 12, 13, 14],
+];
+const PYRAMID: &[&[u8]] = &[
+    &[0, 1, 4, 5, 10, 9],
+    &[1, 2, 4, 6, 11, 10],
+    &[2, 3, 4, 7, 12, 11],
+    &[3, 0, 4, 8, 9, 12],
+    &[0, 3, 2, 1, 8, 7, 6, 5, 13],
+];
+
+/// Node of the triangle and height of each node of a prism.
+pub const PRISM_NODES: [(usize, f64); 18] = [
+    (0, -1.),
+    (1, -1.),
+    (2, -1.),
+    (0, 1.),
+    (1, 1.),
+    (2, 1.),
+    (3, -1.),
+    (4, -1.),
+    (5, -1.),
+    (0, 0.),
+    (1, 0.),
+    (2, 0.),
+    (3, 1.),
+    (4, 1.),
+    (5, 1.),
+    (3, 0.),
+    (4, 0.),
+    (5, 0.),
+];
+
 impl ElemType {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.to_ascii_uppercase().as_str() {
@@ -58,6 +101,12 @@ impl ElemType {
             "HEX8" => Hex8,
             "HEX20" => Hex20,
             "HEX27" => Hex27,
+            "PRISM6" => Prism6,
+            "PRISM15" => Prism15,
+            "PRISM18" => Prism18,
+            "PYRAMID5" => Pyramid5,
+            "PYRAMID13" => Pyramid13,
+            "PYRAMID14" => Pyramid14,
             _ => return None,
         })
     }
@@ -66,7 +115,8 @@ impl ElemType {
             Point => 0,
             Edge2 | Edge3 => 1,
             Tri3 | Tri6 | Quad4 | Quad8 | Quad9 => 2,
-            Tet4 | Tet10 | Hex8 | Hex20 | Hex27 => 3,
+            Tet4 | Tet10 | Hex8 | Hex20 | Hex27 | Prism6 | Prism15 | Prism18 | Pyramid5
+            | Pyramid13 | Pyramid14 => 3,
         }
     }
     pub fn n_nodes(self) -> usize {
@@ -74,8 +124,13 @@ impl ElemType {
             Point => 1,
             Edge2 => 2,
             Edge3 | Tri3 => 3,
-            Tri6 => 6,
+            Tri6 | Prism6 => 6,
             Quad4 | Tet4 => 4,
+            Pyramid5 => 5,
+            Pyramid13 => 13,
+            Pyramid14 => 14,
+            Prism15 => 15,
+            Prism18 => 18,
             Quad8 | Hex8 => 8,
             Quad9 => 9,
             Tet10 => 10,
@@ -92,6 +147,8 @@ impl ElemType {
             Quad4 | Quad8 | Quad9 => Quad4,
             Tet4 | Tet10 => Tet4,
             Hex8 | Hex20 | Hex27 => Hex8,
+            Prism6 | Prism15 | Prism18 => Prism6,
+            Pyramid5 | Pyramid13 | Pyramid14 => Pyramid5,
         }
     }
     pub fn n_vertices(self) -> usize {
@@ -107,15 +164,27 @@ impl ElemType {
             Tri3 => TRI,
             Quad4 => QUAD,
             Tet4 => TET,
+            Prism6 => PRISM,
+            Pyramid5 => PYRAMID,
             _ => HEX,
         }
     }
     pub fn n_sides(self) -> usize {
         self.table().len()
     }
-    /// Element type of the sides.
-    pub fn side_type(self) -> Self {
+    /// Element type of side `s`.
+    pub fn side_type(self, s: usize) -> Self {
+        let triangle = match self.linear() {
+            Prism6 => s == 0 || s == 4,
+            Pyramid5 => s < 4,
+            _ => false,
+        };
         match self {
+            Prism6 | Pyramid5 if triangle => Tri3,
+            Prism15 | Prism18 | Pyramid13 | Pyramid14 if triangle => Tri6,
+            Prism6 | Pyramid5 => Quad4,
+            Prism15 | Pyramid13 => Quad8,
+            Prism18 | Pyramid14 => Quad9,
             Point | Edge2 | Edge3 => Point,
             Tri3 | Quad4 => Edge2,
             Tri6 | Quad8 | Quad9 => Edge3,
@@ -128,18 +197,30 @@ impl ElemType {
     }
     /// Local nodes of side `s`, vertices first.
     pub fn side_nodes(self, s: usize) -> &'static [u8] {
-        &self.table()[s][..self.side_type().n_nodes()]
+        &self.table()[s][..self.side_type(s).n_nodes()]
     }
     pub fn side_vertices(self, s: usize) -> &'static [u8] {
-        &self.table()[s][..self.side_type().n_vertices()]
+        &self.table()[s][..self.side_type(s).n_vertices()]
     }
     /// The vertices whose mean is a node of a second-order element.
     pub fn vertices_around(self, i: usize) -> impl Iterator<Item = usize> {
         let r = self.node_ref(i);
-        let simplex = matches!(self.linear(), Tri3 | Tet4);
+        let linear = self.linear();
         (0..self.n_vertices()).filter(move |&v| {
             let p = self.node_ref(v);
-            if simplex {
+            if linear == Pyramid5 {
+                return match i {
+                    0..5 => v == i,
+                    5..9 => v == i - 5 || v == (i - 4) % 4,
+                    9..13 => v == i - 9 || v == 4,
+                    _ => v < 4,
+                };
+            }
+            if linear == Prism6 {
+                let weight = [1.0 - r[0] - r[1], r[0], r[1]][v % 3];
+                return weight > 1e-12 && (r[2] == 0.0 || r[2] == p[2]);
+            }
+            if matches!(linear, Tri3 | Tet4) {
                 // the vertices are the origin and the unit vectors
                 let weight = match v {
                     0 => 1.0 - r.iter().sum::<f64>(),
@@ -212,8 +293,29 @@ impl ElemType {
             [0.5, 0., 0.5],
             [0., 0.5, 0.5],
         ];
+        const PY: [[f64; 3]; 14] = [
+            [-1., -1., 0.],
+            [1., -1., 0.],
+            [1., 1., 0.],
+            [-1., 1., 0.],
+            [0., 0., 1.],
+            [0., -1., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [-0.5, -0.5, 0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+            [0., 0., 0.],
+        ];
         match self.linear() {
             Point => [0.0; 3],
+            Pyramid5 => PY[i],
+            Prism6 => {
+                let (triangle, z) = PRISM_NODES[i];
+                [T[triangle][0], T[triangle][1], z]
+            }
             Edge2 => [[-1.0, 0., 0.], [1.0, 0., 0.], [0.0, 0., 0.]][i],
             Tri3 => T[i],
             Quad4 => Q[i],

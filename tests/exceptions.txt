@@ -22,7 +22,6 @@ postprocessors/num_iterations.time_integrators/l_stable_dirk2 | compares iterati
 postprocessors/num_iterations.time_integrators/l_stable_dirk3 | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 postprocessors/num_iterations.time_integrators/l_stable_dirk4 | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 postprocessors/num_iterations.time_integrators/ralston | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
-modules/heat_transfer/joule_heating.ad_joule_heating_jacobian | the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
 modules/heat_transfer/gap_heat_transfer_radiation.cylinder | the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 modules/heat_transfer/gap_heat_transfer_radiation.sphere | the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 outputs/checkpoint.default/wall_time_interval_recover | the first run writes a checkpoint after 0.02 s; here the whole run takes less

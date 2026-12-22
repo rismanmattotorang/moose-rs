@@ -58,8 +58,11 @@ impl Assembler {
                 family: Family::Lagrange,
                 order: spec.order,
             };
-            for &(e, _) in far {
-                if fe.support(mesh.types[e as usize].side_type()).is_none() {
+            for &(e, s) in far {
+                if fe
+                    .support(mesh.types[e as usize].side_type(s as usize))
+                    .is_none()
+                {
                     return Err(Error::input(format!(
                         "The sides of boundary {} have no shape functions of order {}",
                         spec.paired, spec.order

@@ -160,6 +160,7 @@ BlockToMeshConverterGenerator
 BodyForce
 BoolFunctionControl
 BoundaryDeletionGenerator
+BoundaryElementConversionGenerator
 BoundaryIntegralValueConstraint
 BoundingBoxIC
 BoundingBoxNodeSetGenerator
@@ -197,6 +198,7 @@ ConstantBoolChainControl
 ConstantDamper
 ConstantFunction
 ConstantIC
+ConstantIDMaterial
 ConstantPointSource
 ConstantPostprocessor
 ConstantRate
@@ -228,6 +230,8 @@ CoupledValueFunctionMaterial
 CoupledVarNeumannBC
 CoupledVectorDiffusion
 CrankNicolson
+CutMeshByLevelSetGenerator
+CutMeshByPlaneGenerator
 CylindricalAverage
 DGConvection
 DGDiffusion
@@ -253,12 +257,14 @@ ElementAverageFunctorPostprocessor
 ElementAverageMaterialProperty
 ElementAverageTimeDerivative
 ElementAverageValue
+ElementCounterWithID
 ElementExtremeFunctorValue
 ElementExtremeMaterialPropertyReporter
 ElementExtremeValue
 ElementGenerator
 ElementH1Error
 ElementH1SemiError
+ElementIntegerAux
 ElementIntegralArrayVariablePostprocessor
 ElementIntegralFunctorPostprocessor
 ElementIntegralMaterialProperty
@@ -275,6 +281,8 @@ ElementVectorL2Error
 ElementalVariableValue
 ElementsAlongLine
 ElementsAlongPlane
+ElementsToSimplicesConverter
+ElementsToTetrahedronsConverter
 EmptyPostprocessor
 EmptyVectorPostprocessor
 EqualValueBoundaryConstraint
@@ -287,6 +295,8 @@ ExplicitMidpoint
 ExplicitSSPRungeKutta
 ExplicitTVDRK2
 ExposedSideAverageValue
+ExtraElementIDAux
+ExtraIDIntegralVectorPostprocessor
 ExtraNodesetGenerator
 FDP
 FEProblem
@@ -368,8 +378,10 @@ InfiniteCylinderRadiativeBC
 InflowBC
 IntegralPreservingFunctionIC
 InterfaceDiffusion
+InterfaceElementCounterWithID
 InterfaceReaction
 InterfacialSource
+InternalSideElementCounterWithID
 IntersectionPointsAlongLine
 IterationCountConvergence
 IterationInfo
@@ -422,6 +434,7 @@ MaterialRealTensorValueAux
 MaterialRealVectorValueAux
 MaxIncrement
 MeshCollectionGenerator
+MeshDiagnosticsGenerator
 MeshExtruderGenerator
 MeshGeneratorMesh
 MeshInfo
@@ -467,6 +480,7 @@ ParsedChainControl
 ParsedConvergence
 ParsedCurveGenerator
 ParsedElementDeletionGenerator
+ParsedExtraElementIDGenerator
 ParsedFunction
 ParsedFunctorMaterial
 ParsedGenerateNodeset
@@ -499,6 +513,7 @@ PiecewiseLinear
 PiecewiseLinearFromVectorPostprocessor
 PiecewiseLinearInterpolationMaterial
 PiecewiseMultilinear
+PlaneIDMeshGenerator
 PointValue
 PointValueSampler
 PolyLineMeshGenerator
@@ -551,6 +566,7 @@ SideAverageMaterialProperty
 SideAverageValue
 SideDiffusiveFluxAverage
 SideDiffusiveFluxIntegral
+SideElementCounterWithID
 SideExtremeValue
 SideIntegralMaterialProperty
 SideIntegralVariablePostprocessor
@@ -626,6 +642,7 @@ Transient
 TrussHeatConduction
 TrussHeatConductionTimeDerivative
 TypesMaterial
+UniqueExtraIDMeshGenerator
 UnitTripChainControl
 UnobstructedPlanarViewFactor
 UpperBoundNodalKernel
@@ -668,4 +685,5 @@ ViewFactorVectorPostprocessor
 VolumeHistogram
 VolumePostprocessor
 WeakGradientBC
+XYMeshLineCutter
 ZeroIC

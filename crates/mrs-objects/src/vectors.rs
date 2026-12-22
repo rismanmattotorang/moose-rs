@@ -1114,7 +1114,7 @@ fn sideset_info(b: &mut Build) -> R {
                     return;
                 };
                 let nodes = mesh.side_nodes(at.elem, s);
-                let corners = mesh.types[at.elem].side_type().n_vertices();
+                let corners = mesh.types[at.elem].side_type(s).n_vertices();
                 area += at.measure;
                 for (i, &n) in nodes.iter().enumerate() {
                     let p = mesh.nodes[n as usize];

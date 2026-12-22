@@ -1375,6 +1375,7 @@ fn object_params(class: &str) -> InputParameters {
             "append_date",
             "output_if_base_contains",
             "refinements",
+            "file",
             "use_displaced",
             "elemental_as_nodal",
             "scalar_as_nodal",
@@ -1406,6 +1407,8 @@ fn object_params(class: &str) -> InputParameters {
         "Exodus" => p
             .def("output_material_properties", Ty::Bool, false, "Flag indicating if material properties should be output")
             .opt("show_material_properties", Ty::Strs, "List of material properties that should be written to the output")
+            .opt("output_extra_element_ids", Ty::Bool, "Flag indicating if extra element ids defined on the mesh should be outputted")
+            .opt("extra_element_ids_to_output", Ty::Strs, "List of extra element ids defined on the mesh that should be written to the output.")
             .def("discontinuous", Ty::Bool, false, "Enables discontinuous output format for Exodus files.")
             .def("overwrite", Ty::Bool, false, "When true the latest timestep will overwrite the existing file, so only a single timestep exists.")
             .def("position", Ty::Point, "0 0 0", "Set a positional offset, this vector will get added to the nodal coordinates to move the domain.")
@@ -1595,6 +1598,27 @@ pub(crate) fn origin(
         base,
         recover: false,
     }))
+}
+
+/// What the outputs say about the further numbers of the elements: whether to write them, and
+/// which. Only outputs that say something appear.
+pub(crate) fn element_ids(r: &Reader) -> Result<Vec<(bool, Option<Vec<String>>)>> {
+    let mut out = Vec::new();
+    let Some(block) = r.root.find("Outputs") else {
+        return Ok(out);
+    };
+    for s in r.active(block)? {
+        if s.str("type").as_deref() == Some("Exodus") {
+            let path = format!("Outputs/{}", s.name());
+            let p = r.block(object_params("Exodus"), s, &path)?;
+            if p.is_set("output_extra_element_ids") {
+                let names = "extra_element_ids_to_output";
+                let names = p.is_set(names).then(|| p.strs(names));
+                out.push((p.bool("output_extra_element_ids")?, names));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Properties that the outputs ask of all materials, and what to print about their output.

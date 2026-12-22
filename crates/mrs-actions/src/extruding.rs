@@ -33,7 +33,8 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .opt("num_layers", Ty::Ints, "The number of layers for each elevation - must be num_elevations in length!")
             .opt("subdomain_swaps", Ty::Str, "For each row, every two entries are interpreted as a pair of 'from' and 'to' to remap the subdomains for that elevation. Subdomains may be specified by name or ID. A 'to' name absent from the input mesh creates a new subdomain")
             .opt("boundary_swaps", Ty::Str, "For each row, every two entries are interpreted as a pair of 'from' and 'to' to remap the boundaries for that elevation")
-            .unported(&["elem_integer_names_to_swap", "elem_integers_swaps"])
+            .opt("elem_integer_names_to_swap", Ty::Strs, "Array of element extra integer names that need to be swapped during extrusion.")
+            .opt("elem_integers_swaps", Ty::Str, "For each row, every two entries are interpreted as a pair of 'from' and 'to' to remap the element extra integer for that elevation. If multiple element extra integers need to be swapped, the enties are stacked based on the order provided in 'elem_integer_names_to_swap' to form the third dimension.")
             .opt("direction", Ty::Point, "A vector that points in the direction to extrude (note, this will be normalized internally - so don't worry about it here)")
             .opt("extrusion_curve", Ty::Str, "Name of the mesh generator providing the line mesh curve to be extruded along. The extrusion path follows the node order in the line mesh")
             .opt("start_extrusion_direction", Ty::Point, "A vector that points in the starting direction for extruding along a curve.")
@@ -65,11 +66,10 @@ pub(crate) fn run(p: &InputParameters, m: Mesh, mut others: Vec<Mesh>) -> Result
 }
 
 fn unfit(p: &InputParameters, t: ElemType) -> Error {
-    match t {
-        ElemType::Tri3 | ElemType::Tri6 => {
-            Error::not_ported("the extrusion of triangles to prisms is not ported yet").at(&p.loc)
-        }
-        _ => p.obj_err("You cannot extrude a 3D mesh !"),
+    match t.dim() {
+        3 => p.obj_err("You cannot extrude a 3D mesh !"),
+        _ => Error::not_ported(format!("the extrusion of {t:?} elements is not ported yet"))
+            .at(&p.loc),
     }
 }
 
@@ -390,6 +390,43 @@ fn numbers(p: &InputParameters, param: &str) -> Result<Vec<Vec<i32>>> {
         .collect()
 }
 
+/// Numbers of the elements to replace: their place, and a map for every elevation.
+type Swaps = Vec<(usize, Vec<BTreeMap<u64, u64>>)>;
+fn integer_swaps(p: &InputParameters, m: &Mesh, count: usize) -> Result<Swaps> {
+    let (names, param) = (p.strs("elem_integer_names_to_swap"), "elem_integers_swaps");
+    let text = p.get(param).unwrap_or_default();
+    let tables: Vec<&str> = text.split('|').filter(|t| !t.trim().is_empty()).collect();
+    let mut out = Vec::new();
+    if !tables.is_empty() && tables.len() != names.len() {
+        return Err(p.err(param, "If specified, 'elem_integers_swaps' must have the same length as the length of 'elem_integer_names_to_swap'."));
+    }
+    for (i, name) in names.iter().enumerate() {
+        let k = m.integer(name).ok_or_else(|| {
+            let text = format_args!("Element {} of 'elem_integer_names_to_swap' in is not a valid extra element integer of the input mesh.", i + 1);
+            p.err("elem_integer_names_to_swap", text)
+        })?;
+        let Some(table) = tables.get(i) else {
+            continue;
+        };
+        let rows = rows(table, ';');
+        if rows.len() != count {
+            return Err(p.err(param, "If specified, each element of 'elem_integers_swaps' must have the same length as the length of 'heights'."));
+        }
+        let mut maps = Vec::new();
+        for (j, r) in rows.iter().enumerate() {
+            if r.len() % 2 != 0 {
+                return Err(p.err(param, format_args!("Row {} of {param} in {} does not contain an even number of entries! Num entries: {}", i * count + j + 1, p.name, r.len())));
+            }
+            let ids = r.iter().map(|w| w.parse::<u64>());
+            let ids: Vec<u64> = (ids.collect::<std::result::Result<_, _>>())
+                .map_err(|_| p.err(param, "expected whole numbers"))?;
+            maps.push(ids.chunks(2).map(|c| (c[0], c[1])).collect());
+        }
+        out.push((k, maps));
+    }
+    Ok(out)
+}
+
 /// Rows of pairs as maps.
 fn pairs(p: &InputParameters, param: &str, rows: &[Vec<i32>]) -> Result<Vec<BTreeMap<i32, i32>>> {
     let map = |(i, r): (usize, &Vec<i32>)| {
@@ -645,7 +682,15 @@ fn advanced(p: &InputParameters, m: &Mesh, curve: Option<Mesh>) -> Result<Mesh> 
         boundary: &|l, b| swap(&boundary_swaps, l, b),
         flip: true,
     };
-    let x = modify::extrude(m, &layers).map_err(|t| unfit(p, t))?;
+    let mut x = modify::extrude(m, &layers).map_err(|t| unfit(p, t))?;
+    for (k, swaps) in integer_swaps(p, m, count)? {
+        for e in 0..x.mesh.n_elems() {
+            let swaps = &swaps[elevation[e / x.section]];
+            if let Some(&to) = swaps.get(&m.integers[k].1[e % x.section]) {
+                x.mesh.integers[k].1[e] = to;
+            }
+        }
+    }
 
     // numbers of the new boundaries
     let mut named: Vec<(&str, i32)> = Vec::new();
