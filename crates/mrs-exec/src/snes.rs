@@ -93,6 +93,24 @@ impl Nonlinear for Ordered<'_> {
         Ok(Verdict::Iterating)
     }
 
+    fn updated(&mut self, x: &[f64], step: &[f64], new: &mut [f64]) -> bool {
+        if self.problem.dampers.is_empty() {
+            return false;
+        }
+        let ours = |v: &[f64]| {
+            let mut to = vec![0.0; v.len()];
+            (self.from.iter().zip(v)).for_each(|(&d, &v)| to[d as usize] = v);
+            to
+        };
+        let (full, taken) = (ours(new), ours(step));
+        let part = self.problem.damping(&full, &taken);
+        if part < 1.0 {
+            let to = new.iter_mut().zip(x).zip(step);
+            to.for_each(|((n, x), s)| *n = x - part * s);
+        }
+        part < 1.0
+    }
+
     fn nonlinear(&mut self, iteration: usize, norm: f64) {
         let p = &mut *self.problem;
         p.nonlinear_its = iteration;

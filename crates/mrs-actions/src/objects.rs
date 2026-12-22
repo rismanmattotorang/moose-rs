@@ -26,6 +26,9 @@ pub(crate) struct Objects {
     /// Postprocessors, then user objects and vector postprocessors.
     pub postprocessors: Vec<Item>,
     pub ics: Vec<Item>,
+    pub dampers: Vec<Item>,
+    /// Which objects of [`Objects::lists`] run, once a control may change that.
+    pub active: Option<Vec<Vec<bool>>>,
 }
 
 /// What the translation needs besides the objects.
@@ -46,6 +49,8 @@ pub(crate) struct Made<'a> {
     pub pps: Vec<PpTerm>,
     pub pp_order: Vec<usize>,
     pub ics: Vec<IcTerm>,
+    /// Without the disabled ones.
+    pub dampers: Vec<DamperTerm>,
     pub hidden: BTreeMap<String, Vec<String>>,
     pub requests: Vec<Request>,
     pub readers: Vec<Reads>,
@@ -57,17 +62,13 @@ pub(crate) struct Made<'a> {
     pub interface_properties: Vec<(String, Vec<String>, Vec<i32>)>,
 }
 
-/// Names of the disabled objects of a list.
-fn off(list: &[Item]) -> Vec<&str> {
-    let idle = |i: &&Item| !i.p.bool("enable").unwrap_or(true);
-    list.iter().filter(idle).map(|i| &*i.p.name).collect()
-}
-
 impl Objects {
     /// Place of the functions in [`Objects::lists`].
     pub const FUNCTIONS: usize = 0;
+    const POSTPROCESSORS: usize = 11;
+    pub const DAMPERS: usize = 13;
 
-    pub fn lists(&self) -> [&Vec<Item>; 13] {
+    pub fn lists(&self) -> [&Vec<Item>; 14] {
         [
             &self.functions,
             &self.kernels,
@@ -82,9 +83,10 @@ impl Objects {
             &self.aux_kernels,
             &self.postprocessors,
             &self.ics,
+            &self.dampers,
         ]
     }
-    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 13] {
+    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 14] {
         [
             &mut self.functions,
             &mut self.kernels,
@@ -99,7 +101,32 @@ impl Objects {
             &mut self.aux_kernels,
             &mut self.postprocessors,
             &mut self.ics,
+            &mut self.dampers,
         ]
+    }
+
+    /// Names of the objects of a list that do not run.
+    fn off(&self, list: usize) -> Vec<&str> {
+        let runs = |k: usize, i: &Item| match &self.active {
+            Some(a) if list != Self::POSTPROCESSORS => a[list][k],
+            _ => i.p.bool("enable").unwrap_or(true),
+        };
+        (self.lists()[list].iter().enumerate())
+            .filter(|(k, i)| !runs(*k, i))
+            .map(|(_, i)| &*i.p.name)
+            .collect()
+    }
+
+    /// Makes the present `enable` of every object count, and tells whether that changes any.
+    /// Upstream does so before each solve only, except for user objects.
+    pub fn activate(&mut self) -> bool {
+        let on = |i: &Item| i.p.bool("enable").unwrap_or(true);
+        let now = (self.lists().iter())
+            .map(|l| l.iter().map(on).collect())
+            .collect();
+        let changed = self.active.as_ref() != Some(&now);
+        self.active = Some(now);
+        changed
     }
 
     /// Real parameters by path, for the postprocessors that report them.
@@ -125,15 +152,15 @@ impl Objects {
         aux: &mut Vec<AuxTerm>,
         pps: &mut [PpTerm],
     ) -> Result<()> {
-        let kernels = off(&self.kernels);
+        let kernels = self.off(1);
         physics.kernels.retain(|k| !kernels.contains(&&*k.name));
         physics.lumped.retain(|k| !kernels.contains(&&*k.0));
-        let scalars = off(&self.scalar_kernels);
+        let scalars = self.off(2);
         physics.scalars.retain(|k| !scalars.contains(&&*k.name));
-        let bcs = off(&self.bcs);
+        let bcs = self.off(4);
         physics.side_bcs.retain(|k| !bcs.contains(&&*k.name));
         physics.nodal_bcs.retain(|k| !bcs.contains(&&*k.name));
-        let (dg, interface) = (off(&self.dg_kernels), off(&self.interface_kernels));
+        let (dg, interface) = (self.off(5), self.off(7));
         physics.faces.retain(|k| {
             let list = match k.on {
                 Faces::Inside(_) => &dg,
@@ -141,13 +168,13 @@ impl Objects {
             };
             !list.contains(&&*k.name)
         });
-        let sources = off(&self.sources);
+        let sources = self.off(6);
         physics.points.retain(|k| !sources.contains(&&*k.term.name));
-        let materials = off(&self.materials);
+        let materials = self.off(8);
         physics.materials.retain(|k| !materials.contains(&&*k.name));
-        let (terms, scalars) = (off(&self.aux_kernels), off(&self.aux_scalars));
+        let (terms, scalars) = (self.off(10), self.off(3));
         aux.retain(|k| ![&terms, &scalars].iter().any(|l| l.contains(&&*k.name)));
-        let idle = off(&self.postprocessors);
+        let idle = self.off(11);
         for p in pps.iter_mut().filter(|p| idle.contains(&&*p.name)) {
             p.on = Exec(0);
         }
@@ -432,6 +459,25 @@ impl Objects {
         )?);
         aux_terms.extend(added.terms);
         let ic_terms = build_ics(&self.ics, mesh, solution, aux, &pp_terms, env)?;
+        let mut dampers = Vec::new();
+        for i in &self.dampers {
+            let mut b = Build::new(&i.p, env);
+            let Builder::Damper(make) = i.class.build else {
+                return Err(wrong(i));
+            };
+            let term = DamperTerm {
+                name: i.p.name.clone(),
+                obj: make(&mut b)?,
+                var: match i.p.declares("variable") {
+                    true => own_variable(&b, true)?,
+                    false => 0,
+                },
+                least: i.p.real("min_damping")?,
+            };
+            dampers.push(term);
+        }
+        let idle = self.off(Self::DAMPERS);
+        dampers.retain(|d: &DamperTerm| !idle.contains(&&*d.name));
         physics.n_props = env.props.n;
         physics.remembered.clone_from(&env.remembered);
         physics.grad_dot = env.grad_dot;
@@ -443,6 +489,7 @@ impl Objects {
             pps: pp_terms,
             pp_order,
             ics: ic_terms,
+            dampers,
             hidden: added.hidden,
             requests,
             readers,

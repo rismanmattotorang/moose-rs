@@ -224,8 +224,9 @@ pub fn renumber_boundary(m: &mut Mesh, from: i32, to: i32) {
     }
 }
 
-/// Moves every vertex inside a block of a plane mesh to the mean of its neighbours along the
-/// edges, as libMesh's `LaplaceMeshSmoother`; all nodes at once.
+/// Moves every vertex inside a block to the mean of its neighbours along the edges, as
+/// libMesh's `LaplaceMeshSmoother`; all nodes at once. The other nodes inside go to the mean
+/// of the vertices around them.
 pub fn smooth(m: &mut Mesh, iterations: usize) {
     let nb = m.neighbors();
     let mut fixed = vec![false; m.n_nodes()];
@@ -237,10 +238,18 @@ pub fn smooth(m: &mut Mesh, iterations: usize) {
                 on.iter().for_each(|&n| fixed[n as usize] = true);
             }
             if other.is_none_or(|o| e as u32 > o) {
-                edges[on[0] as usize].push(on[1]);
-                edges[on[1] as usize].push(on[0]);
+                let n = m.types[e].side_type().n_vertices();
+                for k in 0..if n > 2 { n } else { 1 } {
+                    let (a, b) = (on[k], on[(k + 1) % n]);
+                    edges[a as usize].push(b);
+                    edges[b as usize].push(a);
+                }
             }
         }
+    }
+    for near in &mut edges {
+        near.sort_unstable();
+        near.dedup();
     }
     for _ in 0..iterations {
         let old = m.nodes.clone();
@@ -251,6 +260,19 @@ pub fn smooth(m: &mut Mesh, iterations: usize) {
             m.nodes[n] = std::array::from_fn(|k| {
                 near.iter().map(|&i| old[i as usize][k]).sum::<f64>() / near.len() as f64
             });
+        }
+    }
+    for e in 0..m.n_elems() {
+        let t = m.types[e];
+        for i in t.n_vertices()..t.n_nodes() {
+            let n = m.elem(e)[i] as usize;
+            if !fixed[n] {
+                let near: Vec<u32> = t.vertices_around(i).map(|v| m.elem(e)[v]).collect();
+                m.nodes[n] = std::array::from_fn(|k| {
+                    let sum: f64 = near.iter().map(|&v| m.nodes[v as usize][k]).sum();
+                    sum / near.len() as f64
+                });
+            }
         }
     }
 }

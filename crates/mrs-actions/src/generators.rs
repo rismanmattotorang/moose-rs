@@ -9,7 +9,7 @@ use crate::Reader;
 use crate::mesh::{boundary_id, input};
 use mrs_core::{Error, Result};
 use mrs_expr::Expr;
-use mrs_mesh::{self as modify, Annulus, Break, Mesh, Point, SideFilter};
+use mrs_mesh::{self as modify, Annulus, Break, ElemType, Mesh, Point, SideFilter};
 use mrs_params::{InputParameters, Ty};
 
 /// Parameters of every generator, except its inputs.
@@ -86,7 +86,7 @@ fn new_boundary(p: InputParameters) -> InputParameters {
     p.req("new_boundary", Ty::Strs, doc)
 }
 
-pub(crate) const CLASSES: [&str; 16] = [
+pub(crate) const CLASSES: [&str; 18] = [
     "SubdomainIDGenerator",
     "BlockDeletionGenerator",
     "BoundaryDeletionGenerator",
@@ -100,6 +100,8 @@ pub(crate) const CLASSES: [&str; 16] = [
     "SideSetsFromNormalsGenerator",
     "SideSetsFromPointsGenerator",
     "AnnularMeshGenerator",
+    "SphereMeshGenerator",
+    "SmoothMeshGenerator",
     "TransformGenerator",
     "SubdomainPerElementGenerator",
     "BreakMeshByBlockGenerator",
@@ -187,25 +189,29 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 .req("points", Ty::Reals, "A list of points from which to start painting sidesets")
         }
         "AnnularMeshGenerator" => source()
-            .def("nr", Ty::Uint, 1, "Number of elements in the radial direction")
-            .range("nr", "nr>0")
-            .req("nt", Ty::Uint, "Number of elements in the angular direction")
-            .range("nt", "nt>0")
-            .req("rmin", Ty::Real, "Inner radius.  If rmin=0 then a disc mesh (with no central hole) will be created.")
-            .range("rmin", "rmin>=0.0")
-            .req("rmax", Ty::Real, "Outer radius")
+            .plus(ring())
             .opt("radial_positions", Ty::Reals, "Directly prescribed positions of intermediate radial nodes")
             .def("equal_area", Ty::Bool, false, "Whether to select the radial discretization to achieve equal areas of each ring")
-            .def("tmin", Ty::Real, 0.0, "Minimum angle, measured in radians anticlockwise from x axis")
-            .def("tmax", Ty::Real, std::f64::consts::TAU, "Maximum angle, measured in radians anticlockwise from x axis.")
-            .def("dmin", Ty::Real, 0.0, "Minimum degree, measured in degrees anticlockwise from x axis")
-            .def("dmax", Ty::Real, 360.0, "Maximum angle, measured in degrees anticlockwise from x axis.")
-            .def("growth_r", Ty::Real, 1.0, "The ratio of radial sizes of successive rings of elements")
             .range("growth_r", "growth_r!=0.0")
-            .def("quad_subdomain_id", Ty::Int, 0, "The subdomain ID given to the QUAD4 elements")
-            .def("tri_subdomain_id", Ty::Int, 1, "The subdomain ID given to the TRI3 elements")
             .opt("boundary_name_prefix", Ty::Str, "If provided, prefix the built in boundary names with this string")
             .def("boundary_id_offset", Ty::Int, 0, "This offset is added to the generated boundary IDs"),
+        "SphereMeshGenerator" => source()
+            .req("radius", Ty::Real, "Sphere (ball) radius")
+            .range("radius", "radius>0.0")
+            .req("nr", Ty::Uint, "Number of refinements")
+            .range("nr", "nr>=0")
+            .opt("elem_type", Ty::Enum(crate::mesh::ELEMS), "The type of element to generate")
+            .def("n_smooth", Ty::Uint, 0, "Number of smoothing operations"),
+        "SmoothMeshGenerator" => input()
+            .def("algorithm", Ty::Enum("variational laplace"), "variational", "The smoothing algorithm to use.")
+            .def("iterations", Ty::Uint, 1, "Laplace algorithm only: the number of smoothing iterations to do.")
+            .def("dilation_weight", Ty::Real, 0.5, "Variational algorithm only: the weight of the dilation metric. The distortion metric is given weight 1 - dilation_weight.")
+            .range("dilation_weight", "dilation_weight>=0.0 & dilation_weight<=1.0")
+            .def("preserve_subdomain_boundaries", Ty::Bool, true, "Variational algorithm only: whether the input mesh's subdomain boundaries should be preserved during the smoothing process.")
+            .def("relative_residual_tolerance", Ty::Real, 1e-12, "Variational algorithm only: solver relative residual tolerance.")
+            .def("absolute_residual_tolerance", Ty::Real, 1e-12, "Variational algorithm only: solver absolute residual tolerance.")
+            .def("verbosity", Ty::Uint, 1, "Variational algorithm only: verbosity level between 0 and 100.")
+            .range("verbosity", "0<=verbosity & verbosity<=100"),
         "TransformGenerator" => input()
             .req("transform", Ty::Enum("TRANSLATE=1 TRANSLATE_CENTER_ORIGIN=2 TRANSLATE_MIN_ORIGIN=3 ROTATE=4 SCALE=5 ROTATE_WITH_MATRIX=6 ROTATE_EXT=7"), "The type of transformation to perform")
             .opt("vector_value", Ty::Point, "The value to use for the transformation.")
@@ -221,6 +227,73 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .opt("split_transition_interface", Ty::Bool, "Obsolete; only true is allowed"),
         _ => return None,
     })
+}
+
+/// What `AnnularMesh` and `AnnularMeshGenerator` have in common.
+pub(crate) fn ring() -> InputParameters {
+    InputParameters::new()
+        .def(
+            "nr",
+            Ty::Uint,
+            1,
+            "Number of elements in the radial direction",
+        )
+        .range("nr", "nr>0")
+        .req(
+            "nt",
+            Ty::Uint,
+            "Number of elements in the angular direction",
+        )
+        .range("nt", "nt>0")
+        .req(
+            "rmin",
+            Ty::Real,
+            "Inner radius.  If rmin=0 then a disc mesh (with no central hole) will be created.",
+        )
+        .range("rmin", "rmin>=0.0")
+        .req("rmax", Ty::Real, "Outer radius")
+        .def(
+            "tmin",
+            Ty::Real,
+            0.0,
+            "Minimum angle, measured in radians anticlockwise from x axis",
+        )
+        .def(
+            "tmax",
+            Ty::Real,
+            std::f64::consts::TAU,
+            "Maximum angle, measured in radians anticlockwise from x axis.",
+        )
+        .def(
+            "dmin",
+            Ty::Real,
+            0.0,
+            "Minimum degree, measured in degrees anticlockwise from x axis",
+        )
+        .def(
+            "dmax",
+            Ty::Real,
+            360.0,
+            "Maximum angle, measured in degrees anticlockwise from x axis.",
+        )
+        .def(
+            "growth_r",
+            Ty::Real,
+            1.0,
+            "The ratio of radial sizes of successive rings of elements",
+        )
+        .def(
+            "quad_subdomain_id",
+            Ty::Int,
+            0,
+            "The subdomain ID given to the QUAD4 elements",
+        )
+        .def(
+            "tri_subdomain_id",
+            Ty::Int,
+            1,
+            "The subdomain ID given to the TRI3 elements",
+        )
 }
 
 /// An expression with the constants of the input; the slice holds the variables, then the
@@ -561,6 +634,33 @@ pub(crate) fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<
             }
         }
         "AnnularMeshGenerator" => m = annulus(p)?,
+        "SphereMeshGenerator" => m = sphere(p)?,
+        "SmoothMeshGenerator" => {
+            let laplace = p.option("algorithm")? == "LAPLACE";
+            let (now, other) = match laplace {
+                true => ("laplace", "variational"),
+                false => ("variational", "laplace"),
+            };
+            let foreign: &[&str] = match laplace {
+                true => &[
+                    "dilation_weight",
+                    "preserve_subdomain_boundaries",
+                    "relative_residual_tolerance",
+                    "absolute_residual_tolerance",
+                    "verbosity",
+                ],
+                false => &["iterations"],
+            };
+            let set = foreign.iter().find(|n| p.is_set(n));
+            if let Some(n) = set.filter(|_| p.is_set("algorithm")) {
+                return Err(p.obj_err(format_args!(" param '{n}' applies to algorithm='{other}' only and has no effect on the currently selected algorithm='{now}'.")));
+            }
+            if !laplace {
+                let text = format!("'{}/algorithm = variational' is not ported yet", p.path);
+                return Err(Error::not_ported(text).at(p.loc_of("algorithm")));
+            }
+            modify::smooth(&mut m, p.uint("iterations")?);
+        }
         "TransformGenerator" => transform(p, &mut m)?,
         "SubdomainPerElementGenerator" => {
             let ids = p.ints("subdomain_ids")?;
@@ -1073,7 +1173,7 @@ fn boxed_sides(p: &InputParameters, m: &mut Mesh) -> Result<()> {
     assign(p, m, sides, &new)
 }
 
-fn annulus(p: &InputParameters) -> Result<Mesh> {
+pub(crate) fn annulus(p: &InputParameters) -> Result<Mesh> {
     let radians = p.is_set("tmin") || p.is_set("tmax");
     if radians && (p.is_set("dmin") || p.is_set("dmax")) {
         return Err(p.err(
@@ -1081,9 +1181,13 @@ fn annulus(p: &InputParameters) -> Result<Mesh> {
             "You specified the angles using both degrees and radians. Please use degrees.",
         ));
     }
-    let given = p.reals("radial_positions")?;
+    let generator = p.declares("radial_positions");
+    let given = match generator {
+        true => p.reals("radial_positions")?,
+        false => Vec::new(),
+    };
     let (rmin, rmax) = (p.real("rmin")?, p.real("rmax")?);
-    let equal = p.bool("equal_area")?;
+    let equal = generator && p.bool("equal_area")?;
     if !given.is_empty() {
         for n in ["nr", "equal_area", "growth_r"] {
             if p.is_set(n) {
@@ -1186,8 +1290,25 @@ fn annulus(p: &InputParameters) -> Result<Mesh> {
         .zip(&names[..count])
         .map(|(i, n)| (i, format!("{prefix}{n}")))
         .collect();
-    m.shift_boundaries(p.int("boundary_id_offset")? as i32);
+    if generator {
+        m.shift_boundaries(p.int("boundary_id_offset")? as i32);
+    }
     Ok(m)
+}
+
+fn sphere(p: &InputParameters) -> Result<Mesh> {
+    let name = p.get("elem_type").unwrap_or("HEX8").to_uppercase();
+    let level = p.uint("nr")?;
+    if level > 8 {
+        return Err(p.err("nr", "more than 8 levels of refinement"));
+    }
+    let shape = |t, i, x| mrs_fe::geometric(t, i, x).0;
+    let of = |t| modify::ball(p.real("radius")?, level, t, p.uint("n_smooth")?, shape);
+    let made = ElemType::parse(&name).map(of).transpose()?.flatten();
+    made.ok_or_else(|| {
+        let text = format!("spheres of {name} elements are not ported yet");
+        Error::not_ported(text).at(p.loc_of("elem_type"))
+    })
 }
 
 fn transform(p: &InputParameters, m: &mut Mesh) -> Result<()> {

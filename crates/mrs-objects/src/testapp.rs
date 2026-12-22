@@ -9,7 +9,7 @@ use crate::build::{Base, Build, Builder, Class};
 use crate::functions::{Function, FunctionRef};
 use crate::{
     Coupled, Ctx, Flux, General, Ic, Material, MaterialObj, Nodal, NodalObj, Postprocessor, PpRef,
-    Qp, Weak, WeakObj,
+    Prop, Qp, Weak, WeakObj,
 };
 use mrs_ad::Scalar;
 use mrs_core::Result;
@@ -350,6 +350,61 @@ fn zero(_: &mut Build) -> Result<Box<dyn Ic>> {
     Ok(Box::new(Zero))
 }
 
+/// `MatCoefDiffusion`: diffusion with a property that must exist wherever the kernel is.
+struct MatCoef(Coupled, Prop);
+impl Weak for MatCoef {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let k = q.prop(self.1);
+        Flux::flux(q.grad(self.0).map(|g| g * k))
+    }
+}
+fn p_mat_coef() -> InputParameters {
+    none()
+        .opt(
+            "conductivity",
+            Ty::Str,
+            "the name of the material property for conductivity",
+        )
+        .def(
+            "test",
+            Ty::Enum("none=0 hasMaterialProperty=1"),
+            "none",
+            "Select the desired test",
+        )
+}
+fn mat_coef(b: &mut Build) -> Obj {
+    let name = b.p.str("conductivity")?;
+    let by = b
+        .env
+        .materials
+        .values()
+        .filter(|m| m.properties.contains(&name));
+    let blocks: Vec<i32> = by
+        .filter(|m| !m.boundary)
+        .flat_map(|m| m.blocks.clone())
+        .collect();
+    if b.p.option("test")?.starts_with("HASMATERIALPROPERTY") {
+        let result = if blocks.is_empty() {
+            "failed"
+        } else {
+            "passed"
+        };
+        return Err(b
+            .p
+            .obj_err(format_args!("hasMaterialProperty test {result}")));
+    }
+    let on = match &b.env.mesh {
+        Some(m) => m.resolve_blocks(&b.p.strs("block"))?,
+        None => Vec::new(),
+    };
+    if !on.iter().all(|i| blocks.contains(i)) {
+        return Err(b.p.obj_err(format_args!(
+            "The material property {name} is not defined on all blocks of the kernel"
+        )));
+    }
+    Ok(Box::new(MatCoef(b.variable()?, b.prop("conductivity")?)))
+}
+
 /// `MMSDiffusion`: diffusion with the coefficient of a manufactured solution.
 struct MmsDiffusion(Coupled, bool);
 impl Weak for MmsDiffusion {
@@ -598,6 +653,7 @@ pub(crate) const CLASSES: &[Class] = &[
     kernel("ADCoupledConvection", p_convection, convection),
     kernel("FuncCoefDiffusion", p_func_coef, func_coef),
     kernel("MMSDiffusion", none, mms_diffusion),
+    kernel("MatCoefDiffusion", p_mat_coef, mat_coef),
     kernel("EFieldAdvection", p_efield, efield),
     kernel(
         "DefaultPostprocessorDiffusion",

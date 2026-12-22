@@ -355,6 +355,8 @@ pub(crate) fn read(
     ex: &mut Executioner,
     (solve, error_on_warning): (bool, bool),
 ) -> Result<Controller> {
+    let mut objects = objects;
+    objects.activate();
     let mut c = Controller {
         entries: entries(&objects),
         functions: env.functions.clone(),
@@ -901,6 +903,7 @@ impl Controller {
         self.objects
             .drop_disabled(&mut made.physics, &mut made.aux, &mut made.pps)?;
         p.set_terms(made.physics, made.aux, made.pps)?;
+        p.dampers = made.dampers;
         if !functions {
             self.functions.clone_from(&env.functions);
             for c in &mut self.controls {
@@ -946,6 +949,13 @@ impl Steer for Controller {
             let done = self.act(&mut controls[k], p);
             self.controls = controls;
             done?;
+        }
+        self.apply(p)
+    }
+
+    fn activate(&mut self, p: &mut Problem) -> Result<()> {
+        if self.objects.activate() {
+            self.stale.push(Objects::DAMPERS);
         }
         self.apply(p)
     }

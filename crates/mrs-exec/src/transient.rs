@@ -200,6 +200,7 @@ impl Problem {
         self.execute(Exec::TIMESTEP_BEGIN)?;
         self.fields.t = 1.0;
         self.output(Exec::TIMESTEP_BEGIN)?;
+        self.steered(|s, p| s.activate(p))?;
         self.fields.t = s.time;
         let sys = System::new([0.0; 3]);
         if !self.newton(&sys)? {
@@ -365,6 +366,7 @@ impl Problem {
             self.fail_step = false;
             self.execute(Exec::TIMESTEP_BEGIN)?;
             self.output(Exec::TIMESTEP_BEGIN)?;
+            self.steered(|s, p| s.activate(p))?;
             let (sys, ok) = match &x.scheme {
                 _ if self.fail_step => (System::new([0.0; 3]), false),
                 Scheme::Stages(s) => self.stages(s, dt)?,

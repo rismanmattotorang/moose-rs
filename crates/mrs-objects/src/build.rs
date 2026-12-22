@@ -38,6 +38,7 @@ pub enum Base {
     InterfaceMaterial,
     DiracKernel,
     Reporter,
+    Damper,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -60,6 +61,7 @@ impl Base {
             Self::InterfaceMaterial => "InterfaceMaterial",
             Self::DiracKernel => "DiracKernel",
             Self::Reporter => "Reporter",
+            Self::Damper => "Damper",
         }
     }
 }
@@ -786,6 +788,7 @@ pub enum Builder {
     /// A source at points.
     Points(Make<crate::Points>),
     Postprocessor(Make<Postprocessor>),
+    Damper(Make<crate::Damper>),
 }
 
 /// A ported MOOSE class.
@@ -957,6 +960,12 @@ pub fn common_params(base: Base) -> InputParameters {
                 "When this object is executed.",
             ),
         Base::Function => p,
+        Base::Damper => p.def(
+            "min_damping",
+            Real,
+            0.0,
+            "Minimum value of computed damping. Damping lower than this will result in an exception being thrown and cutting the time step",
+        ),
         Base::Material => boundary(block(displaced(p)))
             .def(
                 "outputs",
@@ -1054,6 +1063,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::layered::CLASSES,
         crate::vectors::CLASSES,
         crate::reporters::CLASSES,
+        crate::dampers::CLASSES,
         crate::testapp::CLASSES,
     ]
     .into_iter()

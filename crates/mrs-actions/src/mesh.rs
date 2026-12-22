@@ -7,7 +7,7 @@
 use crate::generators::{
     self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
 };
-use crate::{Reader, extruding, graph, joining, radiation};
+use crate::{Reader, extruding, graph, joining, metadata, radiation};
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
 use mrs_hit::Node;
@@ -178,6 +178,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
     let mut p = match class {
         "GeneratedMesh" => common().plus(generated()),
         "FileMesh" => common().plus(file()),
+        "AnnularMesh" => common().plus(generators::ring()).range("growth_r", "growth_r>0.0"),
         "MeshGeneratorMesh" => common()
             .opt("final_generator", Ty::Str, "The final generator to use")
             .unported(&["data_driven_generator"]),
@@ -378,14 +379,16 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         _ => generators::schema(class)
             .or_else(|| joining::schema(class))
             .or_else(|| extruding::schema(class))
-            .or_else(|| radiation::schema(class))?,
+            .or_else(|| radiation::schema(class))
+            .or_else(|| metadata::schema(class))?,
     };
     p.class = class.to_string();
     Some(p)
 }
 
-pub(crate) const CLASSES: [&str; 15] = [
+pub(crate) const CLASSES: [&str; 16] = [
     "GeneratedMesh",
+    "AnnularMesh",
     "FileMesh",
     "MeshGeneratorMesh",
     "GeneratedMeshGenerator",
@@ -427,7 +430,9 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         (None, true) => "FileMesh".into(),
         (None, false) => "MeshGeneratorMesh".into(),
     };
-    if !generators.is_empty() && ["GeneratedMesh", "FileMesh"].contains(&class.as_str()) {
+    if !generators.is_empty()
+        && ["GeneratedMesh", "FileMesh", "AnnularMesh"].contains(&class.as_str())
+    {
         return Err(Error::input(format!("Mesh Generators present but the [Mesh] block is set to construct a \"{class}\" mesh, which does not use Mesh Generators in constructing the mesh.")).at(&block.loc));
     }
     let is_batch = |b: &&&Node| b.name() == "BatchMeshGeneratorAction";
@@ -449,6 +454,7 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
     }
     let mut m = match class.as_str() {
         "GeneratedMesh" => box_mesh(&p)?,
+        "AnnularMesh" => generators::annulus(&p)?,
         "FileMesh" => read_file(r, &p)?,
         _ => chain(r, &generators, p.get("final_generator"))?,
     };
@@ -773,6 +779,7 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
             let sides = f.sides(&m, &m.neighbors());
             assign(p, &mut m, sides, &names)?;
         }
+        c if metadata::CLASSES.contains(&c) => metadata::run(p, &mut m)?,
         radiation::PATCHES => radiation::divide(p, &mut m)?,
         "BreakBoundaryOnSubdomainGenerator" => {
             let mut ids = Vec::new();

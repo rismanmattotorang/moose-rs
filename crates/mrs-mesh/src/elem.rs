@@ -133,6 +133,23 @@ impl ElemType {
     pub fn side_vertices(self, s: usize) -> &'static [u8] {
         &self.table()[s][..self.side_type().n_vertices()]
     }
+    /// The vertices whose mean is a node of a second-order element.
+    pub fn vertices_around(self, i: usize) -> impl Iterator<Item = usize> {
+        let r = self.node_ref(i);
+        let simplex = matches!(self.linear(), Tri3 | Tet4);
+        (0..self.n_vertices()).filter(move |&v| {
+            let p = self.node_ref(v);
+            if simplex {
+                // the vertices are the origin and the unit vectors
+                let weight = match v {
+                    0 => 1.0 - r.iter().sum::<f64>(),
+                    _ => (0..3).map(|k| p[k] * r[k]).sum(),
+                };
+                return weight > 1e-12;
+            }
+            (0..self.dim()).all(|k| r[k] == 0.0 || r[k] == p[k])
+        })
+    }
     /// Reference coordinates of the nodes.
     pub fn node_ref(self, i: usize) -> [f64; 3] {
         const Q: [[f64; 3]; 9] = [

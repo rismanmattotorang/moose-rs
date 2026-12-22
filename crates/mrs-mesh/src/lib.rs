@@ -8,6 +8,7 @@
 //! `mrs-io`.
 #![forbid(unsafe_code)]
 
+mod ball;
 mod combine;
 mod disc;
 mod elem;
@@ -18,6 +19,7 @@ mod refine;
 mod sides;
 mod stitch;
 
+pub use ball::ball;
 pub use combine::*;
 pub use disc::{Disc, quarter_disc};
 pub use elem::ElemType;
@@ -59,6 +61,8 @@ pub struct Mesh {
     pub file_numbers: Vec<u32>,
     /// Set by `allow_renumbering = false`.
     pub keeps_numbers: bool,
+    /// Data that generators attach, by name: its type and its value as text.
+    pub data: BTreeMap<String, (String, String)>,
 }
 
 impl Mesh {

@@ -394,6 +394,16 @@ impl Problem {
                 }
                 (0..n).for_each(|i| self.fields.u[i] -= dx[i]);
             }
+            if !self.dampers.is_empty() {
+                let full = std::mem::take(&mut self.fields.u);
+                let taken: Vec<f64> = start.iter().zip(&full).map(|(a, b)| a - b).collect();
+                let part = self.damping(&full, &taken);
+                self.fields.u = full;
+                if part < 1.0 {
+                    let to = self.fields.u.iter_mut().zip(&start).zip(&taken);
+                    to.for_each(|((u, a), d)| *u = a - part * d);
+                }
+            }
             step = (self.fields.u.iter().zip(&start))
                 .map(|(a, b)| (a - b).powi(2))
                 .sum::<f64>()
@@ -407,6 +417,61 @@ impl Problem {
                 return Ok(rnorm.is_finite());
             }
         }
+    }
+
+    /// The part of an update that the dampers leave, where the full one leads from `u + step`
+    /// to `u`.
+    pub(crate) fn damping(&mut self, u: &[f64], step: &[f64]) -> f64 {
+        use mrs_objects::Damper;
+        let (mesh, dofs) = (self.asm.mesh(), self.asm.dofs());
+        let (mut least, mut failed) = (1.0f64, None);
+        let mut dof = Vec::new();
+        for d in &self.dampers {
+            let mut check = |part: f64| {
+                if part < d.least && failed.is_none() {
+                    let part = mrs_io::csv::number(part, 6);
+                    failed = Some(format!(
+                        "From damper: '{}' damping below min_damping: {part} Cutting timestep.",
+                        d.name
+                    ));
+                }
+                least = least.min(part);
+            };
+            match d.obj {
+                Damper::Constant(part) => check(part),
+                Damper::Local { nodal: true, rule } => {
+                    if dofs.vars[d.var].fe.is_nodal() {
+                        for k in dofs.var_dofs(mesh, d.var) {
+                            check(rule.at(u[k as usize], step[k as usize]));
+                        }
+                    }
+                }
+                Damper::Local { nodal: false, rule } => {
+                    for e in 0..mesh.n_elems() {
+                        dof.clear();
+                        dofs.elem_dofs(mesh, d.var, e, &mut dof);
+                        if dof.is_empty() {
+                            continue;
+                        }
+                        let of = |x: &[f64], phi: &[(f64, [f64; 3])]| -> f64 {
+                            dof.iter().zip(phi).map(|(&k, p)| x[k as usize] * p.0).sum()
+                        };
+                        let points = self.asm.shapes(d.var, e, None).chunks_exact(dof.len());
+                        let parts = points.map(|phi| rule.at(of(u, phi), of(step, phi)));
+                        check(parts.fold(1.0, f64::min));
+                    }
+                }
+            }
+        }
+        if let Some(text) = failed {
+            self.say(text);
+            self.fail_step = true;
+        }
+        if least < 1.0 {
+            let part = mrs_io::csv::number(least, 6);
+            self.say(format_args!(" Damping factor: {part}"));
+        }
+        least
     }
 
     /// Writes residual and Jacobian in libMesh's numbering, one entry per line with the sum of

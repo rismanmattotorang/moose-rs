@@ -10,6 +10,7 @@ use std::process::Command;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(petsc_int64)");
     println!("cargo::rustc-check-cfg=cfg(petsc_mpi_int)");
+    println!("cargo::rustc-check-cfg=cfg(petsc_enum_bool)");
     for v in ["PETSC_DIR", "PETSC_ARCH", "PKG_CONFIG_PATH"] {
         println!("cargo::rerun-if-env-changed={v}");
     }
@@ -64,6 +65,9 @@ fn find() -> Result<(), String> {
     // the type of a communicator is a pointer in Open MPI and an integer elsewhere
     if !has("PETSC_HAVE_OPENMPI") && !has("PETSC_HAVE_OMPI_MAJOR_VERSION") {
         println!("cargo::rustc-cfg=petsc_mpi_int");
+    }
+    if !header("petscsystypes.h")?.contains("typedef bool PetscBool;") {
+        println!("cargo::rustc-cfg=petsc_enum_bool");
     }
     let version = header("petscversion.h")?;
     let number = |name: &str| -> Option<u32> {

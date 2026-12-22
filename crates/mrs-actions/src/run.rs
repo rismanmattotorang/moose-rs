@@ -15,7 +15,7 @@ use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 27] = [
+pub(crate) const CLASSES: [&str; 28] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -37,6 +37,7 @@ pub(crate) const CLASSES: [&str; 27] = [
     "FDP",
     "FEProblem",
     "ControlOutput",
+    crate::properties::OUTPUT,
     "Checkpoint",
     "JSON",
     "Exodus",
@@ -288,9 +289,13 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         "SMP" => smp(),
         "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
-        "Exodus" | "CSV" | "Console" | "ControlOutput" | "JSON" | "Checkpoint" => {
-            object_params(class)
-        }
+        "Exodus"
+        | "CSV"
+        | "Console"
+        | "ControlOutput"
+        | "JSON"
+        | "Checkpoint"
+        | crate::properties::OUTPUT => object_params(class),
         "MooseVariable" => crate::schema::variable(),
         _ => return None,
     })
@@ -1213,6 +1218,7 @@ fn object_params(class: &str) -> InputParameters {
             .def("num_files", Ty::Uint, 2, "Number of the restart files to save")
             .def("suffix", Ty::Str, "cp", "This will be appended to the file_base to create the directory name for checkpoint files.")
             .def("wall_time_interval", Ty::Real, 3600.0, "The target wall time interval (in seconds) at which to output"),
+        crate::properties::OUTPUT => p.set_default("execute_on", "INITIAL"),
         "ControlOutput" => p
             .set_default("execute_on", "INITIAL TIMESTEP_BEGIN")
             .def("clear_after_output", Ty::Bool, true, "Clear the active control display after each output.")
@@ -1537,6 +1543,11 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 "CSV" => Format::Csv,
                 "Console" => Format::Console,
                 "ControlOutput" => Format::Controls,
+                // written before the solution starts
+                crate::properties::OUTPUT => {
+                    r.block(object_params(&class), s, &path)?;
+                    continue;
+                }
                 "JSON" => Format::Json,
                 "Checkpoint" => Format::Checkpoint,
                 c => return Err(unknown_object(c, "Outputs", &s.loc)),

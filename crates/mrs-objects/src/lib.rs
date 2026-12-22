@@ -14,6 +14,7 @@ mod aux;
 mod bcs;
 mod build;
 mod csv;
+mod dampers;
 mod faces;
 mod fields;
 mod functions;
@@ -38,9 +39,10 @@ pub use build::{
     Base, Build, Builder, Class, EXEC, Env, Field, Files, Functor, GapRequest, Kind, MaterialInfo,
     Props, common_params, prepare, registry,
 };
+pub use dampers::{Damper, Rule};
 pub use functions::{Constant, Function, FunctionRef, inline_function};
 pub use gap::p_search;
-pub use ics::Ic;
+pub use ics::{At, Ic};
 pub use kernels::{body_force, p_body_force};
 pub use materials::derivative_name;
 pub use matlib::tensor_entries;

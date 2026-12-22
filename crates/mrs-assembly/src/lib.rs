@@ -533,6 +533,13 @@ impl Assembler {
         self.reinit_at(ph, st, self.place(e, side), s)
     }
 
+    /// Shape functions of a variable at the points of [`Self::reinit`], `[q * n + i]`. The
+    /// auxiliary variables follow the others.
+    pub fn shapes(&self, var: usize, e: usize, side: Option<usize>) -> &[(f64, [f64; 3])] {
+        let at = self.place(e, side);
+        &at.tables.basis[self.fe_of[var]][at.k]
+    }
+
     /// The quadrature points of the volume or of one side of element `e`.
     fn place(&self, e: usize, side: Option<usize>) -> Place<'_> {
         Place {

@@ -128,10 +128,21 @@ pub struct IcTerm {
     pub pps: Vec<usize>,
 }
 
+/// A damper and its variable, which a constant one does not use.
+pub struct DamperTerm {
+    pub name: String,
+    pub obj: mrs_objects::Damper,
+    pub var: usize,
+    /// A step for which less is left fails.
+    pub least: f64,
+}
+
 /// Changes a problem while it runs; implemented by the controls of an input file.
 pub trait Steer {
     /// Runs what is scheduled on `flag`.
     fn steer(&mut self, flag: Exec, problem: &mut Problem) -> mrs_core::Result<()>;
+    /// The solve is about to start: what was enabled or disabled takes effect.
+    fn activate(&mut self, problem: &mut Problem) -> mrs_core::Result<()>;
     /// The last step failed and is about to be repeated.
     fn retry(&mut self, problem: &mut Problem) -> mrs_core::Result<()>;
     /// Text for the terminal: what can be changed (on `INITIAL`) or what was changed since the
@@ -183,6 +194,7 @@ pub struct Problem {
     pub pps: Vec<PpTerm>,
     pub pp_order: Vec<usize>,
     pub ics: Vec<IcTerm>,
+    pub dampers: Vec<DamperTerm>,
     pub outputs: Vec<Output>,
     pub options: SolverOptions,
     pub fields: Fields,
@@ -253,6 +265,7 @@ impl Problem {
             aux: Vec::new(),
             pps: Vec::new(),
             pp_order: Vec::new(),
+            dampers: Vec::new(),
             ics: Vec::new(),
             outputs: Vec::new(),
             options: SolverOptions::default(),

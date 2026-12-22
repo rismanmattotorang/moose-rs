@@ -27,8 +27,8 @@ builds one with hypre, MUMPS and SuperLU_DIST.
 The upstream tests run with both solvers. `PETSC=1 scripts/sweep.sh` writes
 [PARITY-PETSC.md](PARITY-PETSC.md) and fails on a failure that `tests/exceptions-petsc.txt` does not
 explain. All 16 upstream tests that compare the iteration counts of time integrators pass with
-PETSc. At commit `d076f00` (2026-12-22, iMac, Core i3-8100, macOS 15.8) 1,596 tests passed and 9 failed with PETSc;
-with the built-in solver 1,589 passed and 26 failed.
+PETSc. With the change that adds dampers (2026-12-22, iMac, Core i3-8100, macOS 15.8) 1,790 tests passed and 9 failed with PETSc;
+with the built-in solver 1,784 passed and 27 failed.
 
 ## Limits
 

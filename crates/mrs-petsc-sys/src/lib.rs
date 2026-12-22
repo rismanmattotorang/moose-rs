@@ -10,7 +10,20 @@
 use std::ffi::{c_char, c_int, c_void};
 
 pub type PetscErrorCode = c_int;
-pub type PetscBool = c_int;
+/// An enumeration in older versions. The size matters where PETSc takes the address of one.
+#[cfg(petsc_enum_bool)]
+mod boolean {
+    pub type PetscBool = std::ffi::c_int;
+    pub const PETSC_FALSE: PetscBool = 0;
+    pub const PETSC_TRUE: PetscBool = 1;
+}
+#[cfg(not(petsc_enum_bool))]
+mod boolean {
+    pub type PetscBool = bool;
+    pub const PETSC_FALSE: PetscBool = false;
+    pub const PETSC_TRUE: PetscBool = true;
+}
+pub use boolean::{PETSC_FALSE, PETSC_TRUE, PetscBool};
 #[cfg(petsc_int64)]
 pub type PetscInt = i64;
 #[cfg(not(petsc_int64))]
@@ -29,7 +42,7 @@ macro_rules! objects {
         pub type $name = *mut $tag;
     )*};
 }
-objects! { PC _p_PC  Vec _p_Vec  Mat _p_Mat  SNES _p_SNES  KSP _p_KSP  PetscOptions _n_PetscOptions }
+objects! { PC _p_PC  Vec _p_Vec  Mat _p_Mat  SNES _p_SNES  KSP _p_KSP  SNESLineSearch _p_LineSearch  PetscOptions _n_PetscOptions }
 
 pub const MAT_FINAL_ASSEMBLY: c_int = 0;
 pub const INSERT_VALUES: c_int = 1;
@@ -55,6 +68,16 @@ pub type SNESFunctionFn = unsafe extern "C" fn(SNES, Vec, Vec, *mut c_void) -> P
 pub type SNESJacobianFn = unsafe extern "C" fn(SNES, Vec, Mat, Mat, *mut c_void) -> PetscErrorCode;
 pub type SNESConvergenceFn =
     unsafe extern "C" fn(SNES, PetscInt, f64, f64, f64, *mut c_int, *mut c_void) -> PetscErrorCode;
+/// The iterate, the direction, the new iterate, and whether the last two were changed.
+pub type SNESPostCheckFn = unsafe extern "C" fn(
+    SNESLineSearch,
+    Vec,
+    Vec,
+    Vec,
+    *mut PetscBool,
+    *mut PetscBool,
+    *mut c_void,
+) -> PetscErrorCode;
 pub type SNESMonitorFn = unsafe extern "C" fn(SNES, PetscInt, f64, *mut c_void) -> PetscErrorCode;
 pub type KSPMonitorFn = unsafe extern "C" fn(KSP, PetscInt, f64, *mut c_void) -> PetscErrorCode;
 pub type MatMFFDFn = unsafe extern "C" fn(*mut c_void, Vec, Vec) -> PetscErrorCode;
@@ -167,6 +190,12 @@ unsafe extern "C" {
     pub fn SNESSetDivergenceTolerance(s: SNES, tolerance: f64) -> PetscErrorCode;
     pub fn SNESSetFromOptions(s: SNES) -> PetscErrorCode;
     pub fn SNESSetSolution(s: SNES, x: Vec) -> PetscErrorCode;
+    pub fn SNESGetLineSearch(s: SNES, l: *mut SNESLineSearch) -> PetscErrorCode;
+    pub fn SNESLineSearchSetPostCheck(
+        l: SNESLineSearch,
+        f: Option<SNESPostCheckFn>,
+        ctx: *mut c_void,
+    ) -> PetscErrorCode;
     pub fn SNESSetUp(s: SNES) -> PetscErrorCode;
     pub fn SNESSolve(s: SNES, b: Vec, x: Vec) -> PetscErrorCode;
     pub fn SNESGetIterationNumber(s: SNES, n: *mut PetscInt) -> PetscErrorCode;

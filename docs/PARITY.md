@@ -7,32 +7,34 @@ MPI, optional libraries, or a test that did not pass.
 
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
-| auxkernels | 45 | 0 | 109 | 15 | 169 |
+| auxkernels | 55 | 0 | 100 | 14 | 169 |
 | bcs | 75 | 0 | 33 | 10 | 118 |
-| controls | 44 | 0 | 26 | 36 | 106 |
+| controls | 52 | 1 | 17 | 36 | 106 |
+| dampers | 13 | 0 | 0 | 2 | 15 |
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
 | dirackernels | 24 | 0 | 9 | 2 | 35 |
 | functions | 59 | 0 | 21 | 26 | 106 |
-| ics | 36 | 0 | 19 | 6 | 61 |
+| ics | 38 | 0 | 18 | 5 | 61 |
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
-| kernels | 154 | 1 | 89 | 18 | 262 |
-| materials | 112 | 0 | 135 | 19 | 266 |
-| mesh | 33 | 0 | 76 | 33 | 142 |
-| meshgenerators | 303 | 0 | 500 | 78 | 881 |
-| misc | 114 | 3 | 143 | 70 | 330 |
-| modules/heat_transfer | 136 | 3 | 124 | 48 | 311 |
-| outputs | 100 | 2 | 140 | 52 | 294 |
-| postprocessors | 101 | 14 | 116 | 10 | 241 |
+| kernels | 155 | 1 | 88 | 18 | 262 |
+| materials | 124 | 0 | 125 | 17 | 266 |
+| mesh | 43 | 0 | 66 | 33 | 142 |
+| meshgenerators | 340 | 0 | 463 | 78 | 881 |
+| misc | 116 | 3 | 141 | 70 | 330 |
+| modules/heat_transfer | 141 | 3 | 119 | 48 | 311 |
+| outputs | 103 | 2 | 137 | 52 | 294 |
+| postprocessors | 102 | 14 | 115 | 10 | 241 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
 | restart | 23 | 0 | 14 | 26 | 63 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 45 | 2 | 20 | 5 | 72 |
-| userobjects | 73 | 0 | 129 | 19 | 221 |
+| userobjects | 74 | 0 | 128 | 19 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1679** | **26** | **1817** | **513** | **4035** |
+| **Total** | **1784** | **27** | **1728** | **511** | **4050** |
 
 ## Known failures
 
+* `controls/time_periods/dampers.control`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `kernels/ad_coupled_value.trust_user_and_then_error`: expects PETSc to stop on a missing matrix entry; the pattern here is always complete
 * `misc/check_error.checked_pointer_param_test`: the error gives a position here, not a range of columns
 * `misc/check_error.missing_req_par_action_obj_test`: the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported

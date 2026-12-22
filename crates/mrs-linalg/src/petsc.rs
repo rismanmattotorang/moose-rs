@@ -37,6 +37,10 @@ pub trait Nonlinear {
     /// Fills the values of `j`, which has the pattern given to [`solve`].
     fn jacobian(&mut self, x: &[f64], j: &mut Csr) -> Result<()>;
     fn judge(&mut self, i: Iterate) -> Result<Verdict>;
+    /// May change the iterate `new = x - step`, and tells whether it did.
+    fn updated(&mut self, _x: &[f64], _step: &[f64], _new: &mut [f64]) -> bool {
+        false
+    }
     /// Called with every residual norm of the nonlinear and of the linear iteration.
     fn nonlinear(&mut self, iteration: usize, norm: f64);
     fn linear(&mut self, iteration: usize, norm: f64);
@@ -267,6 +271,30 @@ unsafe extern "C" fn jacobian(_: SNES, x: Vec, a: Mat, p: Mat, ctx: *mut c_void)
     let done = c.jacobian(x, a, p);
     c.code(done)
 }
+unsafe extern "C" fn updated(
+    _: SNESLineSearch,
+    x: Vec,
+    step: Vec,
+    new: Vec,
+    _: *mut PetscBool,
+    changed: *mut PetscBool,
+    ctx: *mut c_void,
+) -> PetscErrorCode {
+    // SAFETY: registered with the context of `solve`.
+    let c = unsafe { context(ctx) };
+    let n = c.values.n();
+    let done = with_read(x, n, |x| {
+        with_read(step, n, |step| {
+            with_write(new, n, |new| {
+                let yes = c.problem.updated(x, step, new);
+                // SAFETY: PETSc gives a valid place for the answer.
+                unsafe { *changed = if yes { PETSC_TRUE } else { PETSC_FALSE } };
+                Ok(())
+            })
+        })
+    });
+    c.code(done)
+}
 unsafe extern "C" fn judge(
     s: SNES,
     it: PetscInt,
@@ -416,7 +444,7 @@ pub fn solve_linear(
         call!(KSPGetPC(o.ksp, &mut pc))?;
         call!(PCSetType(pc, c"jacobi".as_ptr()))?;
     }
-    call!(KSPSetInitialGuessNonzero(o.ksp, 1))?;
+    call!(KSPSetInitialGuessNonzero(o.ksp, PETSC_TRUE))?;
     call!(KSPSetFromOptions(o.ksp))?;
     call!(KSPSetTolerances(
         o.ksp,
@@ -525,6 +553,9 @@ pub fn solve(
         call!(SNESSetFromOptions(snes))?;
         call!(SNESSetSolution(snes, o.x))?;
         call!(SNESSetUp(snes))?;
+        let mut search = null_mut();
+        call!(SNESGetLineSearch(snes, &mut search))?;
+        call!(SNESLineSearchSetPostCheck(search, Some(updated), c))?;
         let (mut a, mut p) = (null_mut(), null_mut());
         call!(SNESGetJacobian(
             snes,
@@ -535,7 +566,7 @@ pub fn solve(
         ))?;
         // both do nothing for an assembled matrix
         call!(MatMFFDSetFunction(a, Some(product_residual), c))?;
-        call!(MatSNESMFSetReuseBase(a, 1))?;
+        call!(MatSNESMFSetReuseBase(a, PETSC_TRUE))?;
         call!(SNESSolve(snes, null_mut(), o.x))?;
         let (mut reason, mut its, mut linear_its) = (0, 0, 0);
         call!(SNESGetConvergedReason(snes, &mut reason))?;

@@ -53,6 +53,51 @@ impl Acc {
     }
 }
 
+/// The solution of `a x = b` for a symmetric matrix without negative eigenvalues, the shortest
+/// one when there are several, from the eigenvectors by Jacobi's method.
+fn shortest(mut a: Vec<f64>, b: &[f64]) -> Vec<f64> {
+    let n = b.len();
+    let mut v: Vec<f64> = (0..n * n)
+        .map(|k| f64::from(u8::from(k % (n + 1) == 0)))
+        .collect();
+    let size = (0..n).map(|i| a[i * n + i].abs()).fold(0.0, f64::max);
+    for _ in 0..50 {
+        let mut rest: f64 = 0.0;
+        for p in 0..n {
+            for q in p + 1..n {
+                let off = a[p * n + q];
+                rest = rest.max(off.abs());
+                if off == 0.0 {
+                    continue;
+                }
+                let theta = (a[q * n + q] - a[p * n + p]) / (2.0 * off);
+                let t = theta.signum() / (theta.abs() + theta.hypot(1.0));
+                let c = 1.0 / t.hypot(1.0);
+                let s = t * c;
+                for k in 0..n {
+                    let (x, y) = (a[k * n + p], a[k * n + q]);
+                    (a[k * n + p], a[k * n + q]) = (c * x - s * y, s * x + c * y);
+                }
+                for k in 0..n {
+                    let (x, y) = (a[p * n + k], a[q * n + k]);
+                    (a[p * n + k], a[q * n + k]) = (c * x - s * y, s * x + c * y);
+                    let (x, y) = (v[k * n + p], v[k * n + q]);
+                    (v[k * n + p], v[k * n + q]) = (c * x - s * y, s * x + c * y);
+                }
+            }
+        }
+        if rest <= 1e-17 * size {
+            break;
+        }
+    }
+    let mut x = vec![0.0; n];
+    for k in (0..n).filter(|k| a[k * n + k] > 1e-13 * size) {
+        let along: f64 = (0..n).map(|i| v[i * n + k] * b[i]).sum();
+        (0..n).for_each(|i| x[i] += v[i * n + k] * along / a[k * n + k]);
+    }
+    x
+}
+
 impl Problem {
     /// Runs the controls and then all other objects scheduled on `flag`; the controls of
     /// `INITIAL` run after the initial set-up instead.
@@ -262,7 +307,22 @@ impl Problem {
             }
             dof.clear();
             map.elem_dofs(mesh, a.var, e, &mut dof);
-            let Some(&d) = dof.first() else { continue };
+            let mut shapes = (e, side);
+            if dof.is_empty() {
+                // the variable may live on the element made from this side
+                let Some(i) = side else { continue };
+                const RULE: &str = "Make sure that the lower-d variable lives on a lower-d block that is a superset of the boundary";
+                let Some(low) = self.element_of_side(e, i) else {
+                    return Err(Error::input(format!(
+                        "No lower-dimensional element. {RULE}"
+                    )));
+                };
+                map.elem_dofs(mesh, a.var, low, &mut dof);
+                if dof.is_empty() {
+                    return Err(Error::input(format!("No degrees of freedom. {RULE}")));
+                }
+                shapes = (low, None);
+            }
             let st = mrs_assembly::State {
                 aux,
                 ..self.fields.state()
@@ -273,13 +333,46 @@ impl Problem {
                 place: mesh.centroid(e),
                 ..self.ctx_with(aux)
             };
-            let mut acc = Acc::new(Reduce::Average);
-            for q in 0..s.batch.len() {
-                acc.add(a.obj.value_at(&ctx, &s.batch, q), s.geom.jxw[q]);
+            let at = |q| a.obj.value_at(&ctx, &s.batch, q);
+            if let [d] = dof[..] {
+                let mut acc = Acc::new(Reduce::Average);
+                for q in 0..s.batch.len() {
+                    acc.add(at(q), s.geom.jxw[q]);
+                }
+                aux[d as usize] = acc.finish();
+                continue;
             }
-            aux[d as usize] = acc.finish();
+            // least squares; on a side the mass matrix lacks rank, and the shortest solution
+            // is taken as upstream
+            let (n, phi) = (
+                dof.len(),
+                self.asm
+                    .shapes(self.asm.dofs().vars.len() + a.var, shapes.0, shapes.1),
+            );
+            let (mut mass, mut load) = (vec![0.0; n * n], vec![0.0; n]);
+            for (q, phi) in phi.chunks_exact(n).enumerate() {
+                let (w, v) = (s.geom.jxw[q], at(q));
+                for i in 0..n {
+                    load[i] += w * phi[i].0 * v;
+                    for j in 0..n {
+                        mass[i * n + j] += w * phi[i].0 * phi[j].0;
+                    }
+                }
+            }
+            for (&d, x) in dof.iter().zip(shortest(mass, &load)) {
+                aux[d as usize] = x;
+            }
         }
         Ok(())
+    }
+
+    /// The element of lower dimension that a generator made from a side.
+    fn element_of_side(&self, e: usize, side: usize) -> Option<usize> {
+        let mesh = self.asm.mesh();
+        let on = mesh.side_nodes(e, side);
+        let mut of = mesh.parents.iter().filter(|p| *p.1 as usize == e);
+        let same = |low: usize| mesh.elem(low).iter().all(|n| on.contains(n));
+        of.find(|p| same(*p.0 as usize)).map(|p| *p.0 as usize)
     }
 
     /// Nodes of the elements of some blocks, ascending.
@@ -583,5 +676,20 @@ impl Problem {
             ));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortest;
+
+    #[test]
+    fn least_squares() {
+        let near = |a: Vec<f64>, b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-14);
+        let a = vec![4.0, 1.0, 0.5, 1.0, 3.0, 0.0, 0.5, 0.0, 2.0];
+        assert!(near(shortest(a, &[7.5, 7.0, 6.5]), [1.0, 2.0, 3.0]));
+        // of all solutions of x + y = 2, z = 0
+        let a = vec![1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        assert!(near(shortest(a, &[2.0, 2.0, 0.0]), [1.0, 1.0, 0.0]));
     }
 }

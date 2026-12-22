@@ -18,8 +18,10 @@ mod initial;
 mod joining;
 mod matout;
 mod mesh;
+mod metadata;
 mod objects;
 mod periodic;
+mod properties;
 mod radiation;
 mod run;
 mod schema;
@@ -34,7 +36,7 @@ use mrs_assembly::{
 };
 use mrs_core::{Error, ErrorKind, Result};
 use mrs_dof::{DofMap, VarSpec};
-use mrs_exec::{AuxTerm, Exec, Executioner, IcTerm, PpTerm, Problem};
+use mrs_exec::{AuxTerm, DamperTerm, Exec, Executioner, IcTerm, PpTerm, Problem};
 use mrs_fe::{Family, FeType};
 use mrs_hit::Node;
 use mrs_mesh::Mesh;
@@ -284,12 +286,13 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 28] = [
+const BLOCKS: [&str; 29] = [
     "GrayDiffuseRadiation",
     "ThermalContact",
     "Controls",
     "Reporters",
     "DiracKernels",
+    "Dampers",
     "UserObjects",
     "VectorPostprocessors",
     "ScalarKernels",
@@ -330,7 +333,7 @@ fn sections(root: &Node) -> Result<()> {
         if s.name() == "Debug" {
             for f in s.fields() {
                 let value = f.text().unwrap_or_default();
-                let done = f.name() == "show_controllable";
+                let done = ["show_controllable", "show_material_props"].contains(&f.name());
                 if done || ["", "false", "0"].contains(&value.trim()) {
                     continue;
                 }
@@ -359,7 +362,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "Convergence"
                     | "Correctors"
                     | "Covariance"
-                    | "Dampers"
                     | "FVGradientMethods"
                     | "Testing"
                     | "DGDiffusionAction"
@@ -537,6 +539,7 @@ pub fn build(
     postprocessors.extend(users.extract_if(.., |u| u.class.base == Base::Postprocessor));
     users.extend(r.objects("VectorPostprocessors", &[Base::VectorPostprocessor])?);
     users.extend(r.objects("Reporters", &[Base::Reporter])?);
+    let dampers = r.objects("Dampers", &[Base::Damper])?;
     let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
     for i in (inline.into_iter()).filter(|i| r.steered || i.p.bool("enable").unwrap_or(true)) {
         match i.class.base {
@@ -567,6 +570,8 @@ pub fn build(
         aux_kernels,
         postprocessors,
         ics,
+        dampers,
+        active: None,
     };
     let names = |v: &[VarSpec]| v.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     let mut env = Env {
@@ -648,6 +653,7 @@ pub fn build(
         pps: mut pp_terms,
         pp_order,
         ics: ic_terms,
+        dampers,
         hidden,
         requests,
         readers,
@@ -656,6 +662,10 @@ pub fn build(
         facing,
         interface_properties,
     } = objects.make(&set, None, &mut env, &mut aux)?;
+    if properties::wanted(&r) {
+        let text = properties::report(&objects.materials, &declared, &requests, &mesh);
+        println!("{text}");
+    }
     let check = r
         .root
         .find("Problem")
@@ -733,6 +743,7 @@ pub fn build(
     problem.pps = pp_terms;
     problem.pp_order = pp_order;
     problem.ics = ic_terms;
+    problem.dampers = dampers;
     problem.options = run.solver;
     problem.check_aux_state = run.check_aux_state;
     problem.error_on_warning = options.error_on_warning;
@@ -1092,6 +1103,7 @@ fn face_requests(
         props: b.used_there.clone(),
         past: Vec::new(),
         by: b.p.name.clone(),
+        path: b.p.path.clone(),
         blocks: on
             .iter()
             .filter_map(|i| behind.get(i))
@@ -1531,8 +1543,9 @@ fn build_materials(
     let mut deps = Vec::new();
     // a control may run two materials in turn
     let runs = |i: usize| items[i].p.bool("enable").unwrap_or(true);
-    for (i, a) in built.iter().enumerate().filter(|x| runs(x.0)) {
-        for (_, b) in built[..i].iter().enumerate().filter(|x| runs(x.0)) {
+    for (i, a) in built.iter().enumerate() {
+        let others = built[..i].iter().enumerate();
+        for (_, b) in others.filter(|x| runs(i) && runs(x.0)) {
             let Some(d) = a.2.iter().find(|d| b.2.contains(d)) else {
                 continue;
             };
@@ -1585,6 +1598,7 @@ struct Request {
     /// Those that a material reads only at earlier steps; MOOSE reports them later.
     past: Vec<String>,
     by: String,
+    path: String,
     blocks: Vec<i32>,
     boundaries: Option<Vec<i32>>,
 }
@@ -1597,6 +1611,7 @@ impl Request {
                 false => Vec::new(),
             },
             by: b.p.name.clone(),
+            path: b.p.path.clone(),
             blocks: blocks.to_vec(),
             boundaries: boundaries.map(<[i32]>::to_vec),
         }
@@ -1688,12 +1703,6 @@ fn build_aux(
         let var = own_variable(&b, false)?;
         let blocks = object_blocks(&i.p, mesh, &aux[var])?;
         let bnd = boundaries_on(&i.p, mesh, aux[var].fe.is_nodal())?;
-        if !aux[var].fe.is_nodal() && aux[var].fe.order > 0 {
-            return Err(Error::not_ported(
-                "auxiliary kernels on higher-order monomials are not ported yet",
-            )
-            .at(&i.p.loc));
-        }
         if let Some(ids) = bnd.as_ref().filter(|_| !aux[var].fe.is_nodal())
             && i.p.declares("check_boundary_restricted")
             && i.p.bool("check_boundary_restricted")?

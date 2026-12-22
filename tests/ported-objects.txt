@@ -104,6 +104,7 @@ ADVectorTimeDerivative
 AStableDirk4
 AccumulateReporter
 ActuallyExplicitEuler
+AddMetaDataGenerator
 AdvancedExtruderGenerator
 Advection0
 AlphaCED
@@ -111,6 +112,7 @@ AnisoHeatConduction
 AnisoHeatConductionMaterial
 AnisoHomogenizedHeatConduction
 AnisotropicDiffusion
+AnnularMesh
 AnnularMeshGenerator
 AreaPostprocessor
 ArrayBodyForce
@@ -141,6 +143,8 @@ BoundaryDeletionGenerator
 BoundaryIntegralValueConstraint
 BoundingBoxIC
 BoundingBoxNodeSetGenerator
+BoundingValueElementDamper
+BoundingValueNodalDamper
 BreakBoundaryOnSubdomainGenerator
 BreakMeshByBlockGenerator
 CSV
@@ -165,6 +169,7 @@ ConservativeAdvection
 ConservativeAdvectionBC
 Console
 ConstantAux
+ConstantDamper
 ConstantFunction
 ConstantIC
 ConstantPointSource
@@ -342,6 +347,7 @@ MTBC
 MTMaterial
 MassLumpedTimeDerivative
 MatBodyForce
+MatCoefDiffusion
 MatCoupledForce
 MatDGKernel
 MatDiffusion
@@ -352,9 +358,11 @@ MatchedValueBC
 MaterialADConverter
 MaterialMultiPointSource
 MaterialPointSource
+MaterialPropertyDebugOutput
 MaterialRealAux
 MaterialRealTensorValueAux
 MaterialRealVectorValueAux
+MaxIncrement
 MeshCollectionGenerator
 MeshExtruderGenerator
 MeshGeneratorMesh
@@ -435,6 +443,7 @@ PropertyReadFile
 QuotientAux
 QuotientScalarAux
 Ralston
+RandomIC
 RankTwoTensorFromComponentProperties
 Reaction
 RealControlParameterReporter
@@ -478,6 +487,7 @@ SideValueSampler
 SidesetInfoVectorPostprocessor
 SinDirichletBC
 SinNeumannBC
+SmoothMeshGenerator
 SolutionAux
 SolutionFunction
 SolutionIC
@@ -488,6 +498,7 @@ SpatialUserObjectAux
 SpatialUserObjectVectorPostprocessor
 SpecificHeatConductionTimeDerivative
 SpecifiedViewFactor
+SphereMeshGenerator
 SphericalAverage
 StackGenerator
 Stateful
@@ -507,6 +518,7 @@ TestControlPointPP
 TestDeclareInitialSetupReporter
 TestDeclareReporter
 TestGetReporterDeclaredInInitialSetupReporter
+TestMeshMetaData
 TestPostprocessor
 ThermalCompliance
 ThermalSensitivity

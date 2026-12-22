@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 ROOT="${MOOSE_DIR:-vendors/moose}"
 [ $# -gt 0 ] || set -- kernels bcs ics functions postprocessors materials mesh misc \
   userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers \
-  dgkernels interfacekernels dirackernels controls reporters restart meshgenerators modules/heat_transfer
+  dgkernels interfacekernels dirackernels dampers controls reporters restart meshgenerators modules/heat_transfer
 solver=()
 if [ -n "${PETSC:-}" ]; then
   solver=(--petsc)

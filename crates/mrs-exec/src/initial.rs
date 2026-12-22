@@ -12,7 +12,7 @@ use crate::{IcTerm, Problem};
 use mrs_core::{Error, Result};
 use mrs_fe::{QpGeom, Table};
 use mrs_mesh::Point;
-use mrs_objects::Coupled;
+use mrs_objects::{At, Coupled};
 
 impl Problem {
     /// Sets the fields from the initial conditions, boundary-restricted ones last.
@@ -89,7 +89,7 @@ impl Problem {
             }
             for &n in b.iter().filter_map(|b| mesh.node_sets.get(b)).flatten() {
                 if let Some(d) = map.node_dof(v, n) {
-                    x[d] = ic.obj.value(&ctx, &mesh.nodes[n as usize]);
+                    x[d] = ic.obj.value_at(&ctx, &mesh.nodes[n as usize], At::Node(n));
                 }
             }
             return Ok(());
@@ -137,7 +137,7 @@ impl Problem {
                         && d.len() > t.n_vertices()
                         && (t.linear() == mrs_mesh::ElemType::Tet4 || mid == 1);
                     if i < t.n_vertices() || edge {
-                        val[i] = ic.obj.value(&ctx, &coords[i]);
+                        val[i] = ic.obj.value_at(&ctx, &coords[i], At::Node(mesh.elem(e)[i]));
                         fixed[i] = true;
                     }
                 }
@@ -173,7 +173,7 @@ impl Problem {
                 for q in 0..tab.n_qp() {
                     let p = &phi[q * n..(q + 1) * n];
                     let known: f64 = (0..n).filter(|&i| fixed[i]).map(|i| val[i] * p[i].0).sum();
-                    let r = ic.obj.value(&ctx, &g.xyz[q]) - known;
+                    let r = ic.obj.value_at(&ctx, &g.xyz[q], At::Elem(e as u32)) - known;
                     for (i, &fi) in free.iter().enumerate() {
                         b[i] += g.jxw[q] * r * p[fi].0;
                         for (j, &fj) in free.iter().enumerate() {
