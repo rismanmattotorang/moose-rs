@@ -11,12 +11,13 @@
 #![deny(unsafe_code)]
 
 mod gaps;
+mod moved;
 mod points;
 #[allow(unsafe_code)]
 mod scatter;
 mod tags;
 
-pub use gaps::{GapSource, GapSpec};
+pub use gaps::{GapSource, GapSpec, Moving};
 use mrs_ad::Dual;
 use mrs_core::{Error, Result};
 use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
@@ -25,6 +26,7 @@ pub use mrs_fe::{hmax, locate};
 use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
 pub use mrs_objects::Coord;
+use mrs_objects::Coupled;
 use mrs_objects::{
     Ctx, Datum, FaceMaterialObj, FaceObj, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj,
 };
@@ -49,6 +51,8 @@ pub struct Term {
     pub old: bool,
     /// The mass matrix of an explicit method has the sums of the rows on its diagonal.
     pub lump: bool,
+    /// Acts on the mesh displaced by the solution (`use_displaced_mesh`).
+    pub moved: bool,
     /// Its integrals over the test functions are the flux that [`Physics::sources`] put on the
     /// other side of a gap.
     pub flux: bool,
@@ -65,6 +69,8 @@ pub struct FaceTerm {
     pub except: Vec<(u32, u8)>,
     pub on: Faces,
     pub time: bool,
+    /// Acts on the displaced mesh, as in [`Term`].
+    pub moved: bool,
     /// For the rows on either side.
     pub tags: [Tags; 2],
 }
@@ -100,6 +106,8 @@ pub struct NodalTerm {
     pub obj: Box<dyn NodalObj>,
     pub var: usize,
     pub boundaries: Vec<i32>,
+    /// Reads the places of the displaced mesh.
+    pub moved: bool,
     pub tags: Tags,
 }
 
@@ -113,6 +121,8 @@ pub struct NodeTerm {
     /// Blocks it covers.
     pub blocks: Vec<i32>,
     pub time: bool,
+    /// Reads the places of the displaced mesh.
+    pub moved: bool,
     pub tags: Tags,
 }
 
@@ -123,6 +133,8 @@ pub struct MaterialTerm {
     pub blocks: Vec<i32>,
     /// Boundaries, for a material that only exists there; `blocks` is empty then.
     pub boundaries: Vec<i32>,
+    /// Computed on the displaced mesh, whichever mesh reads the properties.
+    pub moved: bool,
 }
 
 /// Values that properties had at earlier steps, at every quadrature point.
@@ -157,6 +169,8 @@ pub struct Physics {
     pub grad_dot: bool,
     pub faces: Vec<FaceTerm>,
     pub face_materials: Vec<FaceMaterialTerm>,
+    /// The variables that displace the mesh along the axes; empty if it is fixed.
+    pub displacements: Vec<Coupled>,
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
     /// Some term reads a user object that depends on all unknowns, which the matrix lacks.
@@ -181,6 +195,8 @@ pub struct State<'a> {
     /// Solution from which the values across gaps are taken: `u`, unless their effect alone is
     /// asked for.
     pub beyond: &'a [f64],
+    /// Searches across gaps that follow the solution.
+    pub moving: Option<&'a Moving>,
     /// Old solution, auxiliary variables and time, for the terms that are taken there.
     pub old: (&'a [f64], &'a [f64], f64),
 }
@@ -250,6 +266,8 @@ struct Place<'a> {
     weights: Option<&'a [f64]>,
     /// The boundary whose conditions are evaluated on a side.
     boundary: i32,
+    /// On the displaced mesh.
+    moved: bool,
 }
 
 /// Mesh, numbering and precomputed tables.
@@ -288,6 +306,8 @@ pub struct Scratch<T> {
     re: Vec<f64>,
     ke: Vec<f64>,
     pairs: Vec<[Flux<T>; 2]>,
+    /// On the displaced mesh, how the terms are taken back to the mesh as given.
+    back: Vec<moved::Back<T>>,
     /// Added to the index of a variable to get its derivative slots: on the second side of a
     /// face the unknowns are others.
     shift: usize,
@@ -579,6 +599,56 @@ impl Assembler {
         self.reinit_at(ph, st, self.place(e, side), s)
     }
 
+    /// As [`Self::reinit`], if asked for on the mesh displaced by the solution.
+    pub fn reinit_on<T: Datum>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        (e, side, moved): (usize, Option<usize>, bool),
+        s: &mut Scratch<T>,
+    ) -> Result<()> {
+        let mut at = self.place(e, side);
+        at.moved = moved && !ph.displacements.is_empty();
+        self.reinit_at(ph, st, at, s)
+    }
+
+    /// Place of a node, if asked for on the displaced mesh.
+    pub fn node_at(&self, ph: &Physics, st: &State, node: u32, moved: bool) -> Point {
+        let mut p = self.mesh.nodes[node as usize];
+        for (x, v) in p.iter_mut().zip(&ph.displacements).filter(|_| moved) {
+            let (map, u, v) = match v {
+                Coupled::Sol(v) => (&self.dofs, st.u, *v),
+                Coupled::Aux(v) => (&self.aux, st.aux, *v),
+                Coupled::Const(_) => continue,
+            };
+            *x += map.node_dof(v, node).map_or(0.0, |d| u[d]);
+        }
+        p
+    }
+
+    /// The mesh displaced by the solution.
+    pub fn displaced(&self, ph: &Physics, st: &State) -> Mesh {
+        let mut mesh = (*self.mesh).clone();
+        for (n, x) in mesh.nodes.iter_mut().enumerate() {
+            *x = self.node_at(ph, st, n as u32, true);
+        }
+        mesh
+    }
+
+    /// Mean of the nodes of an element, if asked for on the displaced mesh.
+    pub fn centroid_at(&self, ph: &Physics, st: &State, e: usize, moved: bool) -> Point {
+        if !moved || ph.displacements.is_empty() {
+            return self.mesh.centroid(e);
+        }
+        let nodes = self.mesh.elem(e);
+        let mut c = [0.0; 3];
+        for &n in nodes {
+            let p = self.node_at(ph, st, n, true);
+            (0..3).for_each(|k| c[k] += p[k] / nodes.len() as f64);
+        }
+        c
+    }
+
     /// Shape functions of a variable at the points of [`Self::reinit`], `[q * n + i]`. The
     /// auxiliary variables follow the others.
     pub fn shapes(&self, var: usize, e: usize, side: Option<usize>) -> &[(f64, [f64; 3])] {
@@ -595,6 +665,7 @@ impl Assembler {
             k: side.map_or(0, |s| s + 1),
             weights: None,
             boundary: 0,
+            moved: false,
         }
     }
 
@@ -670,6 +741,32 @@ impl Assembler {
             }
         }
         self.values(ph, st, at, s);
+        s.back.clear();
+        // materials are computed on the mesh they ask for
+        let mut other = None;
+        if !ph.displacements.is_empty()
+            && (at.moved || ph.materials.iter().any(|m| m.moved && self.at(m, e, side)))
+        {
+            let given = (s.batch.clone(), s.geom.jxw.clone());
+            moved::displace(ph, (t.dim(), e), &table.weights, at.weights.is_some(), s)?;
+            let mut there = given.0;
+            if !at.moved {
+                std::mem::swap(&mut there, &mut s.batch);
+                s.geom.jxw = given.1;
+                s.back.clear();
+            }
+            other = Some(there);
+            if at.moved && ph.sizes && side.is_some() {
+                let nodes = mesh.elem(e).iter();
+                let coords: Vec<Point> = nodes.map(|&n| self.node_at(ph, st, n, true)).collect();
+                let mut g = QpGeom::default();
+                if tt.geo[0].reinit(&coords, &mut g) {
+                    let points = g.xyz.iter().zip(&g.jxw);
+                    let volume: f64 = points.map(|(x, j)| j * ph.coord.factor(x)).sum();
+                    s.batch.size = volume / s.geom.jxw.iter().sum::<f64>();
+                }
+            }
+        }
         s.batch.gaps.clear();
         if let (Some(k), false) = (side, self.gaps.is_empty()) {
             self.across(st, e, k, nq, &mut s.batch.gaps);
@@ -691,15 +788,11 @@ impl Assembler {
             }
             starting = h.starting;
         }
-        let on_side = |m: &MaterialTerm| {
-            side.is_some_and(|k| {
-                let mut ids = self.sides[e].iter().filter(|x| x.0 as usize == k);
-                ids.any(|x| m.boundaries.contains(&x.1))
-            })
-        };
-        for m in
-            (ph.materials.iter()).filter(|m| m.blocks.contains(&mesh.subdomain[e]) || on_side(m))
-        {
+        for m in ph.materials.iter().filter(|m| self.at(m, e, side)) {
+            let swap = other.as_mut().filter(|_| m.moved != at.moved);
+            let swapped = swap
+                .map(|there| moved::swap_values(&mut s.batch, there))
+                .is_some();
             // starting values are plain numbers
             let plain = (&mut s.batch as &mut dyn std::any::Any).downcast_mut::<QpBatch<f64>>();
             if let (true, Some(b)) = (starting, plain) {
@@ -707,8 +800,20 @@ impl Assembler {
             } else {
                 T::material(&*m.obj, &st.ctx, &mut s.batch, &m.offsets);
             }
+            if let (true, Some(there)) = (swapped, &mut other) {
+                moved::swap_values(&mut s.batch, there);
+            }
         }
         Ok(())
+    }
+
+    /// Whether a material exists on an element or one of its sides.
+    fn at(&self, m: &MaterialTerm, e: usize, side: Option<usize>) -> bool {
+        let on_side = |k: usize| {
+            let mut ids = self.sides[e].iter().filter(|x| x.0 as usize == k);
+            ids.any(|x| m.boundaries.contains(&x.1))
+        };
+        m.blocks.contains(&self.mesh.subdomain[e]) || side.is_some_and(on_side)
     }
 
     /// Values of the variables at the points of a place.
@@ -922,6 +1027,13 @@ impl Assembler {
         if terms.is_empty() {
             return Ok(());
         }
+        let moved = |t: &&Term| t.moved && !ph.displacements.is_empty();
+        if !at.moved && terms.iter().any(moved) {
+            let (there, here): (Vec<&Term>, Vec<&Term>) = terms.iter().partition(|t| moved(t));
+            self.terms::<T, ABS>(ph, st, parts, at, start, s, &here)?;
+            let at = Place { moved: true, ..at };
+            return self.terms::<T, ABS>(ph, st, parts, at, start, s, &there);
+        }
         self.reinit_at(ph, st, at, s)?;
         let n = start[self.dofs.vars.len()];
         let (old, now): (Vec<&Term>, Vec<&Term>) = terms.iter().partition(|t| t.old);
@@ -944,6 +1056,9 @@ impl Assembler {
             let ctx = Ctx { t, ..st.ctx };
             let before = State { ctx, u, aux, ..*st };
             self.values(ph, &before, at, s);
+            if at.moved {
+                moved::turn(s);
+            }
             self.add_terms::<T, ABS>(&ctx, parts, at, start, s, (&old, false));
         }
         Ok(())
@@ -996,6 +1111,7 @@ impl Assembler {
             if !any || na == 0 {
                 continue;
             }
+            (s.flux.iter_mut().zip(&s.back)).for_each(|(f, b)| *f = b.apply(f));
             let test = (
                 &tt.basis[self.fe_of[a]][table][..],
                 &s.dphi[self.fe_of[a]][..],
@@ -1052,6 +1168,8 @@ impl Assembler {
         if terms.is_empty() {
             return Ok(());
         }
+        let moved = |t: &&FaceTerm| t.moved && !ph.displacements.is_empty();
+        let (there, here): (Vec<&FaceTerm>, Vec<&FaceTerm>) = terms.into_iter().partition(moved);
         let nv = self.dofs.vars.len();
         let mut start = vec![0; 2 * nv + 1];
         for r in 0..2 * nv {
@@ -1068,8 +1186,37 @@ impl Assembler {
         a.re.resize(n, 0.0);
         a.ke.resize(if T::CAP > 0 { n * n } else { 0 }, 0.0);
         b.shift = nv;
-        self.reinit(ph, st, elems[0], Some(f.at[1] as usize), a)?;
-        self.reinit(ph, st, elems[1], Some(f.at[3] as usize), b)?;
+        for (moved, terms) in [(false, here), (true, there)] {
+            if !terms.is_empty() {
+                self.face_terms::<T, ABS>(ph, st, parts, f, [a, b], &start, (moved, &terms))?;
+            }
+        }
+        a.dofs.clear(); // those of the first element, from `reinit`
+        for e in elems {
+            for v in 0..nv {
+                self.dofs.elem_dofs(mesh, v, e, &mut a.dofs);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the terms of one face that act on the same mesh.
+    #[allow(clippy::too_many_arguments)]
+    fn face_terms<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        f: &Face,
+        [a, b]: [&mut Scratch<T>; 2],
+        start: &[usize],
+        (moved, terms): (bool, &[&FaceTerm]),
+    ) -> Result<()> {
+        let nv = self.dofs.vars.len();
+        let n = start[2 * nv];
+        let elems = [f.at[0] as usize, f.at[2] as usize];
+        self.reinit_on(ph, st, (elems[0], Some(f.at[1] as usize), moved), a)?;
+        self.reinit_on(ph, st, (elems[1], Some(f.at[3] as usize), moved), b)?;
         for m in &ph.face_materials {
             if f.boundary.is_none_or(|id| !m.boundaries.contains(&id)) {
                 continue;
@@ -1091,7 +1238,7 @@ impl Assembler {
         let nq = a.batch.len();
         a.pairs.resize(nq, [Flux::default(); 2]);
         let tables = [0, 1].map(|k| {
-            let tt = &self.tables[&mesh.types[elems[k]]];
+            let tt = &self.tables[&self.mesh.types[elems[k]]];
             (tt, f.at[2 * k + 1] as usize + 1)
         });
         let dphi = [&a.dphi, &b.dphi];
@@ -1112,6 +1259,14 @@ impl Assembler {
                 ([&a.batch, &b.batch], &f.order),
                 &mut a.pairs,
             );
+            if moved {
+                for (q, pair) in a.pairs.iter_mut().enumerate() {
+                    // the measure is that of the first side
+                    let (here, there) = (a.back[q], b.back[f.order[q]]);
+                    pair[0] = here.apply(&pair[0]);
+                    pair[1] = here.with(&there).apply(&pair[1]);
+                }
+            }
             // absolute values are those of each term
             let before = match parts.pick.is_abs() {
                 true => std::mem::replace(&mut a.re, vec![0.0; n]),
@@ -1142,12 +1297,6 @@ impl Assembler {
                 }
             }
             (a.re.iter_mut().zip(before)).for_each(|(r, b)| *r = b + r.abs());
-        }
-        a.dofs.clear(); // those of the first element, from `reinit`
-        for e in elems {
-            for v in 0..nv {
-                self.dofs.elem_dofs(mesh, v, e, &mut a.dofs);
-            }
         }
         Ok(())
     }
@@ -1300,8 +1449,8 @@ impl Assembler {
                     continue;
                 };
                 self.at_node(st, n, &mut vars, &mut aux);
-                let q = mrs_objects::Qp::at_node(self.mesh.nodes[n as usize], &vars, &aux);
-                let v = Datum::nodal(&*t.obj, &st.ctx, &q);
+                let place = self.node_place(ph, n, t.moved, (&vars, &aux));
+                let v = Datum::nodal(&*t.obj, &st.ctx, &place.qp(&vars, &aux));
                 r[row] += sized(v.val());
                 let Some(j) = j.as_deref_mut() else { continue };
                 for w in 0..self.dofs.vars.len() {
@@ -1539,6 +1688,26 @@ impl Assembler {
         }));
     }
 
+    /// Place of a node with the derivatives that it has on the displaced mesh.
+    fn node_place<T: Datum>(
+        &self,
+        ph: &Physics,
+        node: u32,
+        moved: bool,
+        (vars, aux): (&[VarQp<T>], &[VarQp<f64>]),
+    ) -> moved::NodePlace<T> {
+        let given = self.mesh.nodes[node as usize];
+        let mut x = given.map(T::cst);
+        for (x, d) in x.iter_mut().zip(&ph.displacements).filter(|_| moved) {
+            match *d {
+                Coupled::Sol(v) => *x += vars[v].v,
+                Coupled::Aux(v) => *x = *x + aux[v].v,
+                Coupled::Const(_) => {}
+            }
+        }
+        moved::NodePlace(moved.then_some([x, [T::default(); 3]]), x.map(|x| x.val()))
+    }
+
     /// Replaces the rows of nodal boundary conditions in the residual and the Jacobian. At a
     /// node of several boundaries the one with the largest number wins, as in MOOSE.
     pub fn nodal_bcs(&self, ph: &Physics, st: &State, r: &mut [f64], j: Option<&mut Csr>) {
@@ -1576,8 +1745,8 @@ impl Assembler {
                         continue;
                     };
                     self.at_node(st, n, &mut vars, &mut aux);
-                    let q = mrs_objects::Qp::at_node(self.mesh.nodes[n as usize], &vars, &aux);
-                    let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
+                    let place = self.node_place(ph, n, bc.moved, (&vars, &aux));
+                    let v = Datum::nodal(&*bc.obj, &st.ctx, &place.qp(&vars, &aux));
                     r[row] = v.val();
                     let Some(j) = j.as_deref_mut() else { continue };
                     j.val[j.ptr[row]..j.ptr[row + 1]].fill(0.0);
@@ -1596,11 +1765,12 @@ impl Assembler {
     }
 
     /// Writes the values of preset conditions into `u`, in the order of `nodal_bcs`.
-    pub fn preset(&self, ph: &Physics, ctx: &Ctx, u: &mut [f64]) {
+    pub fn preset(&self, ph: &Physics, st: &State, u: &mut [f64]) {
+        let ctx = &st.ctx;
         for (b, nodes) in &self.mesh.node_sets {
             for bc in ph.nodal_bcs.iter().filter(|bc| bc.boundaries.contains(b)) {
                 for &n in nodes {
-                    let value = bc.obj.preset_value(ctx, &self.mesh.nodes[n as usize]);
+                    let value = (bc.obj).preset_value(ctx, &self.node_at(ph, st, n, bc.moved));
                     if let (Some(d), Some(v)) = (self.dofs.node_dof(bc.var, n), value) {
                         u[d] = v;
                     }

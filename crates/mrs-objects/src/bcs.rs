@@ -29,8 +29,8 @@ struct Neumann {
 }
 impl Weak for Neumann {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let v = self.value * self.f.as_ref().map_or(1.0, |f| f.value(c, &q.p));
-        Flux::source(q.prop(self.p) * (-v))
+        let v = q.prop(self.p) * (-self.value);
+        Flux::source(self.f.as_ref().map_or(v, |f| v * q.func(c, f)))
     }
 }
 fn p_neumann() -> InputParameters {
@@ -76,7 +76,7 @@ struct Penalty {
 }
 impl Weak for Penalty {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source((q.val(self.u) - self.f.value(c, &q.p)) * self.penalty)
+        Flux::source((q.val(self.u) - q.func(c, &self.f)) * self.penalty)
     }
 }
 fn p_penalty() -> InputParameters {
@@ -195,8 +195,8 @@ fn robin(b: &mut Build) -> Obj {
 struct DiffusionFlux(Coupled);
 impl Weak for DiffusionFlux {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let g = q.grad(self.0);
-        Flux::source(-(g[0] * q.normal[0] + g[1] * q.normal[1] + g[2] * q.normal[2]))
+        let (g, n) = (q.grad(self.0), q.outward());
+        Flux::source(-(g[0] * n[0] + g[1] * n[1] + g[2] * n[2]))
     }
 }
 fn diffusion_flux(b: &mut Build) -> Obj {
@@ -213,7 +213,7 @@ struct Dirichlet {
 }
 impl Nodal for Dirichlet {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
-        q.val(self.u) - self.f.value(c, &q.p)
+        q.val(self.u) - q.func(c, &self.f)
     }
     fn preset(&self, c: &Ctx, p: &Point) -> Option<f64> {
         self.preset.then(|| self.f.value(c, p))

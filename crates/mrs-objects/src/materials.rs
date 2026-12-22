@@ -74,7 +74,7 @@ impl Material for Functions {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]) {
         out.iter_mut()
             .zip(&self.0)
-            .for_each(|(o, f)| *o = T::cst(f.value(c, &q.p)));
+            .for_each(|(o, f)| *o = q.func(c, f));
     }
 }
 fn functions(b: &mut Build) -> R {

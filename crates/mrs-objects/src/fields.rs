@@ -255,7 +255,7 @@ struct Force {
 }
 impl Weak for Force {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(T::cst(-self.value * self.pp.get(c) * self.f.value(c, &q.p)))
+        Flux::source(q.func_of(|p| self.f.value(c, p)) * (-self.value * self.pp.get(c)))
     }
 }
 fn p_functions(name: &'static str) -> InputParameters {
@@ -468,7 +468,7 @@ fn coupled_diffusion(b: &mut Build) -> Obj {
 struct FunctionReaction(Coupled, f64, FunctionRef);
 impl Weak for FunctionReaction {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(q.val(self.0) * (self.1 * self.2.value(c, &q.p)))
+        Flux::source(q.val(self.0) * q.func(c, &self.2) * self.1)
     }
 }
 fn p_function_reaction() -> InputParameters {
@@ -562,14 +562,14 @@ fn vector_convection(b: &mut Build) -> Obj {
 struct Robin(Coupled, f64, Component);
 impl Weak for Robin {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source((q.val(self.0) - self.2.value(c, &q.p)) * self.1)
+        Flux::source((q.val(self.0) - q.func_of(|p| self.2.value(c, p))) * self.1)
     }
 }
 /// (test, a u - f(t, x)).
 struct Flow(Coupled, f64, Component);
 impl Weak for Flow {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(q.val(self.0) * self.1 - self.2.value(c, &q.p))
+        Flux::source(q.val(self.0) * self.1 - q.func_of(|p| self.2.value(c, p)))
     }
 }
 fn number(v: f64) -> Component {
@@ -688,7 +688,7 @@ struct Dirichlet {
 }
 impl Nodal for Dirichlet {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
-        q.val(self.u) - self.f.value(c, &q.p)
+        q.val(self.u) - q.func_of(|p| self.f.value(c, p))
     }
     fn preset(&self, c: &Ctx, p: &Point) -> Option<f64> {
         self.preset.then(|| self.f.value(c, p))

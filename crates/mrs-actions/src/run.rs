@@ -296,6 +296,9 @@ impl Cover {
             "kernel" => ("kernel_coverage_check", "kernel_coverage_block_list"),
             _ => ("material_coverage_check", "material_coverage_block_list"),
         };
+        if p.is_set("block") && !p.strs("block").iter().any(|n| n == mrs_mesh::ANY) {
+            return Ok(Self::Only(p.clone(), "block"));
+        }
         let mode = p.option(check)?;
         let names = p.strs(list);
         let none = ["FALSE", "OFF"].contains(&&*mode);
@@ -343,6 +346,7 @@ fn problem() -> InputParameters {
             "TRUE",
             "Controls, if and how a kernel subdomain coverage check is performed.",
         )
+        .opt("block", Ty::Strs, "List of subdomains for kernel coverage and material coverage checks. Setting this parameter is equivalent to setting 'kernel_coverage_block_list' and 'material_coverage_block_list' as well as using 'ONLY_LIST' as the coverage check mode.")
         .opt("kernel_coverage_block_list", Ty::Strs, "List of subdomains for kernel coverage check.")
         .opt("material_coverage_block_list", Ty::Strs, "List of subdomains for material coverage check.")
         .def(
@@ -422,7 +426,6 @@ fn problem() -> InputParameters {
             "coord_type",
             "rz_coord_axis",
             "verbose_setup",
-            "block",
             "nl_sys_names",
             "linear_sys_names",
             "null_space_dimension",
@@ -781,7 +784,11 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
     let mut boundary_variables = [true; 2];
     let mut side_properties = true;
     let mut check_aux_state = false;
-    if let Some(b) = r.root.find("Problem") {
+    // global parameters reach the problem also without its block
+    let implied = mrs_hit::parse("GlobalParams", "[Problem]\n[]")?;
+    let given = (r.root.find("Problem"))
+        .or_else(|| (r.root.find("GlobalParams")).and_then(|_| implied.find("Problem")));
+    if let Some(b) = given {
         let (class, p) = problem_type(b)?;
         let p = r.block_of(&class, p, b, "Problem")?;
         if class == "TagTestProblem" {
@@ -1371,6 +1378,12 @@ fn object_params(class: &str) -> InputParameters {
             true,
             "Append the object's name to a file name that comes from the common 'file_base'",
         )
+        .def(
+            "use_displaced",
+            Ty::Bool,
+            false,
+            "Enable/disable the use of the displaced mesh for outputting",
+        )
         .ignored(&[
             "execute_system_information_on",
             "control_tags",
@@ -1381,7 +1394,6 @@ fn object_params(class: &str) -> InputParameters {
             "file_base_suffix",
             "append_date",
             "output_if_base_contains",
-            "use_displaced",
             "scalar_as_nodal",
             "output_linear",
             "output_nonlinear",
@@ -1425,8 +1437,8 @@ fn object_params(class: &str) -> InputParameters {
             "write_hdf5",
             // there is one process
             "serialize_sampling",
-            "sequence",
-        ]),
+        ])
+        .opt("sequence", Ty::Bool, "Enable/disable sequential file output (enabled by default when 'use_displaced = true', otherwise defaults to false"),
         "JSON" => p
             .opt("reporters", Ty::Strs, "Specific reporter values to output; if not set, all will be output")
             .def("one_file_per_timestep", Ty::Bool, false, "Create a unique output file for each time step of the simulation.")
@@ -1907,6 +1919,26 @@ pub(crate) fn outputs(
                     return Err(p.obj_err(format_args!("{}: Invalid parameters. 'elemental_as_nodal' set to false while 'discontinuous' set to true.", p.name)));
                 }
                 o.sample = mesh.map(|m| sample(r, &p, m)).transpose()?.flatten();
+                o.displaced = p.bool("use_displaced")?;
+                if o.displaced && r.displacements()?.is_empty() {
+                    o.displaced = false;
+                    let text = format!(
+                        "{}: Parameter 'use_displaced' ignored, there is no displaced problem in your simulation.",
+                        p.name
+                    );
+                    r.warnings.borrow_mut().push(text);
+                }
+                let numbered = match p.is_set("sequence") {
+                    true => p.bool("sequence")?,
+                    false => o.displaced,
+                };
+                o.sequence = numbered.then_some(0);
+                if o.displaced && o.sample.is_some() {
+                    return Err(Error::not_ported(
+                        "output of the displaced mesh on another mesh is not ported yet",
+                    )
+                    .at(p.loc_of("use_displaced")));
+                }
             }
             if format == Format::Json {
                 o.reporters = p.is_set("reporters").then(|| p.strs("reporters"));

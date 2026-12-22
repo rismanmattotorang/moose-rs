@@ -45,7 +45,7 @@ struct FunctionDiffusion {
 }
 impl Weak for FunctionDiffusion {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let k = self.f.value(c, &q.p);
+        let k = q.func(c, &self.f);
         Flux::flux(q.grad(self.v).map(|g| g * k))
     }
 }
@@ -105,7 +105,7 @@ struct BodyForce {
 }
 impl Weak for BodyForce {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(T::cst(-self.value * self.pp.get(c) * self.f.value(c, &q.p)))
+        Flux::source(q.func(c, &self.f) * (-self.value * self.pp.get(c)))
     }
 }
 

@@ -107,6 +107,8 @@ pub struct AuxTerm {
     pub blocks: Vec<i32>,
     /// Restricts the kernel to boundaries when present.
     pub boundaries: Option<Vec<i32>>,
+    /// Acts on the displaced mesh.
+    pub moved: bool,
     pub on: Exec,
     /// Slots of the postprocessors it reads.
     pub pps: Vec<usize>,
@@ -117,6 +119,8 @@ pub struct PpTerm {
     pub obj: Postprocessor,
     pub blocks: Vec<i32>,
     pub boundaries: Vec<i32>,
+    /// Acts on the displaced mesh.
+    pub moved: bool,
     pub on: Exec,
     pub pps: Vec<usize>,
     /// Names of the outputs it is written to; empty for all.
@@ -171,6 +175,8 @@ pub trait Steer {
 /// Solution vectors and time of the running problem.
 #[derive(Clone, Debug, Default)]
 pub struct Fields {
+    /// Searches across gaps that follow the solution.
+    pub moving: Option<mrs_assembly::Moving>,
     pub u: Vec<f64>,
     pub u_old: Vec<f64>,
     pub u_older: Vec<f64>,
@@ -352,8 +358,12 @@ impl Problem {
                 p.at = at;
             }
         }
-        if changed {
-            for text in self.asm.locate_points(&self.physics.points)? {
+        let follows = |p: &mrs_assembly::PointTerm| p.term.moved;
+        let mesh = (!self.physics.displacements.is_empty()
+            && self.physics.points.iter().any(follows))
+        .then(|| (self.asm).displaced(&self.physics, &self.fields.state()));
+        if changed || mesh.is_some() {
+            for text in (self.asm).locate_points(&self.physics.points, mesh.as_ref())? {
                 self.warn(&text)?;
             }
         }
@@ -367,7 +377,7 @@ impl Problem {
         aux: Vec<AuxTerm>,
         pps: Vec<PpTerm>,
     ) -> mrs_core::Result<()> {
-        self.asm.locate_points(&physics.points)?;
+        self.asm.locate_points(&physics.points, None)?;
         self.lumped = lumped(&self.asm, &physics);
         (self.physics, self.aux, self.pps) = (physics, aux, pps);
         Ok(())
@@ -464,6 +474,7 @@ impl Fields {
             aux_dot: &self.aux_dot,
             history: self.history.as_ref(),
             old: (&self.u_old, &self.aux_old, self.t_old),
+            moving: self.moving.as_ref(),
         }
     }
 }

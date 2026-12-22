@@ -188,6 +188,7 @@ fn contact(r: &Reader, b: &Node, made: &mut Made) -> Result<()> {
     let beyond = |f: &mut Vec<(&str, String)>, paired: &String| {
         if quadrature {
             f.push(("paired_boundary", paired.clone()));
+            f.push(("use_displaced_mesh", "true".into()));
         } else {
             f.push(("gap_distance", "penetration".into()));
             f.push(("gap_temp", value.clone()));

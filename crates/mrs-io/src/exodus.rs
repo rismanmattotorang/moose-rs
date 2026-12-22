@@ -564,6 +564,9 @@ impl Writer {
         l.att("maximum_name_length", Data::Int(vec![LEN_NAME as i64 - 1]));
         l.att("int64_status", Data::Int(vec![0]));
         l.att("title", Data::Text(b"moose-rs".to_vec()));
+        // the Exodus library takes the first variable of a file for a missing one, so that this
+        // one, which it asks for by another way, must come before the coordinates
+        l.var("time_whole", &["time_step"], None);
         for (k, c) in x.coords.iter().enumerate().take(x.dim) {
             l.var(
                 ["coordx", "coordy", "coordz"][k],
@@ -646,7 +649,6 @@ impl Writer {
                 l.var(&format!("side_ss{}", i + 1), &[&d], ints(k));
             }
         }
-        l.var("time_whole", &["time_step"], None);
         if !r.nodal_names.is_empty() {
             l.dim("num_nod_var", r.nodal_names.len());
             l.var(
@@ -789,6 +791,10 @@ mod tests {
                 )
                 .unwrap();
             }
+            // the Exodus library cannot read coordinates that are the first variable
+            let raw = std::fs::read(&path).unwrap();
+            let at = |n: &[u8]| raw.windows(n.len()).position(|w| w == n).unwrap();
+            assert!(at(b"time_whole") < at(b"coordx"));
             let y = Exodus::read(&path).unwrap();
             assert_eq!(y.results.times, [0.0, 1.0, 2.0]);
             assert_eq!(y.results.nodal[0][2], u);

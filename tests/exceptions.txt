@@ -28,10 +28,13 @@ outputs/checkpoint.default/wall_time_interval_recover | the first run writes a c
 outputs/checkpoint.block/wall_time_interval_recover | the first run writes a checkpoint after 0.02 s; here the whole run takes less
 time_steppers/iteration_adaptive.shrink_init_dt | the step sizes follow the iteration counts of PETSc's GMRES; the direct solver used here needs one
 controls/time_periods/dampers.control | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
-geomsearch/3d_penetration_locator.test | compares coordinates that are zero but for rounding, of the size 1e-17, by their ratio
 executioners/transient_sync_time.testsynctimes | the reference stops its iteration earlier; values of the size 1e-7 differ by 1e-12
 utils/mffd.mffd_test | expects a line that the viewer of PETSc prints
 convergence/reference_residual_convergence.abs_ref_acceptable | needs the slow convergence of an inexact linear solve; the direct solver used here converges normally (passes with PETSc)
 convergence/reference_residual_convergence.no_ref | the reference stops its iteration early, with 4 % error; the direct solver used here gives the exact values (passes with PETSc)
 problems/reference_residual_problem.abs_ref_acceptable | needs the slow convergence of an inexact linear solve; the direct solver used here converges normally (passes with PETSc)
 problems/reference_residual_problem.no_ref | the reference stops its iteration early, with 4 % error; the direct solver used here gives the exact values (passes with PETSc)
+geomsearch/3d_moving_penetration_smoothing.disjoint/pl_test3ns | the reference stops its iteration at an error of 1.8e-10; the direct solver used here leaves 1e-16
+geomsearch/3d_moving_penetration_smoothing.disjoint/pl_test3qnstt | the reference stops its iteration at an error of 5.8e-10; the direct solver used here leaves 1e-15
+geomsearch/3d_moving_penetration_smoothing.overlapping/pl_test4ns | the reference stops its iteration at an error of 1.8e-10; the direct solver used here leaves 1e-16
+geomsearch/3d_moving_penetration_smoothing.overlapping/pl_test4qnstt | the reference stops its iteration at an error of 5.8e-10; the direct solver used here leaves 1e-15

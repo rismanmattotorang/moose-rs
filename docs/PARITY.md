@@ -10,35 +10,35 @@ MPI, optional libraries, or a test that did not pass.
 | actions | 11 | 0 | 11 | 0 | 22 |
 | auxkernels | 85 | 0 | 72 | 12 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
-| bcs | 77 | 0 | 31 | 10 | 118 |
+| bcs | 88 | 0 | 20 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
-| constraints | 38 | 0 | 10 | 1 | 49 |
+| constraints | 39 | 0 | 9 | 1 | 49 |
 | controls | 54 | 1 | 15 | 36 | 106 |
 | convergence | 45 | 2 | 16 | 1 | 64 |
 | coord_type | 4 | 0 | 1 | 0 | 5 |
 | dampers | 13 | 0 | 0 | 2 | 15 |
-| dgkernels | 11 | 0 | 13 | 5 | 29 |
-| dirackernels | 25 | 0 | 8 | 2 | 35 |
+| dgkernels | 12 | 0 | 12 | 5 | 29 |
+| dirackernels | 26 | 0 | 7 | 2 | 35 |
 | executioners | 17 | 1 | 29 | 5 | 52 |
 | fixedbugs | 1 | 0 | 0 | 0 | 1 |
 | functions | 63 | 0 | 17 | 26 | 106 |
-| geomsearch | 11 | 1 | 64 | 4 | 80 |
+| geomsearch | 64 | 4 | 10 | 2 | 80 |
 | globalparams | 1 | 0 | 2 | 0 | 3 |
 | ics | 47 | 0 | 11 | 3 | 61 |
-| interfacekernels | 35 | 0 | 13 | 6 | 54 |
+| interfacekernels | 38 | 0 | 10 | 6 | 54 |
 | interfaces | 1 | 0 | 51 | 7 | 59 |
-| kernels | 158 | 1 | 85 | 18 | 262 |
-| materials | 140 | 0 | 109 | 17 | 266 |
+| kernels | 159 | 1 | 84 | 18 | 262 |
+| materials | 141 | 0 | 108 | 17 | 266 |
 | mesh | 55 | 0 | 54 | 33 | 142 |
-| meshgenerators | 589 | 0 | 214 | 78 | 881 |
-| misc | 135 | 3 | 122 | 70 | 330 |
-| modules/heat_transfer | 158 | 2 | 105 | 46 | 311 |
+| meshgenerators | 590 | 0 | 213 | 78 | 881 |
+| misc | 147 | 3 | 114 | 66 | 330 |
+| modules/heat_transfer | 163 | 2 | 100 | 46 | 311 |
 | nodalkernels | 17 | 0 | 13 | 1 | 31 |
-| outputs | 112 | 2 | 129 | 51 | 294 |
+| outputs | 117 | 2 | 125 | 50 | 294 |
 | parser | 27 | 0 | 11 | 4 | 42 |
-| postprocessors | 103 | 14 | 114 | 10 | 241 |
+| postprocessors | 105 | 14 | 112 | 10 | 241 |
 | preconditioners | 5 | 0 | 24 | 9 | 38 |
-| problems | 23 | 2 | 23 | 61 | 109 |
+| problems | 29 | 2 | 18 | 60 | 109 |
 | quadrature | 1 | 0 | 9 | 0 | 10 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
 | restart | 24 | 0 | 15 | 24 | 63 |
@@ -49,11 +49,11 @@ MPI, optional libraries, or a test that did not pass.
 | time_integrators | 73 | 1 | 21 | 5 | 100 |
 | time_steppers | 45 | 2 | 20 | 5 | 72 |
 | usability | 5 | 0 | 0 | 2 | 7 |
-| userobjects | 74 | 0 | 128 | 19 | 221 |
+| userobjects | 75 | 0 | 127 | 19 | 221 |
 | utils | 6 | 1 | 16 | 19 | 42 |
 | variables | 19 | 0 | 47 | 3 | 69 |
-| vectorpostprocessors | 77 | 0 | 24 | 13 | 114 |
-| **Total** | **2475** | **33** | **1710** | **620** | **4838** |
+| vectorpostprocessors | 79 | 0 | 22 | 13 | 114 |
+| **Total** | **2581** | **36** | **1609** | **612** | **4838** |
 
 ## Known failures
 
@@ -61,7 +61,10 @@ MPI, optional libraries, or a test that did not pass.
 * `convergence/reference_residual_convergence.abs_ref_acceptable`: needs the slow convergence of an inexact linear solve; the direct solver used here converges normally (passes with PETSc)
 * `convergence/reference_residual_convergence.no_ref`: the reference stops its iteration early, with 4 % error; the direct solver used here gives the exact values (passes with PETSc)
 * `executioners/transient_sync_time.testsynctimes`: the reference stops its iteration earlier; values of the size 1e-7 differ by 1e-12
-* `geomsearch/3d_penetration_locator.test`: compares coordinates that are zero but for rounding, of the size 1e-17, by their ratio
+* `geomsearch/3d_moving_penetration_smoothing.disjoint/pl_test3ns`: the reference stops its iteration at an error of 1.8e-10; the direct solver used here leaves 1e-16
+* `geomsearch/3d_moving_penetration_smoothing.disjoint/pl_test3qnstt`: the reference stops its iteration at an error of 5.8e-10; the direct solver used here leaves 1e-15
+* `geomsearch/3d_moving_penetration_smoothing.overlapping/pl_test4ns`: the reference stops its iteration at an error of 1.8e-10; the direct solver used here leaves 1e-16
+* `geomsearch/3d_moving_penetration_smoothing.overlapping/pl_test4qnstt`: the reference stops its iteration at an error of 5.8e-10; the direct solver used here leaves 1e-15
 * `kernels/ad_coupled_value.trust_user_and_then_error`: expects PETSc to stop on a missing matrix entry; the pattern here is always complete
 * `misc/check_error.checked_pointer_param_test`: the error gives a position here, not a range of columns
 * `misc/check_error.missing_req_par_action_obj_test`: the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported

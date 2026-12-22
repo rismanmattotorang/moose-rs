@@ -43,7 +43,7 @@ mod vectors;
 pub use aux::property_aux;
 pub use build::{
     Base, Build, Builder, Class, EXEC, Env, Field, Files, GapRequest, Kind, MaterialInfo, Props,
-    common_params, prepare, registry,
+    Smoothing, common_params, prepare, registry,
 };
 pub use constraints::{Law, Tie};
 pub use dampers::{Damper, Rule};
@@ -81,6 +81,14 @@ impl Coord {
             Self::Xyz => 1.0,
             Self::Rz(r) => 2.0 * std::f64::consts::PI * x[r],
             Self::Spherical => 4.0 * std::f64::consts::PI * x[0] * x[0],
+        }
+    }
+    /// The same at a point that depends on the unknowns.
+    pub fn factor_of<T: Scalar>(self, x: &[T; 3]) -> T {
+        match self {
+            Self::Xyz => T::cst(1.0),
+            Self::Rz(r) => x[r] * (2.0 * std::f64::consts::PI),
+            Self::Spherical => x[0] * x[0] * (4.0 * std::f64::consts::PI),
         }
     }
 }
@@ -163,6 +171,8 @@ pub struct Qp<'a, T> {
     /// The element and its block; at nodes there is neither.
     pub elem: u32,
     pub block: i32,
+    /// On the displaced mesh: place and normal with their derivatives.
+    pub moved: Option<&'a [[T; 3]; 2]>,
 }
 impl<'a, T> Qp<'a, T> {
     /// Values at a point that belongs to no element.
@@ -179,7 +189,42 @@ impl<'a, T> Qp<'a, T> {
             gaps: &[],
             elem: u32::MAX,
             block: i32::MIN,
+            moved: None,
         }
+    }
+}
+
+impl<T: Scalar> Qp<'_, T> {
+    /// A function at the point, with its derivatives where the point moves with the solution.
+    #[inline]
+    pub fn func(&self, c: &Ctx, f: &functions::FunctionRef) -> T {
+        self.on_place(f.value(c, &self.p), || f.gradient(c, &self.p))
+    }
+    /// A function known by its values only: where the point moves, its derivatives are
+    /// differences.
+    #[inline]
+    pub fn func_of(&self, f: impl Fn(&Point) -> f64) -> T {
+        self.on_place(f(&self.p), || {
+            let largest = self.p.iter().fold(1.0f64, |m, x| m.max(x.abs()));
+            std::array::from_fn(|k| {
+                let (mut a, mut b) = (self.p, self.p);
+                a[k] += 1e-5 * largest;
+                b[k] -= 1e-5 * largest;
+                (f(&a) - f(&b)) / (a[k] - b[k])
+            })
+        })
+    }
+    fn on_place(&self, v: f64, gradient: impl FnOnce() -> Point) -> T {
+        let Some([x, _]) = self.moved.filter(|_| T::CAP > 0) else {
+            return T::cst(v);
+        };
+        let g = gradient();
+        (0..3).fold(T::cst(v), |s, k| s + (x[k] - self.p[k]) * g[k])
+    }
+    /// The normal, with its derivatives where the side turns with the solution.
+    #[inline]
+    pub fn outward(&self) -> [T; 3] {
+        self.moved.map_or(self.normal.map(T::cst), |m| m[1])
     }
 }
 
@@ -363,6 +408,8 @@ pub struct QpBatch<T> {
     pub past: [Vec<f64>; 2],
     pub size: f64,
     pub site: Site,
+    /// See [`Qp::moved`]; empty on the mesh as given.
+    pub moved: Vec<[[T; 3]; 2]>,
     /// Results of the searches across gaps, point by point; empty away from gaps.
     pub gaps: Vec<Option<Across>>,
 }
@@ -374,6 +421,7 @@ impl<T: Scalar> QpBatch<T> {
     /// Sets the size and clears all values.
     pub fn resize(&mut self, nq: usize, n_vars: usize, n_aux: usize, n_props: usize) {
         (self.n_vars, self.n_aux, self.n_props) = (n_vars, n_aux, n_props);
+        self.moved.clear();
         fn reset<T: Clone + Default>(v: &mut Vec<T>, n: usize) {
             v.clear();
             v.resize(n, T::default());
@@ -407,6 +455,7 @@ impl<T: Scalar> QpBatch<T> {
             size: self.size,
             elem: self.site.elem,
             block: self.site.block,
+            moved: self.moved.get(q),
             gaps: {
                 let n = self.gaps.len() / self.p.len().max(1);
                 &self.gaps[q * n..(q + 1) * n]

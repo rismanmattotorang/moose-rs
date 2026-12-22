@@ -247,6 +247,28 @@ fn jacobian_of_face_terms_agrees_with_differences() {
     differentiates(FACES);
 }
 
+/// The input with all terms on a mesh that two more unknowns displace.
+fn displaced(text: &str) -> String {
+    let more = "[GlobalParams]\nuse_displaced_mesh=true\n[]
+        [Mesh]\ndisplacements='dx dy'\n[]
+        [Variables]\n[dx]\n[]\n[dy]\n[]\n[]
+        [ICs]\n[dx]\ntype=FunctionIC\nvariable=dx\nfunction='0.1*x*y+0.02*sin(4*y)'\n[]
+        [dy]\ntype=FunctionIC\nvariable=dy\nfunction='0.05*x*x-0.1*y'\n[]\n[]
+        [Kernels]\n[dx]\ntype=Diffusion\nvariable=dx\n[]\n[dy]\ntype=Diffusion\nvariable=dy\n[]
+        [fy]\ntype=BodyForce\nvariable=dy\nfunction='x*x*y'\n[]\n[]
+        [NodalKernels]\n[n]\ntype=UserForcingFunctionNodalKernel\nvariable=dx\nfunction='x*y*y'\n[]\n[]
+        [BCs]\n[dx]\ntype=FunctionDirichletBC\nvariable=dx\nboundary=top\nfunction='x*x+y'\npreset=false\n[]
+        [dn]\ntype=FunctionNeumannBC\nvariable=dy\nboundary=right\nfunction='x*y'\n[]\n[]";
+    format!("{text}\n{more}")
+}
+
+#[test]
+fn jacobian_on_a_moving_mesh_agrees_with_differences() {
+    differentiates(&displaced(&COUPLED.replace("ADVacuumBC", "VacuumBC")));
+    // the size of an element in the penalty has no derivative, as in MOOSE
+    differentiates(&displaced(&FACES.replace("sigma=6", "sigma=0")));
+}
+
 fn differentiates(text: &str) {
     let (mut p, _) = build(text).expect("valid input");
     p.apply_ics().expect("initial conditions");

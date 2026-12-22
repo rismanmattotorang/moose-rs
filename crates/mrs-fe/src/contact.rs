@@ -3,8 +3,7 @@
 // Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
 
 //! Closest points on a boundary: `PenetrationLocator`, `PenetrationThread` and
-//! `findContactPoint` of MOOSE, for one search from scratch. Normal smoothing, contact forces
-//! and the memory of the previous face are not ported.
+//! `findContactPoint` of MOOSE. The forces and slip of mechanical contact are not ported.
 
 use crate::{FeType, geometric, shape};
 use mrs_mesh::{ElemType, Mesh, Point};
@@ -31,6 +30,9 @@ pub struct Contact {
 pub struct Locator<'a> {
     mesh: &'a Mesh,
     tolerance: f64,
+    /// Width of the strip along the edges of a face where the normals of its neighbours are
+    /// mixed in; the normals on ridges are those of the faces whenever this is present.
+    pub smoothing: Option<f64>,
     /// Nodes of the boundary, ascending.
     nodes: Vec<u32>,
     /// Sides of the boundary at each of these nodes, by element and side. As upstream, those of
@@ -293,6 +295,35 @@ impl Surface {
             _ => None,
         }
     }
+    /// Edges closer to a point than `width`, and the weights of the faces beyond them
+    /// (`getSmoothingEdgeNodesAndWeights`).
+    fn strips(&self, [x, y, _]: [f64; 3], width: f64) -> Vec<(Vec<u32>, f64)> {
+        // distance from each edge, as upstream measures it, also for triangles
+        let edges: Vec<(f64, &[usize])> = match self.kind.linear() {
+            ElemType::Edge2 => match x < width - 1.0 {
+                true => vec![(1.0 + x, &[0])],
+                false => vec![(1.0 - x, &[1])],
+            },
+            ElemType::Tri3 => vec![
+                (1.0 + y, &[0, 1]),
+                (1.0 - x - y, &[1, 2]),
+                (1.0 + x, &[2, 0]),
+            ],
+            ElemType::Quad4 => vec![
+                (1.0 + y, &[0, 1]),
+                (1.0 - x, &[1, 2]),
+                (1.0 - y, &[2, 3]),
+                (1.0 + x, &[3, 0]),
+            ],
+            _ => Vec::new(),
+        };
+        (edges.into_iter().filter(|e| e.0 < width))
+            .map(|(d, at)| {
+                let nodes = at.iter().map(|&i| self.nodes[i]).collect();
+                (nodes, (0.5 - d / (2.0 * width)).min(0.5))
+            })
+            .collect()
+    }
     fn corners(&self) -> &[u32] {
         &self.nodes[..self.kind.n_vertices()]
     }
@@ -346,19 +377,52 @@ impl<'a> Locator<'a> {
         Self {
             mesh,
             tolerance,
+            smoothing: None,
             nodes,
             sides,
         }
     }
 
-    /// The closest point to `p`; `None` where no face lies opposite to it.
-    pub fn find(&self, p: Point) -> Option<Contact> {
+    /// The closest point to `p`; `None` where no face lies opposite to it. The face `before`,
+    /// found by an earlier search, is kept while `p` still projects onto it.
+    pub fn find(&self, p: Point, before: Option<&Contact>) -> Option<Contact> {
+        self.find_among(p, before, None)
+    }
+
+    /// The `n` nodes of the boundary that are closest to `p`, or nothing if it has no more.
+    pub fn patch(&self, p: Point, n: usize) -> Option<Vec<u32>> {
+        if self.nodes.len() <= n {
+            return None;
+        }
+        let mut all: Vec<(f64, u32)> = (self.nodes.iter().enumerate())
+            .map(|(i, &m)| {
+                let d = sub(self.mesh.nodes[m as usize], p);
+                (dot(d, d), i as u32)
+            })
+            .collect();
+        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        Some(all[..n].iter().map(|x| x.1).collect())
+    }
+
+    /// [`Self::find`] where only the nodes of a patch count.
+    pub fn find_among(
+        &self,
+        p: Point,
+        before: Option<&Contact>,
+        patch: Option<&[u32]>,
+    ) -> Option<Contact> {
+        if let Some(c) = before.and_then(|b| self.still(p, b)) {
+            return Some(self.smooth(c, &[], p));
+        }
         let far = |n: u32| {
             let d = sub(self.mesh.nodes[n as usize], p);
             dot(d, d)
         };
-        let nearest = (0..self.nodes.len())
-            .min_by(|&a, &b| far(self.nodes[a]).total_cmp(&far(self.nodes[b])))?;
+        let order = |a: &usize, b: &usize| far(self.nodes[*a]).total_cmp(&far(self.nodes[*b]));
+        let nearest = match patch {
+            Some(of) => of.iter().map(|&i| i as usize).min_by(order)?,
+            None => (0..self.nodes.len()).min_by(order)?,
+        };
         let mut found: Vec<(Contact, Surface)> = Vec::new();
         let mut done = None;
         for &(e, s) in &self.sides[nearest] {
@@ -375,17 +439,94 @@ impl<'a> Locator<'a> {
                 found.push((c, f));
             }
         }
-        match found.len() {
-            0 => None,
-            1 => found
-                .pop()
-                .map(|c| c.0)
-                .filter(|c| c.tangential <= self.tolerance),
-            _ => self
-                .on_ridge(&found, p)
-                .or_else(|| self.compete(&found))
-                .filter(|c| c.tangential <= self.tolerance),
+        let best = match &found[..] {
+            [] => None,
+            [one] => Some(one.0.clone()),
+            _ => (self.on_ridge(&found, p)).or_else(|| self.compete(&found)),
+        };
+        let best = best.filter(|c| c.tangential <= self.tolerance)?;
+        Some(self.smooth(best, &found, p))
+    }
+
+    /// The point on the face of an earlier search, if it stays there.
+    fn still(&self, p: Point, before: &Contact) -> Option<Contact> {
+        let f = Surface::new(self.mesh, before.elem, before.side);
+        let c = self.on(&f, before.elem, before.side, p)?;
+        // upstream does not call a point at the end of a line inside
+        if f.dim() == 0 {
+            return None;
         }
+        let beside = before.tangential > 0.0
+            && c.tangential <= self.tolerance
+            && (f.dim() != 2 || c.off.len() > 1);
+        (c.tangential <= 0.0 || beside).then_some(c)
+    }
+
+    /// Mixes in the normals of the neighbours near the edges of a face
+    /// (`PenetrationThread::smoothNormal`, edge based).
+    fn smooth(&self, mut c: Contact, found: &[(Contact, Surface)], p: Point) -> Contact {
+        let Some(width) = self.smoothing.filter(|w| *w > 0.0) else {
+            return c;
+        };
+        let f = Surface::new(self.mesh, c.elem, c.side);
+        let mut near: Vec<(Vec<u32>, f64, Contact)> = Vec::new();
+        for (edge, w) in f.strips(c.at, width) {
+            let next = self.beside(&edge, &[c.elem], found, p);
+            if let Some(n) = next.into_iter().next() {
+                near.push((edge, w, n));
+            }
+        }
+        let mut parts: Vec<(f64, Point)> = near.iter().map(|n| (n.1, n.2.normal)).collect();
+        if let [a, b] = &near[..] {
+            let corner: Vec<u32> = (a.0.iter().copied()).filter(|n| b.0.contains(n)).collect();
+            let known = [c.elem, a.2.elem, b.2.elem];
+            let more = self.beside(&corner, &known, found, p);
+            if !more.is_empty() {
+                (parts[0].0, parts[1].0) = (a.1 * (1.0 - b.1), b.1 * (1.0 - a.1));
+                let w = a.1 * b.1 / more.len() as f64;
+                parts.extend(more.iter().map(|m| (w, m.normal)));
+            }
+        }
+        if !parts.is_empty() {
+            let own = 1.0 - parts.iter().map(|x| x.0).sum::<f64>();
+            parts.push((own, c.normal));
+            c.normal = unit(std::array::from_fn(|k| {
+                parts.iter().map(|(w, n)| w * n[k]).sum()
+            }));
+        }
+        c
+    }
+
+    /// Projections of `p` onto the other faces of the boundary at an edge or corner
+    /// (`getInfoForFacesWithCommonNodes`): one for an edge, all for a corner of a surface.
+    fn beside(
+        &self,
+        edge: &[u32],
+        not: &[usize],
+        found: &[(Contact, Surface)],
+        p: Point,
+    ) -> Vec<Contact> {
+        let mut out: Vec<Contact> = Vec::new();
+        let Some(Ok(at)) = edge.first().map(|n| self.nodes.binary_search(n)) else {
+            return out;
+        };
+        let all = self.mesh.dim == 3 && edge.len() == 1;
+        for &(e, s) in &self.sides[at] {
+            if not.contains(&e) {
+                continue;
+            }
+            let f = Surface::new(self.mesh, e, s);
+            if !edge.iter().all(|n| f.nodes.contains(n)) {
+                continue;
+            }
+            let known = found.iter().find(|x| (x.0.elem, x.0.side) == (e, s));
+            let c = known.map_or_else(|| self.on(&f, e, s, p), |x| Some(x.0.clone()));
+            out.extend(c);
+            if !all && !out.is_empty() {
+                break;
+            }
+        }
+        out
     }
 
     /// Projection onto one side (`findContactPoint`).
@@ -505,12 +646,14 @@ impl<'a> Locator<'a> {
         let mut c = found[face].0.clone();
         c.closest = x;
         c.distance = if c.distance >= 0.0 { d } else { -d };
-        let n = unit(sub(x, p));
-        c.normal = if dot(n, c.normal) < 0.0 {
-            n.map(|v| -v)
-        } else {
-            n
-        };
+        if self.smoothing.is_none() {
+            let n = unit(sub(x, p));
+            c.normal = if dot(n, c.normal) < 0.0 {
+                n.map(|v| -v)
+            } else {
+                n
+            };
+        }
         if let [one] = &set[..] {
             (c.tangential, c.at) = (one.tangential, one.at);
         } else {
@@ -633,7 +776,7 @@ mod tests {
             let l = Locator::new(&m, id, 0.0);
             let mut p = [1.5, 0.4, 0.3];
             p[dim..].fill(0.0);
-            let c = l.find(p).unwrap();
+            let c = l.find(p, None).unwrap();
             assert!((c.distance + 0.5).abs() < 1e-12, "{t:?} {c:?}");
             assert!((c.normal[0] - 1.0).abs() < 1e-12, "{t:?} {c:?}");
             for k in 1..dim {
@@ -646,8 +789,8 @@ mod tests {
             // beside the face there is none, unless the tolerance admits it
             if dim > 1 {
                 let beside = [1.5, 1.05, p[2]];
-                assert!(l.find(beside).is_none(), "{t:?}");
-                let wide = Locator::new(&m, id, 0.1).find(beside).unwrap();
+                assert!(l.find(beside, None).is_none(), "{t:?}");
+                let wide = Locator::new(&m, id, 0.1).find(beside, None).unwrap();
                 // on triangles the way back to the edge is orthogonal only in reference space
                 let slack = if t == Tet4 { 0.05 } else { 1e-12 };
                 assert!(

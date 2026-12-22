@@ -48,6 +48,10 @@ pub struct Output {
     /// Exodus: every element has its own nodes, and all variables are written at nodes.
     pub discontinuous: bool,
     pub position: [f64; 3],
+    /// Exodus: writes the mesh where it is displaced to at the first output.
+    pub displaced: bool,
+    /// Exodus: number of files so far, if every output goes to a new one.
+    pub sequence: Option<u32>,
     /// Exodus: number of coordinates to write, if not chosen by the mesh.
     pub dimension: Option<usize>,
     /// Exodus: writes what is constant in the elements at the nodes too.
@@ -132,6 +136,8 @@ impl Output {
             overwrite: false,
             discontinuous: false,
             position: [0.0; 3],
+            displaced: false,
+            sequence: None,
             dimension: None,
             elemental_as_nodal: false,
             without: [false; 2],
@@ -206,6 +212,9 @@ impl Output {
             Format::Console => ".txt",
             _ => ".csv",
         });
+        if let Some(n) = self.sequence.filter(|n| *n > 1) {
+            p.push(format!("-s{n:03}"));
+        }
         p.into()
     }
 }
@@ -280,6 +289,9 @@ impl Output {
             let (steps, length) = f.writer.extent()?;
             s.put_ints(format!("{key}/file"), [steps.into(), length as i64]);
         }
+        if let Some(n) = self.sequence {
+            s.put_ints(format!("{key}/number"), [n.into()]);
+        }
         Ok(())
     }
 
@@ -308,6 +320,11 @@ impl Output {
             };
             let steps = u32::try_from(steps).map_err(|_| short())?;
             self.resume = Some((steps, length.max(0) as u64));
+        }
+        if s.has(&format!("{key}/number")) && self.sequence.is_some() {
+            let n = s.ints(&format!("{key}/number"))?.first();
+            let n = n.and_then(|n| u32::try_from(*n).ok());
+            self.sequence = Some(n.ok_or_else(short)?);
         }
         Ok(())
     }
@@ -797,6 +814,10 @@ impl Problem {
 
     fn write_exodus(&self, o: &mut Output) -> Result<()> {
         let (names, global) = self.globals(o);
+        if let Some(n) = &mut o.sequence {
+            *n += 1;
+            o.file = None;
+        }
         if o.file.is_none() || o.overwrite {
             o.file = Some(self.create_exodus(o, names)?);
         }
@@ -916,7 +937,10 @@ impl Problem {
     }
 
     fn create_exodus(&self, o: &Output, globals: Vec<String>) -> Result<ExodusFile> {
-        let mesh = o.sample.as_ref().map_or(self.asm.mesh(), |s| &s.mesh);
+        let moved =
+            (o.displaced).then(|| (self.asm).displaced(&self.physics, &self.fields.state()));
+        let own = moved.as_ref().unwrap_or(self.asm.mesh());
+        let mesh = o.sample.as_ref().map_or(own, |s| &s.mesh);
         let torn = o.discontinuous.then(|| mesh.torn());
         let written = torn.as_ref().unwrap_or(mesh);
         let (mut x, order) = Exodus::from_mesh(written);
@@ -974,7 +998,7 @@ impl Problem {
                     .collect()
             })
             .collect();
-        let resumed = match o.resume.filter(|_| !o.overwrite) {
+        let resumed = match o.resume.filter(|_| !o.overwrite && o.sequence.is_none()) {
             Some(at) => Writer::reopen(&o.path(), at)?,
             None => None,
         };

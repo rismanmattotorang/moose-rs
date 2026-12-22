@@ -54,6 +54,8 @@ pub enum ErrorKind {
     NotPorted,
     /// The run itself failed: divergence, singular matrix, invalid state.
     Solve,
+    /// The solution at hand cannot be used; a smaller step may avoid this.
+    Step,
     /// File-system or format failure.
     Io,
 }

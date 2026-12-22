@@ -214,7 +214,7 @@ fn penalty(b: &mut Build) -> Obj {
 struct Forcing(FunctionRef);
 impl Nodal for Forcing {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
-        T::cst(-self.0.value(c, &q.p))
+        -q.func(c, &self.0)
     }
 }
 fn p_forcing() -> InputParameters {

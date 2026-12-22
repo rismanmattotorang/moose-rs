@@ -8,7 +8,7 @@
 use super::{Assembler, Place, Term, TypeTables};
 use mrs_core::{Error, Result};
 use mrs_fe::{Table, locate};
-use mrs_mesh::Point;
+use mrs_mesh::{Mesh, Point};
 use std::collections::BTreeMap;
 
 /// What to do about a point outside the blocks of its source.
@@ -44,22 +44,29 @@ impl Spot {
             k: 0,
             weights: Some(&self.weights),
             boundary: 0,
+            moved: false,
         }
     }
 }
 
 impl Assembler {
     /// Finds the elements of the point sources, which must be done again when these change.
-    /// Returns warnings. A point between elements belongs to the first of them.
-    pub fn locate_points(&mut self, sources: &[PointTerm]) -> Result<Vec<String>> {
+    /// Returns warnings. A point between elements belongs to the first of them. Sources on the
+    /// displaced mesh are found in `moved`, if it is known.
+    pub fn locate_points(
+        &mut self,
+        sources: &[PointTerm],
+        moved: Option<&Mesh>,
+    ) -> Result<Vec<String>> {
         self.spots.clear();
         let mut warnings = Vec::new();
         for (term, p) in sources.iter().enumerate() {
+            let mesh = moved.filter(|_| p.term.moved).unwrap_or(&self.mesh);
             let mut found: BTreeMap<u32, (Vec<[f64; 3]>, Vec<f64>)> = BTreeMap::new();
             for &(x, w) in &p.at {
                 let here = (0..self.mesh.n_elems())
                     .filter(|&e| p.term.ids.contains(&self.mesh.subdomain[e]))
-                    .find_map(|e| Some((e, locate(&self.mesh, e, x)?.1)));
+                    .find_map(|e| Some((e, locate(mesh, e, x)?.1)));
                 if let Some((e, r)) = here {
                     let list = found.entry(e as u32).or_default();
                     list.0.push(r);

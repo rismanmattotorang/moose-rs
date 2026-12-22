@@ -218,6 +218,9 @@ impl Problem {
 
     /// Evaluates the auxiliary kernels scheduled on `flag`.
     pub(crate) fn compute_aux(&mut self, flag: Exec) -> Result<()> {
+        let mut moving = self.fields.moving.take();
+        (self.asm).follow(&self.physics, &self.fields.state(), &mut moving);
+        self.fields.moving = moving;
         let mut aux = std::mem::take(&mut self.fields.aux);
         let mut s = Scratch::<f64>::default();
         let mut result = Ok(());
@@ -275,7 +278,7 @@ impl Problem {
                 let p = if fe.is_scalar() {
                     [0.0; 3]
                 } else {
-                    mesh.nodes[n as usize]
+                    self.asm.node_at(&self.physics, &st, n, a.moved)
                 };
                 let q = Qp {
                     gaps: &gaps,
@@ -334,10 +337,11 @@ impl Problem {
                 aux,
                 ..self.fields.state()
             };
-            self.asm.reinit(&self.physics, &st, e, side, s)?;
+            self.asm
+                .reinit_on(&self.physics, &st, (e, side, a.moved), s)?;
             s.batch.site.boundary = boundary;
             let ctx = mrs_objects::Ctx {
-                place: mesh.centroid(e),
+                place: self.asm.centroid_at(&self.physics, &st, e, a.moved),
                 ..self.ctx_with(aux)
             };
             let at = |q| a.obj.value_at(&ctx, &s.batch, q);
@@ -486,13 +490,15 @@ impl Problem {
         &self,
         f: &dyn Sampler,
         how: Reduce,
+        moved: bool,
         places: impl Iterator<Item = (usize, Option<usize>)>,
     ) -> Result<Acc> {
         let (ctx, st) = (self.fields.ctx(), self.fields.state());
         let mut s = Scratch::<f64>::default();
         let mut acc = Acc::new(how);
         for (e, side) in places {
-            self.asm.reinit(&self.physics, &st, e, side, &mut s)?;
+            self.asm
+                .reinit_on(&self.physics, &st, (e, side, moved), &mut s)?;
             for q in 0..s.batch.len() {
                 if !f.counts(&ctx, s.batch.site, q) {
                     continue;
@@ -513,7 +519,7 @@ impl Problem {
             Postprocessor::Volume(f, how) => {
                 let elems = (0..mesh.n_elems()).filter(|&e| p.blocks.contains(&mesh.subdomain[e]));
                 Ok(self
-                    .integrate(&**f, *how, elems.map(|e| (e, None)))?
+                    .integrate(&**f, *how, p.moved, elems.map(|e| (e, None)))?
                     .finish())
             }
             Postprocessor::Side(f, how) => {
@@ -525,6 +531,7 @@ impl Problem {
                 let acc = self.integrate(
                     &**f,
                     *how,
+                    p.moved,
                     sides.map(|&(e, s)| (e as usize, Some(s as usize))),
                 )?;
                 if *how == Reduce::Average && acc.measure.abs() <= 1e-12 {
@@ -546,7 +553,8 @@ impl Problem {
                         continue;
                     }
                     self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
-                    let q = Qp::at_node(mesh.nodes[n as usize], &v, &w);
+                    let x = self.asm.node_at(&self.physics, &st, n, p.moved);
+                    let q = Qp::at_node(x, &v, &w);
                     acc.add_keyed(f.key(&ctx, &q), f.at(&ctx, &q), 1.0);
                 }
                 Ok(acc.finish())
@@ -587,11 +595,17 @@ impl Problem {
                 let t = time.map_or(ctx.t, |t| t.get(&ctx));
                 scale * f.value(&mrs_objects::Ctx { t, ..ctx }, &point.map(|p| p.get(&ctx)))
             }
-            General::PointValue { v, at } => self.sample(*v, *at)?.ok_or_else(|| {
-                Error::solve(format!(
-                    "No element located at {at:?} in PointValue Postprocessor named: {name}"
-                ))
-            })?,
+            General::PointValue { v, at } => {
+                let moved = self.pps[i].moved && !self.physics.displacements.is_empty();
+                let moved =
+                    moved.then(|| (self.asm).displaced(&self.physics, &self.fields.state()));
+                let of = moved.as_ref().unwrap_or(self.asm.mesh());
+                self.sample_in(of, *v, *at)?.ok_or_else(|| {
+                    Error::solve(format!(
+                        "No element located at {at:?} in PointValue Postprocessor named: {name}"
+                    ))
+                })?
+            }
             General::Scalar(v, exact) => {
                 let (m, i) = match *v {
                     Coupled::Sol(i) => (self.asm.dofs(), i),
@@ -765,12 +779,21 @@ impl Problem {
 
     /// Value of a variable at a point; `None` outside the mesh.
     pub fn sample(&self, v: Coupled, at: Point) -> Result<Option<f64>> {
+        self.sample_in(self.asm.mesh(), v, at)
+    }
+
+    /// The same where the elements have the places of `mesh`, for example the displaced one.
+    pub(crate) fn sample_in(
+        &self,
+        mesh: &mrs_mesh::Mesh,
+        v: Coupled,
+        at: Point,
+    ) -> Result<Option<f64>> {
         let (map, i, x) = match v {
             Coupled::Sol(i) => (self.asm.dofs(), i, &self.fields.u),
             Coupled::Aux(i) => (self.asm.aux(), i, &self.fields.aux),
             Coupled::Const(c) => return Ok(Some(c)),
         };
-        let mesh = self.asm.mesh();
         for e in 0..mesh.n_elems() {
             let Some((c, r)) = locate(mesh, e, at) else {
                 continue;

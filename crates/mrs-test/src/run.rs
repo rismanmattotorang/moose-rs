@@ -708,15 +708,16 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
                     _ => return Err(format!("the exodiff option '{k}' is not supported")),
                 }
             }
+            let tol = Tol {
+                old_floor: c.flag("use_old_floor", false),
+                ..Tol::relative(rel, zero)
+            };
             let commands = match c.get("custom_cmp") {
-                Some(f) => Some(Commands::read(&dir.join(f)).map_err(|e| e.to_string())?),
+                Some(f) => Some(Commands::read(&dir.join(f), tol).map_err(|e| e.to_string())?),
                 None => None,
             };
             let o = ExoOptions {
-                tol: Tol {
-                    old_floor: c.flag("use_old_floor", false),
-                    ..Tol::relative(rel, zero)
-                },
+                tol,
                 map: c.flag("map", true) && !c.flag("partial", false),
                 last,
                 commands,

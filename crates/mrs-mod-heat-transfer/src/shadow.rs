@@ -244,8 +244,12 @@ struct Directional {
 }
 impl Weak for Directional {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let along: f64 = (0..3).map(|k| self.direction[k] * q.normal[k]).sum();
-        Flux::source(T::cst(self.f.value(c, &q.p) * along.min(0.0)))
+        let n = q.outward();
+        let along = n[0] * self.direction[0] + n[1] * self.direction[1] + n[2] * self.direction[2];
+        if along.val() >= 0.0 {
+            return Flux::default();
+        }
+        Flux::source(q.func(c, &self.f) * along)
     }
     fn eval_at<T: Scalar>(&self, c: &Ctx, b: &QpBatch<T>, q: usize) -> Flux<T> {
         match self.lit.at(c, b.site, q) {

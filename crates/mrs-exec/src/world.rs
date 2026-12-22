@@ -14,6 +14,8 @@ use std::cell::OnceCell;
 
 struct View<'a> {
     ids: OnceCell<Vec<u32>>,
+    /// The mesh displaced by the solution, if the object acts there.
+    moved: OnceCell<Mesh>,
     p: &'a Problem,
     term: &'a PpTerm,
     flag: Exec,
@@ -28,6 +30,7 @@ impl Problem {
         obj.run(
             &View {
                 ids: OnceCell::new(),
+                moved: OnceCell::new(),
                 p: self,
                 term,
                 flag,
@@ -44,16 +47,15 @@ impl View<'_> {
         visit: Visit,
     ) -> Result<()> {
         let st = self.p.fields.state();
-        let mesh = self.p.asm.mesh();
         let mut s = Scratch::<f64>::default();
         for (elem, side) in places {
             self.p
                 .asm
-                .reinit(&self.p.physics, &st, elem, side, &mut s)?;
+                .reinit_on(&self.p.physics, &st, (elem, side, self.term.moved), &mut s)?;
             let mut at = Place {
                 elem,
                 side,
-                centroid: mesh.centroid(elem),
+                centroid: (self.p.asm).centroid_at(&self.p.physics, &st, elem, self.term.moved),
                 measure: s.geom.jxw[..s.batch.len()].iter().sum(),
                 qp: 0,
             };
@@ -71,7 +73,11 @@ impl World for View<'_> {
         self.p.fields.ctx()
     }
     fn mesh(&self) -> &Mesh {
-        self.p.asm.mesh()
+        if !self.term.moved || self.p.physics.displacements.is_empty() {
+            return self.p.asm.mesh();
+        }
+        let displaced = || (self.p.asm).displaced(&self.p.physics, &self.p.fields.state());
+        self.moved.get_or_init(displaced)
     }
     fn name(&self) -> &str {
         &self.term.name
@@ -112,12 +118,12 @@ impl World for View<'_> {
         self.sweep(sides.map(|&(e, s)| (e as usize, Some(s as usize))), visit)
     }
     fn nodes(&self, visit: &mut dyn FnMut(u32, &Qp<f64>)) {
-        let mesh = self.mesh();
         let st = self.p.fields.state();
         let (mut v, mut w) = (Vec::new(), Vec::new());
         for n in self.p.term_nodes(self.term) {
             self.p.asm.at_node::<f64>(&st, n, &mut v, &mut w);
-            let q = Qp::at_node(mesh.nodes[n as usize], &v, &w);
+            let x = (self.p.asm).node_at(&self.p.physics, &st, n, self.term.moved);
+            let q = Qp::at_node(x, &v, &w);
             visit(n, &q);
         }
     }
@@ -128,10 +134,10 @@ impl World for View<'_> {
         matches!(v, Coupled::Const(_)) || self.p.nodal_dof(v, node).is_some()
     }
     fn sample(&self, v: Coupled, p: Point) -> Result<Option<f64>> {
-        self.p.sample(v, p)
+        self.p.sample_in(self.mesh(), v, p)
     }
     fn elements_at(&self, p: Point) -> Vec<usize> {
-        let of = |e: &usize| mrs_assembly::locate(self.p.asm.mesh(), *e, p).is_some();
+        let of = |e: &usize| mrs_assembly::locate(self.mesh(), *e, p).is_some();
         (0..self.mesh().n_elems()).filter(of).collect()
     }
     fn on_side(&self, e: usize, side: usize, p: Point) -> bool {

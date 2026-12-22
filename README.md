@@ -82,7 +82,7 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **2,475 tests pass unchanged** in forty-five framework directories and the heat transfer module, 33 fail for listed reasons, 1,710 stop with "not ported" and 620 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **2,581 tests pass unchanged** in forty-five framework directories and the heat transfer module, 36 fail for listed reasons, 1,609 stop with "not ported" and 612 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Builds the same equations | 363 of 373 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 10 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |

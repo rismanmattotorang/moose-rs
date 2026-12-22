@@ -30,7 +30,7 @@ fn dot<T: Scalar>(a: [T; 3], b: [T; 3]) -> T {
 struct Inflow(f64, Point);
 impl Weak for Inflow {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(T::cst(self.0 * dot(self.1, q.normal)))
+        Flux::source(dot(self.1.map(T::cst), q.outward()) * self.0)
     }
 }
 fn p_inflow() -> InputParameters {
@@ -199,7 +199,7 @@ fn flux_divergence(b: &mut Build) -> Obj {
 struct WeakGradient(Coupled);
 impl Weak for WeakGradient {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
-        Flux::source(dot(q.grad(self.0), q.normal.map(T::cst)))
+        Flux::source(dot(q.grad(self.0), q.outward()))
     }
 }
 fn weak_gradient(b: &mut Build) -> Obj {
@@ -323,7 +323,7 @@ fn convection(b: &mut Build) -> Obj {
 struct FuncCoef(FunctionRef, Coupled);
 impl Weak for FuncCoef {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let k = self.0.value(c, &q.p);
+        let k = q.func(c, &self.0);
         Flux::flux(q.grad(self.1).map(|g| g * k))
     }
 }

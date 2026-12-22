@@ -61,6 +61,8 @@ fn common() -> InputParameters {
             false,
             "Construct side lists from the nodesets",
         )
+        .opt("displacements", Ty::Strs, "The variables corresponding to the x y z displacements of the mesh.  If this is provided then the displacements will be taken into account during the computation. Creation of the displaced mesh can be suppressed even if this is set by setting 'use_displaced_mesh = false'.")
+        .def("use_displaced_mesh", Ty::Bool, true, "Create the displaced mesh if the 'displacements' parameter is set. If this is 'false', a displaced mesh will not be created, regardless of whether 'displacements' is set.")
         .def(
             "build_all_side_lowerd_mesh",
             Ty::Bool,
@@ -73,13 +75,18 @@ fn common() -> InputParameters {
             true,
             "If allow_renumbering=false, node and element numbers are kept fixed until deletion",
         )
+        .def("patch_size", Ty::Uint, 40, "The number of nodes to consider in the NearestNode neighborhood.")
+        .def(
+            "patch_update_strategy",
+            Ty::Enum("never always auto iteration"),
+            "never",
+            "How often to update the geometric search 'patch'. Here the patches of all but 'never' contain every node.",
+        )
         .ignored(&[
             "dim",
             "parallel_type",
             "partitioner",
             "centroid_partitioner_direction",
-            "patch_size",
-            "patch_update_strategy",
             "nemesis",
             "skip_partitioning",
             "max_leaf_size",
@@ -91,8 +98,6 @@ fn common() -> InputParameters {
             "skip_deletion_repartition_after_refine",
         ])
         .unported(&[
-            "displacements",
-            "use_displaced_mesh",
             "coord_block",
             "rz_coord_blocks",
             "add_subdomain_ids",

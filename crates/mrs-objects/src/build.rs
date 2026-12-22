@@ -181,6 +181,8 @@ pub struct Env {
     pub aux_orders: Vec<u8>,
     pub tags: crate::TagNames,
     pub coord: Coord,
+    /// Variables that displace the mesh along the axes, by name.
+    pub displacements: Vec<String>,
     /// The mesh is refined uniformly after it was made.
     pub refined: bool,
     /// Searches across gaps that objects asked for.
@@ -244,8 +246,20 @@ pub struct GapRequest {
     pub paired: String,
     pub order: u8,
     pub of: Coupled,
-    /// Shared by the objects that name the same boundaries and order.
+    /// Shared by the objects that name the same boundaries and order, as is the smoothing.
     pub tolerance: f64,
+    /// On the displaced mesh.
+    pub moved: bool,
+    pub smoothing: Option<Smoothing>,
+}
+
+/// How the normals of neighbouring faces are blended (`normal_smoothing_method`).
+#[derive(Clone, Copy, Debug)]
+pub enum Smoothing {
+    /// Along the edges, within this distance in reference coordinates.
+    Edges(f64),
+    /// By the auxiliary variables that hold the normals at the nodes.
+    Nodes([usize; 3]),
 }
 
 /// What other objects may ask about a material.
@@ -496,9 +510,12 @@ impl<'a> Build<'a> {
             order: self.gap_order()?,
             of,
             tolerance: 0.0,
+            moved: !self.env.displacements.is_empty() && self.p.bool("use_displaced_mesh")?,
+            smoothing: None,
         };
-        let same =
-            |g: &GapRequest| (&g.here, &g.paired, g.order) == (&new.here, &new.paired, new.order);
+        let same = |g: &GapRequest| {
+            (&g.here, &g.paired, g.order, g.moved) == (&new.here, &new.paired, new.order, new.moved)
+        };
         let mut known: Vec<usize> = Vec::new();
         for (i, g) in self.env.gaps.iter().enumerate() {
             if same(g) {
@@ -507,6 +524,7 @@ impl<'a> Build<'a> {
         }
         if let Some(&k) = known.first() {
             new.tolerance = self.env.gaps[k].tolerance;
+            new.smoothing = self.env.gaps[k].smoothing;
         }
         if self.p.declares("tangential_tolerance") && self.p.is_set("tangential_tolerance") {
             new.tolerance = self.p.real("tangential_tolerance")?;
@@ -514,11 +532,45 @@ impl<'a> Build<'a> {
                 self.env.gaps[k].tolerance = new.tolerance;
             }
         }
+        if let Some(s) = self.smoothing()? {
+            new.smoothing = Some(s);
+            for &k in &known {
+                self.env.gaps[k].smoothing = new.smoothing;
+            }
+        }
         if let Some(&k) = known.iter().find(|&&k| self.env.gaps[k].of == of) {
             return Ok(k);
         }
         self.env.gaps.push(new);
         Ok(self.env.gaps.len() - 1)
+    }
+    /// `PenetrationLocator::setNormalSmoothingDistance` and `setNormalSmoothingMethod`.
+    fn smoothing(&self) -> Result<Option<Smoothing>> {
+        let set = |n| self.p.declares(n) && self.p.is_set(n);
+        let method = "normal_smoothing_method";
+        let distance = match set("normal_smoothing_distance") {
+            true => self.p.real("normal_smoothing_distance")?.max(0.0),
+            false => 0.0,
+        };
+        if !set(method) {
+            return Ok((distance > 0.0).then_some(Smoothing::Edges(distance)));
+        }
+        match self.p.str(method)?.as_str() {
+            "edge_based" => Ok(Some(Smoothing::Edges(distance))),
+            "nodal_normal_based" => {
+                let at = |n| self.env.aux.iter().position(|a| a == n);
+                let [Some(x), Some(y), Some(z)] =
+                    ["nodal_normal_x", "nodal_normal_y", "nodal_normal_z"].map(at)
+                else {
+                    return Err(self.p.err(method, "To use nodal-normal-based smoothing, the nodal_normal_x, nodal_normal_y, and nodal_normal_z variables must exist.  Are you missing the [NodalNormals] block?"));
+                };
+                Ok(Some(Smoothing::Nodes([x, y, z])))
+            }
+            m => {
+                let text = format_args!("Invalid normal_smoothing_method: {m}");
+                Err(self.p.err(method, text))
+            }
+        }
     }
     /// The coupled variable, or the object's own variable when the parameter is absent. As in
     /// MOOSE, naming the object's own variable explicitly is an error.
@@ -832,9 +884,9 @@ pub fn common_params(base: Base) -> InputParameters {
     let displaced = |p: InputParameters| {
         p.def(
             "use_displaced_mesh",
-            Enum("false"),
-            "false",
-            "Displaced meshes are not ported.",
+            Bool,
+            false,
+            "Whether or not this object should use the displaced mesh for computation.",
         )
     };
     let residual = |p: InputParameters| {

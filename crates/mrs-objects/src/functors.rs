@@ -45,7 +45,7 @@ const ARGS: usize = 20;
 impl Functor {
     pub fn value<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
         match self {
-            Self::Function(f) => T::cst(f.value(c, &q.p)),
+            Self::Function(f) => q.func(c, f),
             Self::Field(v) => q.val(*v),
             Self::Prop(p) => q.prop(*p),
             Self::Pp(p) => T::cst(p.get(c)),

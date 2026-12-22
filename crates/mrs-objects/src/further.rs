@@ -43,8 +43,7 @@ fn convection(b: &mut Build) -> Obj {
 struct Outflow(Point, Coupled);
 impl Weak for Outflow {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let v: f64 = (0..3).map(|k| self.0[k] * q.normal[k]).sum();
-        Flux::source(q.val(self.1) * v)
+        Flux::source(q.val(self.1) * along(self.0, q.outward()))
     }
 }
 fn outflow(b: &mut Build) -> Obj {

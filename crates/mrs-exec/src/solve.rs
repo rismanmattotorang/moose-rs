@@ -7,7 +7,7 @@
 use crate::convergence::{Iterate, Tolerances, Verdict};
 use crate::{Exec, Problem};
 use mrs_assembly::{Parts, Pick, State};
-use mrs_core::{Error, Result};
+use mrs_core::{Error, ErrorKind, Result};
 use mrs_io::csv::scientific;
 use mrs_linalg::{Csr, Ilu0, Lu, gmres, gmres_with, norm};
 
@@ -294,14 +294,20 @@ impl Problem {
 
     /// Sets the values that boundary conditions prescribe.
     pub(crate) fn preset(&mut self) {
-        let mut u = std::mem::take(&mut self.fields.u);
-        self.asm.preset(&self.physics, &self.fields.ctx(), &mut u);
+        let mut u = self.fields.u.clone();
+        (self.asm).preset(&self.physics, &self.fields.state(), &mut u);
         self.fields.u = u;
     }
 
     /// Solves for the current time. `Ok(false)` means that the iteration did not converge.
     pub(crate) fn newton(&mut self, sys: &System) -> Result<bool> {
-        let done = self.iterate(sys)?;
+        let done = match self.iterate(sys) {
+            Err(e) if e.kind == ErrorKind::Step => {
+                self.say(&e);
+                false
+            }
+            done => done?,
+        };
         if self.notes_tags() {
             self.note_vectors()?;
         }

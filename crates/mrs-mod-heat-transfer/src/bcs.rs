@@ -133,9 +133,9 @@ impl Weak for FunctionConvection {
         let u = q.val(self.u);
         let h = match self.of_temperature {
             true => crate::of_temperature(&self.h, c, u, &[0.0; 3]),
-            false => T::cst(self.h.value(c, &q.p)),
+            false => q.func(c, &self.h),
         };
-        Flux::source(h * (u - self.far.value(c, &q.p)))
+        Flux::source(h * (u - q.func(c, &self.far)))
     }
 }
 fn p_function_convection() -> InputParameters {
@@ -239,10 +239,13 @@ struct Radiation {
 }
 impl Weak for Radiation {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let e = self.emissivity.as_ref().map_or(1.0, |f| f.value(c, &q.p));
+        let e = self.emissivity.as_ref();
+        let e = e.map_or(T::cst(1.0), |f| q.func(c, f));
         let u = q.val(self.u);
         let u2 = u * u;
-        Flux::source((u2 * u2 - self.far.value(c, &q.p).powi(4)) * (self.factor * e))
+        let far = q.func(c, &self.far);
+        let far2 = far * far;
+        Flux::source((u2 * u2 - far2 * far2) * e * self.factor)
     }
 }
 fn p_radiation() -> InputParameters {
@@ -356,8 +359,8 @@ struct Through {
 }
 impl Weak for Through {
     fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let g = scale(q.grad(self.u), q.prop(self.k));
-        Flux::source(g[0] * q.normal[0] + g[1] * q.normal[1] + g[2] * q.normal[2])
+        let (g, n) = (scale(q.grad(self.u), q.prop(self.k)), q.outward());
+        Flux::source(g[0] * n[0] + g[1] * n[1] + g[2] * n[2])
     }
 }
 fn through(b: &mut Build) -> Obj {

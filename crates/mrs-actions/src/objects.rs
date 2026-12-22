@@ -225,6 +225,7 @@ impl Objects {
 
         let mut physics = Physics {
             coord: env.coord,
+            displacements: displaced_by(&env.displacements, solution, aux)?,
             ..Physics::default()
         };
         let mut requests: Vec<Request> = Vec::new();
@@ -345,6 +346,7 @@ impl Objects {
                 except,
                 on: Faces::Inside(ids),
                 time: k.class.time,
+                moved: moves(&k.p)?,
                 tags: [own; 2],
             });
         }
@@ -379,6 +381,7 @@ impl Objects {
                 except: Vec::new(),
                 on: Faces::Of(on),
                 time: k.class.time,
+                moved: moves(&k.p)?,
             });
         }
         for (k, comp) in components(&self.nodal_kernels, env)? {
@@ -420,6 +423,7 @@ impl Objects {
                     .map_err(|e| e.at(k.p.loc_of("exclude_boundaries")))?,
                 false => Vec::new(),
             };
+            let moved = moves(&k.p)?;
             let term = |obj, nodes| NodeTerm {
                 name: k.p.name.clone(),
                 obj,
@@ -427,6 +431,7 @@ impl Objects {
                 nodes,
                 blocks: blocks.clone(),
                 time: k.class.time,
+                moved,
                 tags,
             };
             if !without.is_empty() {
@@ -514,6 +519,7 @@ impl Objects {
                         obj,
                         var: v,
                         boundaries: ids,
+                        moved: moves(&k.p)?,
                         tags,
                     });
                 }
@@ -627,4 +633,31 @@ impl Objects {
             interface_properties,
         })
     }
+}
+
+/// The variables that displace the mesh; each must have a value at every node.
+fn displaced_by(names: &[String], solution: &[VarSpec], aux: &[VarSpec]) -> Result<Vec<Coupled>> {
+    let mut out = Vec::new();
+    for n in names {
+        let here = |of: &[VarSpec]| of.iter().position(|v| v.name == *n);
+        let (v, spec) = match (here(solution), here(aux)) {
+            (Some(i), _) => (Coupled::Sol(i), &solution[i]),
+            (_, Some(i)) => (Coupled::Aux(i), &aux[i]),
+            _ => {
+                return Err(Error::input(format!(
+                    "Undefined variable '{n}' used for displacements!"
+                )));
+            }
+        };
+        if !spec.fe.is_nodal() {
+            return Err(Error::input(format!(
+                "The displacement variable '{n}' has no degrees of freedom on some mesh nodes, so the displaced mesh cannot be updated from it"
+            )));
+        }
+        out.push(v);
+    }
+    if out.len() > 3 {
+        return Err(Error::input("a mesh has at most three displacements"));
+    }
+    Ok(out)
 }

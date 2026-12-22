@@ -277,7 +277,7 @@ fn tied(b: &mut Build) -> Ties {
     };
     let locator = Locator::new(mesh, primary, tolerance);
     let one = |n: u32| {
-        let at = locator.find(mesh.nodes[n as usize])?;
+        let at = locator.find(mesh.nodes[n as usize], None)?;
         let (nodes, weights) = at.weights(mesh, fe).into_iter().unzip();
         Some(Tie {
             primary: nodes,

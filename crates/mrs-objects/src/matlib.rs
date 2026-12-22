@@ -35,7 +35,7 @@ struct Functions(Vec<FunctionRef>);
 impl Material for Functions {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]) {
         for (o, f) in out.iter_mut().zip(&self.0) {
-            *o = T::cst(f.value(c, &q.p));
+            *o = q.func(c, f);
         }
     }
 }

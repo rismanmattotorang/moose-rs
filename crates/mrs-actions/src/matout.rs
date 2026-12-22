@@ -145,6 +145,7 @@ pub(crate) fn add(
     let place = |n: &String| first + all.iter().position(|a| a == n).unwrap_or(0);
     for (i, name, offset) in &parts {
         added.terms.push(AuxTerm {
+            moved: false,
             name: format!("{}_{name}", i.p.name),
             obj: property_aux(*offset),
             var: place(name),

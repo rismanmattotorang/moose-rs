@@ -21,10 +21,10 @@ type Obj = Result<Box<dyn FaceObj>>;
 fn none() -> InputParameters {
     InputParameters::new()
 }
-fn along<T: Scalar>(g: [T; 3], n: &Point) -> T {
+fn along<T: Scalar>(g: [T; 3], n: &[T; 3]) -> T {
     g[0] * n[0] + g[1] * n[1] + g[2] * n[2]
 }
-fn normal<T: Scalar>(s: T, n: &Point) -> [T; 3] {
+fn normal<T: Scalar>(s: T, n: &[T; 3]) -> [T; 3] {
     n.map(|n| s * n)
 }
 /// What leaves one side enters the other.
@@ -56,7 +56,7 @@ struct DgDiffusion {
 }
 impl FaceWeak for DgDiffusion {
     fn eval<T: Scalar>(&self, _: &Ctx, f: &Face<T>) -> [Flux<T>; 2] {
-        let n = &f.here.normal;
+        let n = &f.here.outward();
         let (d, e) = (f.here.prop(self.d), f.there.prop(self.d));
         let mean = (d * along(f.here.grad(self.u), n) + e * along(f.there.grad(self.u), n)) * 0.5;
         let jump = f.here.val(self.u) - f.there.val(self.u);
@@ -102,11 +102,11 @@ struct DgDirichlet {
 impl Weak for DgDirichlet {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
         let d = q.prop(self.d);
-        let jump = q.val(self.u) - self.f.value(c, &q.p);
+        let jump = q.val(self.u) - q.func(c, &self.f);
         Flux {
             source: jump * (self.sigma * self.order2 / q.size)
-                - d * along(q.grad(self.u), &q.normal),
-            flux: normal(jump * d * self.epsilon, &q.normal),
+                - d * along(q.grad(self.u), &q.outward()),
+            flux: normal(jump * d * self.epsilon, &q.outward()),
         }
     }
 }
@@ -140,8 +140,9 @@ struct ConvectionDirichlet {
 }
 impl Weak for ConvectionDirichlet {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let vn: f64 = (0..3).map(|k| self.velocity[k] * q.normal[k]).sum();
-        Flux::source((q.val(self.u) - self.f.value(c, &q.p)) * vn.abs())
+        let vn = along(self.velocity.map(T::cst), &q.outward());
+        let vn = if vn.val() < 0.0 { -vn } else { vn };
+        Flux::source((q.val(self.u) - q.func(c, &self.f)) * vn)
     }
 }
 fn p_convection_dirichlet() -> InputParameters {
@@ -203,9 +204,9 @@ impl Weak for AdvectionBc {
         let u = match &self.quantity {
             Quantity::Var(u) => q.val(*u),
             Quantity::Prop(p) => q.prop(*p),
-            Quantity::Given(f, p) => q.prop(*p) * f.value(c, &q.p),
+            Quantity::Given(f, p) => q.prop(*p) * q.func(c, f),
         };
-        Flux::source(along(v, &q.normal) * u)
+        Flux::source(along(v, &q.outward()) * u)
     }
 }
 fn p_advection_bc() -> InputParameters {
@@ -260,9 +261,9 @@ struct Upwind {
 }
 impl FaceWeak for Upwind {
     fn eval<T: Scalar>(&self, _: &Ctx, f: &Face<T>) -> [Flux<T>; 2] {
-        let n = &f.here.normal;
-        let vn: f64 = (0..3).map(|k| self.velocity[k] * n[k]).sum();
-        let from = if vn >= 0.0 { &f.here } else { &f.there };
+        let n = &f.here.outward();
+        let vn = along(self.velocity.map(T::cst), n);
+        let from = if vn.val() >= 0.0 { &f.here } else { &f.there };
         exchange(from.val(self.u) * vn)
     }
 }
@@ -287,7 +288,7 @@ impl FaceWeak for MatUpwind {
     fn eval<T: Scalar>(&self, _: &Ctx, f: &Face<T>) -> [Flux<T>; 2] {
         let v = |q: &Qp<T>| {
             let v: [T; 3] = std::array::from_fn(|k| q.props[self.velocity + k]);
-            along(v, &f.here.normal)
+            along(v, &f.here.outward())
         };
         let vn = (v(&f.here) + v(&f.there)) * 0.5;
         let from = if vn.val() >= 0.0 { &f.here } else { &f.there };
@@ -359,7 +360,7 @@ struct InterfaceDiffusion {
 }
 impl FaceWeak for InterfaceDiffusion {
     fn eval<T: Scalar>(&self, _: &Ctx, f: &Face<T>) -> [Flux<T>; 2] {
-        let n = &f.here.normal;
+        let n = &f.here.outward();
         let here = f.here.prop(self.d[0]) * along(f.here.grad(self.p.u), n);
         let there = f.there.prop(self.d[1]) * along(f.there.grad(self.p.v), n);
         let [a, b] = match self.source {
@@ -513,7 +514,7 @@ fn property_source(b: &mut Build) -> Obj {
 struct OneSide(Coupled, f64);
 impl FaceWeak for OneSide {
     fn eval<T: Scalar>(&self, _: &Ctx, f: &Face<T>) -> [Flux<T>; 2] {
-        let g = along(f.here.grad(self.0), &f.here.normal) * self.1;
+        let g = along(f.here.grad(self.0), &f.here.outward()) * self.1;
         [Flux::default(), Flux::source(g)]
     }
 }

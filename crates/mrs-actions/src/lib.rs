@@ -23,6 +23,7 @@ mod joining;
 mod matout;
 mod mesh;
 mod metadata;
+mod normals;
 mod numbering;
 mod objects;
 mod periodic;
@@ -243,6 +244,35 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// Names of the variables that displace the mesh; empty if it stays as given.
+    fn displacements(&self) -> Result<Vec<String>> {
+        let given = |block: &str, name: &str| -> Option<String> {
+            let blocks = self.root.sections().filter(|s| s.name() == block);
+            blocks.filter_map(|b| b.str(name)).last()
+        };
+        let of = |name: &str| given("Mesh", name).or_else(|| given("GlobalParams", name));
+        if of("use_displaced_mesh").is_some_and(|v| ["false", "0", "off", "no"].contains(&&*v)) {
+            return Ok(Vec::new());
+        }
+        let names = of("displacements").unwrap_or_default();
+        Ok(names.split_whitespace().map(str::to_string).collect())
+    }
+
+    /// Number of nodes among which searches on a moving mesh are done; all if absent.
+    fn patch(&self) -> Result<Option<usize>> {
+        let of = |name: &str| {
+            let blocks = self.root.sections().filter(|s| s.name() == "Mesh");
+            blocks.filter_map(|b| b.str(name)).last()
+        };
+        let never = |s: &String| s.eq_ignore_ascii_case("never");
+        if of("patch_update_strategy").is_some_and(|s| !never(&s)) {
+            return Ok(None);
+        }
+        Ok(Some(
+            of("patch_size").and_then(|n| n.parse().ok()).unwrap_or(40),
+        ))
+    }
+
     fn item(&self, b: &Node, path: &str, class: &str, block: &str, bases: &[Base]) -> Result<Item> {
         let c = find_class(class).ok_or_else(|| unknown_object(class, block, &b.loc))?;
         if !bases.contains(&c.base) {
@@ -252,10 +282,37 @@ impl<'a> Reader<'a> {
         }
         let mut p = c.params();
         self.read(&mut p, b, path)?;
+        if p.declares("use_displaced_mesh")
+            && p.bool("use_displaced_mesh")?
+            && !MOVED.contains(&c.base)
+            // ties unknowns, wherever their nodes are
+            && class != "EqualValueNodalConstraint"
+            && !self.displacements()?.is_empty()
+        {
+            let text = format!("'{class}' on the displaced mesh is not ported yet");
+            return Err(Error::not_ported(text).at(p.loc_of("use_displaced_mesh")));
+        }
         let tags = tags::of_object(&self.tags, c, &p)?;
         Ok(Item { class: c, p, tags })
     }
 }
+
+/// Systems whose objects can act on the displaced mesh.
+const MOVED: [Base; 13] = [
+    Base::NodalBc,
+    Base::NodalKernel,
+    Base::DgKernel,
+    Base::InterfaceKernel,
+    Base::DiracKernel,
+    Base::UserObject,
+    Base::Reporter,
+    Base::Kernel,
+    Base::IntegratedBc,
+    Base::Material,
+    Base::AuxKernel,
+    Base::Postprocessor,
+    Base::VectorPostprocessor,
+];
 
 /// An object of the input with its parameters.
 pub(crate) struct Item {
@@ -265,10 +322,11 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 34] = [
+const BLOCKS: [&str; 35] = [
     "Convergence",
     "ChainControls",
     "GrayDiffuseRadiation",
+    "NodalNormals",
     "ThermalContact",
     "Controls",
     "Reporters",
@@ -334,11 +392,6 @@ fn sections(root: &Node) -> Result<()> {
                     return Err(Error::not_ported(text).at(&f.loc));
                 }
             }
-        }
-        if s.name() == "NodalNormals" {
-            return Err(
-                Error::not_ported("the [NodalNormals] system is not ported yet").at(&s.loc),
-            );
         }
         if !BLOCKS.contains(&s.name()) && (!empty || s.name() == "MetaNodalNormals") {
             let known = matches!(
@@ -479,6 +532,9 @@ pub fn build(
         deprecated: given.deprecated,
         ..Reader::new(root, file, options)
     };
+    let normals = normals::expand(&r)?;
+    r.root = normals.as_ref().map_or(root, |n| &n.1);
+    let root = r.root;
     let divided = match radiation.is_empty() {
         true => None,
         false => Some(radiation::patches(&r, &radiation)?),
@@ -665,6 +721,7 @@ pub fn build(
         .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
         .collect();
     env.mesh = Some(mesh.clone());
+    env.displacements = r.displacements()?;
     if let Some(b) = r.root.find("Problem") {
         run::problem_type(b)?;
     }
@@ -779,6 +836,7 @@ pub fn build(
         .max()
         .unwrap_or(0);
     let mut gaps = Vec::new();
+    let patch = r.patch()?;
     for g in &env.gaps {
         let id = |n: &String| {
             let text = format!("The boundary '{n}' of a gap does not exist in the mesh");
@@ -790,6 +848,9 @@ pub fn build(
             order: g.order,
             of: g.of,
             tolerance: g.tolerance,
+            moved: g.moved,
+            smoothing: g.smoothing,
+            patch,
         });
     }
     let (qo, qs, negative) = run.quadrature;
@@ -803,7 +864,8 @@ pub fn build(
     )?
     .with_faces(&physics)?
     .with_gaps(&gaps)?;
-    env.warnings.extend(asm.locate_points(&physics.points)?);
+    env.warnings
+        .extend(asm.locate_points(&physics.points, None)?);
     objects.drop_disabled(&mut physics, &mut aux_terms, &mut pp_terms)?;
     let covered = run.kernel_coverage.blocks(&mesh)?;
     if run.solver.solve && run.kernel_check && !covered.is_empty() {
@@ -832,6 +894,10 @@ pub fn build(
     problem.origin = origin;
     problem.failure = env.failure.clone();
     problem.given = given.into_iter().map(|g| (g.var, g.values)).collect();
+    if let Some((p, _)) = normals.as_ref().filter(|_| problem.origin.is_none()) {
+        let values = normals::values(p, &problem.asm, &mesh, &env.aux)?;
+        problem.given.extend(values);
+    }
     problem.remembered = (env.remembered.iter())
         .map(|&o| {
             let name = env.props.slots.iter().find(|s| s.1.0 == o);
@@ -985,6 +1051,11 @@ fn wrong(i: &Item) -> Error {
 }
 
 /// The term of an object on its own variable `var`, and those on other variables.
+/// Whether an object asks for the displaced mesh.
+fn moves(p: &InputParameters) -> Result<bool> {
+    Ok(p.declares("use_displaced_mesh") && p.bool("use_displaced_mesh")?)
+}
+
 fn terms(
     i: &Item,
     var: usize,
@@ -1009,6 +1080,7 @@ fn terms(
                 ids: ids.to_vec(),
                 time: i.class.time,
                 old,
+                moved: moves(&i.p)?,
                 lump: i.p.declares("lumping") && i.p.bool("lumping")?,
                 flux: false,
                 tags: i.tags,
@@ -1870,6 +1942,7 @@ fn build_materials(
                 offsets,
                 blocks,
                 boundaries,
+                moved: moves(&items[i].p)?,
             });
         }
     }
@@ -2045,6 +2118,7 @@ fn build_aux(
             boundaries: bnd,
             on: exec_flags(&i.p)?,
             pps,
+            moved: moves(&i.p)?,
         });
     }
     // a kernel runs after the kernels that compute the auxiliary variables it reads
@@ -2129,6 +2203,11 @@ fn build_postprocessors<'i>(
                 _ => {}
             }
         }
+        let sweeps = !matches!(obj, P::General(_)) || i.class.name == "PointValue";
+        if moves(&i.p)? && !b.env.displacements.is_empty() && !sweeps {
+            let text = format!("'{}' on the displaced mesh is not ported yet", i.class.name);
+            return Err(Error::not_ported(text).at(i.p.loc_of("use_displaced_mesh")));
+        }
         // as MOOSE's check of the block restriction
         let on = |v: Coupled| match v {
             Coupled::Sol(v) => Some(&solution[v]),
@@ -2159,6 +2238,7 @@ fn build_postprocessors<'i>(
             on: exec_flags(&i.p)?,
             pps,
             outputs,
+            moved: moves(&i.p)?,
             group: i.p.int("execution_order_group")?,
             before_aux: match (i.p.bool("force_preaux")?, i.p.bool("force_postaux")?) {
                 (true, true) => return Err(i.p.err("force_preaux", "A user object may be specified as executing before or after AuxKernels, not both.")),

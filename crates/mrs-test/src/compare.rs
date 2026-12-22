@@ -92,19 +92,19 @@ const TIME: Tol = Tol::relative(1e-6, 1e-15);
 
 impl Commands {
     /// Reads a command file. Commands that this runner does not know are errors.
-    pub fn read(path: &Path) -> Result<Self> {
+    pub fn read(path: &Path, base: Tol) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::io(format!("{}: {e}", path.display())))?;
-        Self::parse(&text)
+        Self::parse(&text, base)
     }
-    fn parse(text: &str) -> Result<Self> {
+    /// Sections start from the tolerances `base` of the command line, as those of exodiff do.
+    fn parse(text: &str, base: Tol) -> Result<Self> {
         let mut c = Self {
             time: TIME,
             global: None,
             nodal: None,
             element: None,
         };
-        let base = Tol::relative(1e-6, 0.0);
         let mut kind = None;
         for line in text.lines() {
             let indented = line.starts_with([' ', '\t']);
@@ -619,6 +619,7 @@ mod tests {
     fn command_files() {
         let c = Commands::parse(
             "TIME STEPS relative 1e-3 floor 0\n# note\nNODAL VARIABLES relative 1e-6 floor 0.0\n\tu # min\n\tv relative 1e-2 floor 1e-8\nELEMENT VARIABLES (all) absolute 0.5\n\t!side\n",
+            Tol::relative(1e-6, 1e-10),
         )
         .unwrap();
         let n = c.nodal.as_ref().unwrap();
@@ -626,8 +627,10 @@ mod tests {
         assert!(!n.of("v").unwrap().differs(1.0, 1.001));
         let e = c.element.as_ref().unwrap();
         assert!(e.of("side").is_none() && !e.of("p").unwrap().differs(1.0, 1.4));
+        assert!(!e.of("p").unwrap().differs(1e-11, -1e-11));
+        assert!(n.of("u").unwrap().differs(1e-11, -1e-11));
         assert!(c.global.is_none());
-        assert!(Commands::parse("EXCLUDE TIMES 2").is_err());
+        assert!(Commands::parse("EXCLUDE TIMES 2", Tol::relative(1e-6, 0.0)).is_err());
     }
 
     #[test]

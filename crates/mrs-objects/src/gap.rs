@@ -43,7 +43,16 @@ fn p_aux() -> InputParameters {
             Ty::Real,
             "Tangential distance to extend edges of contact surfaces",
         )
-        .unported(&["normal_smoothing_distance", "normal_smoothing_method"])
+        .opt(
+            "normal_smoothing_distance",
+            Ty::Real,
+            "Distance from edge in parametric coordinates over which to smooth contact normal",
+        )
+        .opt(
+            "normal_smoothing_method",
+            Ty::Str,
+            "Method to use to smooth normals (edge_based|nodal_normal_based)",
+        )
 }
 
 struct Value(usize);
