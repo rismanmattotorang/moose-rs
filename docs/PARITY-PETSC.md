@@ -8,12 +8,12 @@ MPI, optional libraries, or a test that did not pass.
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | actions | 11 | 0 | 11 | 0 | 22 |
-| auxkernels | 56 | 0 | 99 | 14 | 169 |
+| auxkernels | 67 | 0 | 88 | 14 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
-| bcs | 75 | 0 | 33 | 10 | 118 |
+| bcs | 77 | 0 | 31 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
 | constraints | 38 | 0 | 10 | 1 | 49 |
-| controls | 54 | 0 | 16 | 36 | 106 |
+| controls | 55 | 0 | 15 | 36 | 106 |
 | convergence | 44 | 0 | 19 | 1 | 64 |
 | coord_type | 4 | 0 | 1 | 0 | 5 |
 | dampers | 13 | 0 | 0 | 2 | 15 |
@@ -24,15 +24,16 @@ MPI, optional libraries, or a test that did not pass.
 | functions | 59 | 0 | 21 | 26 | 106 |
 | geomsearch | 11 | 1 | 64 | 4 | 80 |
 | globalparams | 1 | 0 | 2 | 0 | 3 |
-| ics | 38 | 0 | 18 | 5 | 61 |
+| ics | 43 | 0 | 13 | 5 | 61 |
 | interfacekernels | 35 | 0 | 13 | 6 | 54 |
 | interfaces | 1 | 0 | 51 | 7 | 59 |
-| kernels | 153 | 2 | 87 | 20 | 262 |
-| materials | 124 | 0 | 125 | 17 | 266 |
+| kernels | 155 | 2 | 85 | 20 | 262 |
+| materials | 133 | 0 | 116 | 17 | 266 |
 | mesh | 43 | 0 | 66 | 33 | 142 |
 | meshgenerators | 417 | 0 | 386 | 78 | 881 |
-| misc | 123 | 2 | 135 | 70 | 330 |
-| modules/heat_transfer | 149 | 2 | 114 | 46 | 311 |
+| misc | 124 | 2 | 134 | 70 | 330 |
+| modules/heat_transfer | 153 | 2 | 110 | 46 | 311 |
+| nodalkernels | 17 | 0 | 13 | 1 | 31 |
 | outputs | 105 | 0 | 137 | 52 | 294 |
 | parser | 18 | 0 | 20 | 4 | 42 |
 | postprocessors | 116 | 0 | 115 | 10 | 241 |
@@ -42,17 +43,17 @@ MPI, optional libraries, or a test that did not pass.
 | reporters | 26 | 0 | 23 | 11 | 60 |
 | restart | 23 | 0 | 14 | 26 | 63 |
 | restrictable | 1 | 0 | 18 | 0 | 19 |
-| scalar_kernels | 5 | 0 | 5 | 0 | 10 |
+| scalar_kernels | 8 | 0 | 2 | 0 | 10 |
 | scaling | 11 | 0 | 8 | 0 | 19 |
-| tag | 18 | 0 | 12 | 1 | 31 |
+| tag | 19 | 0 | 11 | 1 | 31 |
 | time_integrators | 73 | 1 | 21 | 5 | 100 |
 | time_steppers | 46 | 2 | 20 | 4 | 72 |
 | usability | 5 | 0 | 0 | 2 | 7 |
 | userobjects | 74 | 0 | 128 | 19 | 221 |
 | utils | 2 | 0 | 20 | 20 | 42 |
 | variables | 14 | 0 | 52 | 3 | 69 |
-| vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **2159** | **10** | **2010** | **628** | **4807** |
+| vectorpostprocessors | 66 | 0 | 35 | 13 | 114 |
+| **Total** | **2216** | **10** | **1983** | **629** | **4838** |
 
 ## Known failures
 

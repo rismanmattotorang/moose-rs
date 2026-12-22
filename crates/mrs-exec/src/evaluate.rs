@@ -269,20 +269,14 @@ impl Problem {
                 };
                 self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
                 let gaps = self.asm.gaps_at_node(&st, n);
+                let p = if fe.is_scalar() {
+                    [0.0; 3]
+                } else {
+                    mesh.nodes[n as usize]
+                };
                 let q = Qp {
-                    size: 0.0,
-                    p: if fe.is_scalar() {
-                        [0.0; 3]
-                    } else {
-                        mesh.nodes[n as usize]
-                    },
-                    normal: [0.0; 3],
-                    vars: &v,
-                    aux: &w,
-                    props: &[],
-                    grad_dots: &[],
-                    past: [&[]; 2],
                     gaps: &gaps,
+                    ..Qp::at_node(p, &v, &w)
                 };
                 let value = a.obj.value(
                     &mrs_objects::Ctx {
@@ -474,17 +468,7 @@ impl Problem {
                         continue;
                     }
                     self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
-                    let q = Qp {
-                        size: 0.0,
-                        p: mesh.nodes[n as usize],
-                        normal: [0.0; 3],
-                        vars: &v,
-                        aux: &w,
-                        props: &[],
-                        grad_dots: &[],
-                        past: [&[]; 2],
-                        gaps: &[],
-                    };
+                    let q = Qp::at_node(mesh.nodes[n as usize], &v, &w);
                     acc.add_keyed(f.key(&ctx, &q), f.at(&ctx, &q), 1.0);
                 }
                 Ok(acc.finish())

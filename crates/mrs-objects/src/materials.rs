@@ -4,7 +4,8 @@
 
 //! Materials, ported from `framework/src/materials`.
 
-use crate::build::{Base, Build, Builder, Class, Functor};
+use crate::Functor;
+use crate::build::{Base, Build, Builder, Class};
 use crate::functions::FunctionRef;
 use crate::{Coupled, Ctx, Material, MaterialObj, PpRef, Prop, Qp};
 use mrs_ad::Scalar;

@@ -48,7 +48,7 @@ use mrs_fe::{Family, FeType};
 use mrs_hit::Node;
 use mrs_mesh::Mesh;
 use mrs_objects::WeakObj;
-use mrs_objects::{Base, Build, Builder, Coupled, Env, Field};
+use mrs_objects::{Base, Build, Builder, Coupled, Defined, Env, Field, Functor};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use objects::{Made, Objects, Setting};
 use std::cell::RefCell;
@@ -257,7 +257,7 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 32] = [
+const BLOCKS: [&str; 34] = [
     "Convergence",
     "ChainControls",
     "GrayDiffuseRadiation",
@@ -270,6 +270,8 @@ const BLOCKS: [&str; 32] = [
     "UserObjects",
     "VectorPostprocessors",
     "ScalarKernels",
+    "NodalKernels",
+    "FunctorMaterials",
     "DGKernels",
     "InterfaceKernels",
     "AuxScalarKernels",
@@ -512,13 +514,23 @@ pub fn build(
     let functions = r.objects("Functions", &[Base::Function])?;
     let kernels = r.objects("Kernels", &[Base::Kernel])?;
     let scalar_kernels = r.objects("ScalarKernels", &[Base::ScalarKernel])?;
+    let nodal_kernels = r.objects("NodalKernels", &[Base::NodalKernel])?;
     scalars_overlap(&kernels, &scalar_kernels, &solution, &mesh)?;
     let mut aux_scalars = r.objects("AuxScalarKernels", &[Base::AuxScalarKernel])?;
     let bcs = r.objects("BCs", &[Base::IntegratedBc, Base::NodalBc])?;
     let dg_kernels = r.objects("DGKernels", &[Base::DgKernel])?;
     let sources = r.objects("DiracKernels", &[Base::DiracKernel])?;
     let interface_kernels = r.objects("InterfaceKernels", &[Base::InterfaceKernel])?;
-    let mut materials = r.objects("Materials", &[Base::Material, Base::InterfaceMaterial])?;
+    let mut functor_materials = r.objects("FunctorMaterials", &[Base::FunctorMaterial])?;
+    let mut materials = r.objects(
+        "Materials",
+        &[
+            Base::Material,
+            Base::InterfaceMaterial,
+            Base::FunctorMaterial,
+        ],
+    )?;
+    functor_materials.extend(materials.extract_if(.., |m| m.class.base == Base::FunctorMaterial));
     let interface_materials: Vec<Item> = materials
         .extract_if(.., |m| m.class.base == Base::InterfaceMaterial)
         .collect();
@@ -558,6 +570,8 @@ pub fn build(
         functions,
         kernels,
         scalar_kernels,
+        nodal_kernels,
+        functor_materials,
         aux_scalars,
         bcs,
         dg_kernels,
@@ -580,6 +594,8 @@ pub fn build(
         let nodal = |i: &&Item| !i.p.declares("primary_variable");
         let without = if !objects.scalar_kernels.is_empty() {
             Some("ScalarKernels")
+        } else if !objects.nodal_kernels.is_empty() {
+            Some("NodalKernels")
         } else if objects.constraints.iter().any(|i| nodal(&i)) {
             Some("nodal constraints")
         } else {
@@ -612,6 +628,10 @@ pub fn build(
         refined: r.refinements > 0
             || (root.str("Mesh/uniform_refine")).is_some_and(|n| n.trim() != "0"),
         postprocessors: slots[0].iter().map(|s| s.0.clone()).collect(),
+        preic: (objects.postprocessors.iter())
+            .filter(|i| i.p.bool("force_preic").unwrap_or(false))
+            .map(|i| i.p.name.clone())
+            .collect(),
         users: slots[1].clone(),
         dir: r.dir.clone(),
         dim: mesh.dim,
@@ -1654,6 +1674,74 @@ fn build_functions(items: &[Item], env: &mut Env) -> Result<()> {
     Ok(())
 }
 
+/// Builds the functor materials in the order in which they use each other.
+fn build_functors(items: &[Item], mesh: &Mesh, env: &mut Env) -> Result<()> {
+    let gives = |param: &str| param == "prop_names" || param.ends_with("_name");
+    let words = |i: &Item, given: bool| -> Vec<String> {
+        (i.p.decls().iter())
+            .filter(|d| gives(d.name) == given && matches!(d.ty, Ty::Str | Ty::Strs))
+            .flat_map(|d| i.p.strs(d.name))
+            .collect()
+    };
+    let out: Vec<Vec<String>> = items.iter().map(|i| words(i, true)).collect();
+    let deps: Vec<Vec<usize>> = (items.iter().enumerate())
+        .map(|(k, i)| {
+            let read = words(i, false);
+            let uses = |d: &usize| *d != k && out[*d].iter().any(|n| read.contains(n));
+            (0..items.len()).filter(uses).collect()
+        })
+        .collect();
+    env.functors.clear();
+    for i in graph::order("FunctorMaterials", &located(items), &deps)? {
+        let i = &items[i];
+        let Builder::Functors(make) = i.class.build else {
+            return Err(wrong(i));
+        };
+        let ids = mesh
+            .resolve_blocks(&i.p.strs("block"))
+            .map_err(|e| e.at(i.p.loc_of("block")))?;
+        let everywhere = mesh.subdomain.iter().all(|b| ids.contains(b));
+        let mut b = Build::new(&i.p, env);
+        let made = make(&mut b)?;
+        let pps = b.pps.clone();
+        for (name, f) in made {
+            // one that differs from block to block brings its own blocks
+            let mut parts = match f {
+                Functor::Blocks(parts) => parts.to_vec(),
+                f if everywhere => vec![(Vec::new(), f)],
+                f => vec![(ids.clone(), f)],
+            };
+            let mut all = pps.clone();
+            if let Some(old) = env.functors.remove(&name) {
+                let twice = || {
+                    i.p.obj_err(format_args!("The functor '{name}' is defined twice"))
+                };
+                let Functor::Blocks(before) = &old.functor else {
+                    return Err(twice());
+                };
+                let taken = |b: &i32| before.iter().any(|(o, _)| o.contains(b));
+                if parts
+                    .iter()
+                    .any(|(on, _)| on.is_empty() || on.iter().any(taken))
+                {
+                    return Err(twice());
+                }
+                parts.extend(before.iter().cloned());
+                all.extend(&old.pps);
+            }
+            let functor = match parts.pop() {
+                Some((on, f)) if on.is_empty() => f,
+                last => {
+                    parts.extend(last);
+                    Functor::Blocks(Arc::new(parts))
+                }
+            };
+            env.functors.insert(name, Defined { functor, pps: all });
+        }
+    }
+    Ok(())
+}
+
 /// Adds the materials in dependency order; returns the properties each one declares and where.
 fn build_materials(
     items: &[Item],
@@ -2035,6 +2123,7 @@ fn build_postprocessors<'i>(
                 (_, true) => Some(false),
                 _ => None,
             },
+            before_ics: i.p.bool("force_preic")?,
             vector: i.class.base == Base::VectorPostprocessor,
             reporter: (i.class.base == Base::Reporter).then_some(i.class.name),
             history: i.p.declares("contains_complete_history")
@@ -2214,7 +2303,7 @@ fn build_ics(
         if let Some(p) = slots
             .iter()
             .map(|&s| &pps[s])
-            .find(|p| !p.on.has(Exec::INITIAL))
+            .find(|p| obj.divides() && !p.on.has(Exec::INITIAL))
         {
             return Err(i.p.obj_err(format_args!(
                 "The 'execute_on' parameter for the '{}' postprocessor must include 'initial'!",
@@ -2244,9 +2333,10 @@ fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh, checked: &[i32]) -> Res
             vars.iter().filter(field).any(|v| v.on_block(b))
                 && !ph.kernels.iter().any(|k| k.ids.contains(&b))
                 && !ph.lumped.iter().any(|k| k.2.contains(&b))
+                && !ph.nodes.iter().any(|k| k.blocks.contains(&b))
         })
         .collect();
-    if !lack.is_empty() {
+    if !lack.is_empty() && ph.nodes.is_empty() {
         let list = |f: &dyn Fn(&i32) -> String| lack.iter().map(f).collect::<Vec<_>>().join(" ");
         return Err(Error::input(format!(
             "Each subdomain must contain at least one Kernel.\nThe following block(s) lack an active kernel: {} (ids: {} )",
@@ -2258,6 +2348,7 @@ fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh, checked: &[i32]) -> Res
         .filter(|&v| field(&&vars[v]))
         .filter(|v| !ph.kernels.iter().any(|k| k.var == *v))
         .filter(|v| !ph.lumped.iter().any(|k| k.1 == *v))
+        .filter(|v| !ph.nodes.iter().any(|k| k.var == *v))
         .map(|v| vars[v].name.as_str())
         .collect();
     lack.sort_unstable();

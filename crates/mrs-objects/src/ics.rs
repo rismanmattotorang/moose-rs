@@ -18,6 +18,10 @@ pub trait Ic: Send + Sync {
     fn value_at(&self, c: &Ctx, p: &Point, _: At) -> f64 {
         self.value(c, p)
     }
+    /// Whether it divides by the postprocessors it reads.
+    fn divides(&self) -> bool {
+        false
+    }
 }
 /// The node or the element for which an initial value is asked.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +66,9 @@ struct Normalized(FunctionRef, f64, PpRef);
 impl Ic for Normalized {
     fn value(&self, c: &Ctx, p: &Point) -> f64 {
         self.1 * self.0.value(c, p) / self.2.get(c)
+    }
+    fn divides(&self) -> bool {
+        true
     }
 }
 fn p_normalized() -> InputParameters {

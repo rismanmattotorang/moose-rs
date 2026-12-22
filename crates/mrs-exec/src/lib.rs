@@ -123,6 +123,8 @@ pub struct PpTerm {
     pub group: i64,
     /// Runs before (`true`) or after the auxiliary kernels, whatever reads it.
     pub before_aux: Option<bool>,
+    /// It also runs before the initial conditions are set.
+    pub before_ics: bool,
     /// Its columns are written to files, one for the whole run if they hold its history.
     pub vector: bool,
     pub history: bool,
@@ -136,7 +138,7 @@ pub struct IcTerm {
     pub var: Coupled,
     pub blocks: Vec<i32>,
     pub boundaries: Option<Vec<i32>>,
-    /// Postprocessors it divides by.
+    /// Postprocessors it reads.
     pub pps: Vec<usize>,
 }
 

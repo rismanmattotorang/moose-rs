@@ -103,6 +103,19 @@ pub struct NodalTerm {
     pub tags: Tags,
 }
 
+/// A nodal kernel.
+pub struct NodeTerm {
+    pub name: String,
+    pub obj: Box<dyn NodalObj>,
+    pub var: usize,
+    /// The nodes where it acts; twice where it counts twice.
+    pub nodes: Vec<u32>,
+    /// Blocks it covers.
+    pub blocks: Vec<i32>,
+    pub time: bool,
+    pub tags: Tags,
+}
+
 pub struct MaterialTerm {
     pub name: String,
     pub obj: Box<dyn MaterialObj>,
@@ -129,6 +142,8 @@ pub struct Physics {
     pub kernels: Vec<Term>,
     pub side_bcs: Vec<Term>,
     pub nodal_bcs: Vec<NodalTerm>,
+    /// Terms added at nodes, without integration.
+    pub nodes: Vec<NodeTerm>,
     /// Scalar kernels: evaluated once, of which only the source counts.
     pub scalars: Vec<Term>,
     /// Mass-lumped time derivatives: name, variable and blocks.
@@ -624,6 +639,7 @@ impl Assembler {
             elem: e as u32,
             side: side.unwrap_or(0) as u8,
             boundary: at.boundary,
+            block: self.mesh.subdomain[e],
         };
         s.batch.size = volume / s.geom.jxw.iter().sum::<f64>();
         s.batch.grad_dots.clear();
@@ -1266,12 +1282,48 @@ impl Assembler {
         }
     }
 
+    /// Adds the nodal kernels to `r` and, for a type with derivatives, to `j`.
+    fn nodal_kernels<T: Datum, const ABS: bool>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        parts: Parts,
+        r: &mut [f64],
+        mut j: Option<&mut Csr>,
+    ) {
+        let (mut vars, mut aux) = (Vec::<VarQp<T>>::new(), Vec::new());
+        let abs = ABS || parts.pick.is_abs();
+        let sized = |x: f64| if abs { x.abs() } else { x };
+        for t in (ph.nodes.iter()).filter(|t| parts.take(t.time, &t.tags)) {
+            for &n in &t.nodes {
+                let Some(row) = self.dofs.node_dof(t.var, n) else {
+                    continue;
+                };
+                self.at_node(st, n, &mut vars, &mut aux);
+                let q = mrs_objects::Qp::at_node(self.mesh.nodes[n as usize], &vars, &aux);
+                let v = Datum::nodal(&*t.obj, &st.ctx, &q);
+                r[row] += sized(v.val());
+                let Some(j) = j.as_deref_mut() else { continue };
+                for w in 0..self.dofs.vars.len() {
+                    let fe = self.dofs.vars[w].fe;
+                    if !fe.is_nodal() && !fe.is_scalar() {
+                        continue;
+                    }
+                    if let Some(k) = self.dofs.node_dof(w, n).and_then(|c| j.find(row, c)) {
+                        j.val[k] += sized(v.d(4 * w));
+                    }
+                }
+            }
+        }
+    }
+
     /// Residual without nodal conditions.
     pub fn residual(&self, ph: &Physics, st: &State, parts: Parts, r: &mut [f64]) -> Result<()> {
         r.fill(0.0);
         self.sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.face_sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.scalar_kernels::<f64, false>(ph, st, parts, r, None);
+        self.nodal_kernels::<f64, false>(ph, st, parts, r, None);
         self.gap_sources::<false>(ph, st, parts, r)
     }
 
@@ -1404,12 +1456,13 @@ impl Assembler {
                 };
             }
         }
-        if !ph.scalars.is_empty() {
+        if !ph.scalars.is_empty() || !ph.nodes.is_empty() {
             let mut a = self.matrix();
             for (parts, w) in passes {
                 let mut r = zero();
                 a.val.fill(0.0);
                 self.scalar_kernels::<T, false>(ph, st, parts, &mut r, Some(&mut a));
+                self.nodal_kernels::<T, false>(ph, st, parts, &mut r, Some(&mut a));
                 for d in 0..r.len() {
                     out.r[d] += w[0] * r[d];
                     let (col, val) = a.row(d);
@@ -1449,6 +1502,7 @@ impl Assembler {
             }
         }
         self.scalar_kernels::<T, ABS>(ph, st, parts, r, Some(j));
+        self.nodal_kernels::<T, ABS>(ph, st, parts, r, Some(j));
         self.gap_sources::<ABS>(ph, st, parts, r)
     }
 
@@ -1522,17 +1576,7 @@ impl Assembler {
                         continue;
                     };
                     self.at_node(st, n, &mut vars, &mut aux);
-                    let q = mrs_objects::Qp {
-                        p: self.mesh.nodes[n as usize],
-                        normal: [0.0; 3],
-                        vars: &vars,
-                        aux: &aux,
-                        props: &[],
-                        grad_dots: &[],
-                        past: [&[]; 2],
-                        size: 0.0,
-                        gaps: &[],
-                    };
+                    let q = mrs_objects::Qp::at_node(self.mesh.nodes[n as usize], &vars, &aux);
                     let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
                     r[row] = v.val();
                     let Some(j) = j.as_deref_mut() else { continue };

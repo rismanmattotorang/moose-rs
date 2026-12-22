@@ -234,7 +234,10 @@ impl Problem {
         for (i, v) in dofs.vars.iter().enumerate() {
             let ph = &self.physics;
             let mut terms = ph.kernels.iter().chain(&ph.scalars);
-            if !terms.any(|t| t.time && t.var == i) && !ph.lumped.iter().any(|l| l.1 == i) {
+            if !terms.any(|t| t.time && t.var == i)
+                && !ph.nodes.iter().any(|t| t.time && t.var == i)
+                && !ph.lumped.iter().any(|l| l.1 == i)
+            {
                 return Err(Error::input(format!(
                     "No objects contributing to the mass matrix were found for variable '{}'. Did you, e.g., forget a time derivative term?",
                     v.name

@@ -19,12 +19,14 @@ mod dampers;
 mod faces;
 mod fields;
 mod functions;
+mod functors;
 mod gap;
 mod ics;
 mod kernels;
 mod layered;
 mod materials;
 mod matlib;
+mod nodal;
 mod points;
 mod postprocessors;
 mod reporters;
@@ -38,17 +40,19 @@ mod vectors;
 
 pub use aux::property_aux;
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Field, Files, Functor, GapRequest, Kind, MaterialInfo,
-    Props, common_params, prepare, registry,
+    Base, Build, Builder, Class, EXEC, Env, Field, Files, GapRequest, Kind, MaterialInfo, Props,
+    common_params, prepare, registry,
 };
 pub use constraints::{Law, Tie};
 pub use dampers::{Damper, Rule};
 pub use functions::{Constant, Function, FunctionRef, chain_function, inline_function};
+pub use functors::{Defined, Functor, combine};
 pub use gap::p_search;
 pub use ics::{At, Ic};
 pub use kernels::{body_force, p_body_force};
 pub use materials::derivative_name;
 pub use matlib::tensor_entries;
+pub use nodal::unbound;
 pub use points::{Moving, Points};
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use reporters::{Reported, ReporterRef};
@@ -153,6 +157,25 @@ pub struct Qp<'a, T> {
     pub size: f64,
     /// Results of the searches across gaps, see [`Build::gap`]; empty where none starts.
     pub gaps: &'a [Option<Across>],
+    /// Block of the element; no block at nodes.
+    pub block: i32,
+}
+impl<'a, T> Qp<'a, T> {
+    /// Values at a point that belongs to no element.
+    pub fn at_node(p: Point, vars: &'a [VarQp<T>], aux: &'a [VarQp<f64>]) -> Self {
+        Self {
+            p,
+            normal: [0.0; 3],
+            vars,
+            aux,
+            props: &[],
+            grad_dots: &[],
+            past: [&[]; 2],
+            size: 0.0,
+            gaps: &[],
+            block: i32::MIN,
+        }
+    }
 }
 
 /// The two sides of a point on a face between elements. The normal points from `here` to
@@ -271,6 +294,7 @@ pub struct Site {
     pub side: u8,
     /// The boundary for which a condition on a side is evaluated.
     pub boundary: i32,
+    pub block: i32,
 }
 
 /// A term on a face between two elements: its contributions to the rows of the two sides.
@@ -372,6 +396,7 @@ impl<T: Scalar> QpBatch<T> {
             },
             past: [0, 1].map(|k| &self.past[k][q * self.n_past..(q + 1) * self.n_past]),
             size: self.size,
+            block: self.site.block,
             gaps: {
                 let n = self.gaps.len() / self.p.len().max(1);
                 &self.gaps[q * n..(q + 1) * n]

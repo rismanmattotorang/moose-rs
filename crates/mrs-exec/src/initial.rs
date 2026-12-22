@@ -17,7 +17,10 @@ use mrs_objects::{At, Coupled};
 impl Problem {
     /// Sets the fields from the initial conditions, boundary-restricted ones last.
     pub fn apply_ics(&mut self) -> Result<()> {
-        let mut first: Vec<usize> = self.ics.iter().flat_map(|i| i.pps.clone()).collect();
+        let divisors = (self.ics.iter()).filter(|i| i.obj.divides());
+        let mut first: Vec<usize> = divisors.flat_map(|i| i.pps.clone()).collect();
+        let early = |p: &crate::PpTerm| p.before_ics && p.on.has(crate::Exec::INITIAL);
+        first.extend((0..self.pps.len()).filter(|&i| early(&self.pps[i])));
         let mut k = 0;
         while k < first.len() {
             first.extend(self.pps[first[k]].pps.clone());
@@ -28,7 +31,10 @@ impl Problem {
                 self.run_object(i, crate::Exec::INITIAL)?;
             }
         }
-        for &i in self.ics.iter().flat_map(|i| &i.pps) {
+        for &i in (self.ics.iter())
+            .filter(|i| i.obj.divides())
+            .flat_map(|i| &i.pps)
+        {
             let user = matches!(self.pps[i].obj, mrs_objects::Postprocessor::User(_));
             if !user && self.fields.pps[i].abs() < 1e-6 {
                 let name = &self.pps[i].name;

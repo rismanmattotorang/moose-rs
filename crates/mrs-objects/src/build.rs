@@ -5,13 +5,12 @@
 //! Construction of objects from parameters, and the registry of ported classes.
 
 use crate::functions::{Constant, FunctionRef, inline_function};
+use crate::functors::Defined;
 use crate::postprocessors::{Postprocessor, PpRef};
 use crate::user::{Column, SpatialRef};
 use crate::{
-    Aux, Coord, Coupled, Ctx, FaceMaterialObj, FaceObj, Ic, MaterialObj, NodalObj, Prop, Qp,
-    WeakObj,
+    Aux, Coord, Coupled, FaceMaterialObj, FaceObj, Ic, MaterialObj, NodalObj, Prop, WeakObj,
 };
-use mrs_ad::Scalar;
 use mrs_core::{Error, Result};
 use mrs_params::{InputParameters, Ty};
 use std::collections::BTreeMap;
@@ -40,6 +39,8 @@ pub enum Base {
     Reporter,
     Damper,
     Constraint,
+    NodalKernel,
+    FunctorMaterial,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -57,6 +58,8 @@ impl Base {
             Self::AuxScalarKernel => "AuxScalarKernel",
             Self::UserObject => "UserObject",
             Self::VectorPostprocessor => "VectorPostprocessor",
+            Self::NodalKernel => "NodalKernel",
+            Self::FunctorMaterial => "FunctorMaterial",
             Self::DgKernel => "DGKernel",
             Self::InterfaceKernel => "InterfaceKernel",
             Self::InterfaceMaterial => "InterfaceMaterial",
@@ -193,8 +196,12 @@ pub struct Env {
     /// Array-valued properties: rows, columns of a matrix, and the declaring material.
     pub arrays: BTreeMap<String, (usize, Option<usize>, String)>,
     pub functions: BTreeMap<String, FunctionRef>,
+    /// What the functor materials define, by name.
+    pub functors: BTreeMap<String, Defined>,
     /// Postprocessor names; the position is the slot of the value.
     pub postprocessors: Vec<String>,
+    /// Those that run before the initial conditions are set.
+    pub preic: Vec<String>,
     /// Names of the user objects and vector postprocessors, whose slots follow, and whether they
     /// are vector postprocessors.
     pub users: Vec<(String, bool)>,
@@ -245,22 +252,6 @@ pub struct MaterialInfo {
     pub properties: Vec<String>,
     pub blocks: Vec<i32>,
     pub boundary: bool,
-}
-
-/// A coefficient as MOOSE's functors allow it: function, field or property.
-pub enum Functor {
-    Function(FunctionRef),
-    Field(Coupled),
-    Prop(Prop),
-}
-impl Functor {
-    pub fn value<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
-        match self {
-            Self::Function(f) => T::cst(f.value(c, &q.p)),
-            Self::Field(v) => q.val(*v),
-            Self::Prop(p) => q.prop(*p),
-        }
-    }
 }
 
 /// Access of a builder to its parameters and to the names it refers to.
@@ -320,7 +311,7 @@ impl<'a> Build<'a> {
         self.extra.push((v, obj));
     }
 
-    fn lookup_var(&self, name: &str) -> Option<Coupled> {
+    pub(crate) fn lookup_var(&self, name: &str) -> Option<Coupled> {
         let find = |v: &[String]| v.iter().position(|n| n == name);
         find(&self.env.solution)
             .map(Coupled::Sol)
@@ -574,26 +565,6 @@ impl<'a> Build<'a> {
     pub fn function(&self, param: &str) -> Result<FunctionRef> {
         self.function_named(param, &self.p.str(param)?)
     }
-
-    /// A quantity given by a number, function, variable, expression or material property.
-    pub fn functor(&mut self, param: &str) -> Result<Functor> {
-        self.functor_named(param, &self.p.str(param)?)
-    }
-    pub fn functor_named(&mut self, param: &str, name: &str) -> Result<Functor> {
-        if let Some(f) = self.env.functions.get(name) {
-            return Ok(Functor::Function(f.clone()));
-        }
-        if let Some(v) = self.lookup_var(name) {
-            return Ok(Functor::Field(v));
-        }
-        if let Ok(v) = name.parse() {
-            return Ok(Functor::Field(Coupled::Const(v)));
-        }
-        if self.env.props.slots.contains_key(name) {
-            return Ok(Functor::Prop(self.prop_named(name)?));
-        }
-        self.function_named(param, name).map(Functor::Function)
-    }
     /// Offset of the first component of a property this object reads.
     pub fn prop_slot(&mut self, name: &str, size: usize) -> Result<usize> {
         if !self.used.iter().any(|u| u == name) {
@@ -797,6 +768,7 @@ pub enum Builder {
     Postprocessor(Make<Postprocessor>),
     Damper(Make<crate::Damper>),
     Tie(Make<Vec<crate::Tie>>),
+    Functors(Make<Vec<(String, crate::Functor)>>),
 }
 
 /// A ported MOOSE class.
@@ -952,6 +924,7 @@ pub fn common_params(base: Base) -> InputParameters {
             .def("point_not_found_behavior", Enum("ERROR WARNING IGNORE"), "IGNORE", "By default (IGNORE), it is ignored if an added point cannot be located in the specified subdomains. If this option is set to ERROR, this situation will result in an error. If this option is set to WARNING, then a warning will be issued.")
             // only lifts a check of the cache that MOOSE keeps, which is not needed here
             .ignored(&["allow_moving_sources"]),
+        Base::NodalKernel => block(boundary(residual(p))),
         Base::NodalBc => boundary(residual(p)).only(&[("implicit", "true")]),
         Base::Constraint => residual(p)
             .only(&[("implicit", "true")])
@@ -1003,6 +976,11 @@ pub fn common_params(base: Base) -> InputParameters {
                 "List of material properties, from this material, to output",
             )
             .unported(&["declare_suffix"]),
+        Base::FunctorMaterial => block(p)
+            // without a store of values there is nothing to renew
+            .only(&[("execute_on", "ALWAYS"), ("implicit", "true")])
+            .ignored(&["seed"])
+            .unported(&["outputs", "output_properties", "declare_suffix"]),
         Base::Ic => boundary(block(p))
             .req(
                 "variable",
@@ -1037,7 +1015,8 @@ pub fn common_params(base: Base) -> InputParameters {
             .def("force_postaux", Bool, false, "Forces the UserObject to be executed in POSTAUX")
             .def("execution_order_group", Int, 0, "Execution order groups are executed in increasing order (e.g., the lowest number is executed first).")
             .ignored(&["allow_duplicate_execution_on_initial", "seed", "prop_getter_suffix", "use_interpolated_state"])
-            .only(&[("force_preic", "false"), ("implicit", "true")]);
+            .def("force_preic", Bool, false, "Forces the UserObject to be executed in PREIC during initial setup")
+            .only(&[("implicit", "true")]);
             if base == Base::UserObject {
                 return p;
             }
@@ -1078,6 +1057,8 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::scalars::CLASSES,
         crate::solution::CLASSES,
         crate::tags::CLASSES,
+        crate::nodal::CLASSES,
+        crate::functors::CLASSES,
         crate::csv::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,

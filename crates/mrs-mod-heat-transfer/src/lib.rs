@@ -7,11 +7,12 @@
 //! interfaces.
 //!
 //! Not ported: gaps on moving meshes and with mortar elements, view factors by ray tracing, finite volumes,
-//! the physics syntax, and functor materials.
+//! the physics syntax, and the functor materials for gaps and for the P1 approximation.
 #![forbid(unsafe_code)]
 
 mod bcs;
 mod cavity;
+mod functors;
 mod gaps;
 mod interfaces;
 mod kernels;
@@ -34,6 +35,7 @@ pub const CLASSES: &[&[Class]] = &[
     postprocessors::CLASSES,
     cavity::CLASSES,
     shadow::CLASSES,
+    functors::CLASSES,
 ];
 
 fn none() -> InputParameters {

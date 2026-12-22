@@ -8,8 +8,9 @@
 //! runs once per component ([`Build::comp`]). The Jacobian therefore couples the components
 //! through the same dual numbers that couple different variables.
 
+use crate::Functor;
 use crate::aux::none;
-use crate::build::{Base, Build, Builder, Class, Field, Functor};
+use crate::build::{Base, Build, Builder, Class, Field};
 use crate::functions::FunctionRef;
 use crate::{
     Aux, Coupled, Ctx, Flux, Ic, Material, MaterialObj, Nodal, NodalObj, Postprocessor, PpRef,

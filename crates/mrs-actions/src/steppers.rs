@@ -334,6 +334,12 @@ pub(crate) fn several(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Ste
             Error::input("No TimeStepper(s) are currently active to compute a timestep").at(&s.loc),
         );
     }
+    // one alone needs no composition
+    if of.len() == 1
+        && let Some((one, _)) = of.pop()
+    {
+        return Ok(one);
+    }
     let first = p
         .is_set("initial_dt")
         .then(|| p.real("initial_dt"))

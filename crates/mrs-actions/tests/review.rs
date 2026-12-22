@@ -334,3 +334,66 @@ fn a_reference_residual_ends_the_iteration() {
     let e = run(&input("group_variables='u w'")).err().unwrap();
     assert!(e.to_string().contains("'w' is not a variable"), "{e}");
 }
+
+#[test]
+fn kernels_at_nodes_follow_their_equation() {
+    // du/dt + 2 u = 6 from 0 with the implicit Euler method: 3 - 3 / (1 + 2 dt)^n
+    let p = run(
+        "[NodalKernels]\n[t]\ntype=TimeDerivativeNodalKernel\nvariable=u\n[]
+        [r]\ntype=ReactionNodalKernel\nvariable=u\ncoeff=2\n[]
+        [c]\ntype=ConstantRate\nvariable=u\nrate=6\n[]\n[]
+        [Postprocessors]\n[u]\ntype=ElementAverageValue\nvariable=u\n[]
+        [n]\ntype=NumNonlinearIterations\n[]\n[]
+        [Executioner]\ntype=Transient\nnum_steps=2\ndt=0.5\nsolve_type=NEWTON\n[]",
+    )
+    .unwrap();
+    close(pp(&p, "u"), 3.0 - 3.0 / 4.0);
+    // the Jacobian is exact, so that a linear equation needs one iteration
+    close(pp(&p, "n"), 1.0);
+}
+
+const FUNCTORS: &str = "[Mesh]\n[g]\ntype=GeneratedMeshGenerator\ndim=1\nnx=4\n[]
+    [b]\ntype=SubdomainBoundingBoxGenerator\ninput=g\nblock_id=1\nbottom_left='0 0 0'\ntop_right='0.5 0 0'\n[]\n[]
+    [Kernels]\n[r]\ntype=Reaction\nvariable=u\n[]\n[]
+    [Executioner]\ntype=Steady\n[]\n";
+
+#[test]
+fn functors_are_built_in_the_order_of_their_use() {
+    // `twice` reads `part`, which comes later and differs from block to block
+    let p = run(&format!(
+        "{FUNCTORS}[FunctorMaterials]
+        [a]\ntype=ParsedFunctorMaterial\nproperty_name=twice\nexpression='2*p + x'\nfunctor_names=part\nfunctor_symbols=p\n[]
+        [b]\ntype=GenericFunctorMaterial\nprop_names=part\nprop_values=1\nblock=0\n[]
+        [c]\ntype=GenericFunctorMaterial\nprop_names=part\nprop_values=n\nblock=1\n[]\n[]
+        [Postprocessors]\n[n]\ntype=NumElements\nexecute_on='INITIAL TIMESTEP_END'\n[]
+        [i]\ntype=ElementIntegralFunctorPostprocessor\nfunctor=twice\n[]\n[]"
+    ))
+    .unwrap();
+    // the halves give 2 * 4 / 2 and 2 * 1 / 2, and x gives 1 / 2
+    close(pp(&p, "i"), 5.5);
+}
+
+#[test]
+fn functors_with_gaps_and_cycles_are_refused() {
+    let fails = |materials: &str, name: &str| {
+        let input = format!(
+            "{FUNCTORS}[FunctorMaterials]\n{materials}\n[]
+            [Postprocessors]\n[i]\ntype=ElementIntegralFunctorPostprocessor\nfunctor={name}\n[]\n[]"
+        );
+        run(&input).err().expect("an error").to_string()
+    };
+    let part = "[a]\ntype=GenericFunctorMaterial\nprop_names=f\nprop_values=1\nblock=0\n[]\n";
+    let e = fails(part, "f");
+    assert!(e.contains("provided subdomain"), "{e}");
+    // the gap shows through a functor that reads it
+    let through = "[b]\ntype=GenericFunctorMaterial\nprop_names=g\nprop_values=f\n[]";
+    let e = fails(&format!("{part}{through}"), "g");
+    assert!(e.contains("provided subdomain"), "{e}");
+    let twice = "[b]\ntype=GenericFunctorMaterial\nprop_names=f\nprop_values=2\n[]";
+    let e = fails(&format!("{part}{twice}"), "f");
+    assert!(e.contains("defined twice"), "{e}");
+    let round = "[a]\ntype=GenericFunctorMaterial\nprop_names=f\nprop_values=g\n[]\n\
+         [b]\ntype=GenericFunctorMaterial\nprop_names=g\nprop_values=f\n[]";
+    let e = fails(round, "f");
+    assert!(e.to_lowercase().contains("cycl"), "{e}");
+}

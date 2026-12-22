@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 ROOT="${MOOSE_DIR:-vendors/moose}"
 [ $# -gt 0 ] || set -- kernels bcs ics functions postprocessors materials mesh misc \
   userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers \
-  dgkernels interfacekernels dirackernels dampers controls reporters restart meshgenerators \
+  dgkernels interfacekernels dirackernels dampers controls nodalkernels reporters restart meshgenerators \
   chaincontrols constraints geomsearch scaling quadrature problems executioners preconditioners convergence \
   variables scalar_kernels auxscalarkernels coord_type parser actions globalparams usability utils tag \
   restrictable interfaces fixedbugs modules/heat_transfer

@@ -203,6 +203,7 @@ fn base_name(i: &Item) -> &'static str {
     match (i.class.base, i.class.field) {
         (Base::Kernel, Field::Vector) => "VectorKernel",
         (Base::Kernel, Field::Array) => "ArrayKernel",
+        (Base::NodalKernel, Field::Array) => "ArrayNodalKernel",
         (Base::AuxKernel, Field::Vector) => "VectorAuxKernel",
         (Base::AuxKernel, Field::Array) => "ArrayAuxKernel",
         (Base::DiracKernel, Field::Vector) => "VectorDiracKernel",

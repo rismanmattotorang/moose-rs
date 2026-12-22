@@ -6,8 +6,10 @@
 //! repeats the translation when it changes a parameter.
 
 use super::*;
+use mrs_assembly::NodeTerm;
 use mrs_exec::Format;
 use mrs_objects::FunctionRef;
+use std::collections::BTreeSet;
 
 /// The objects of the input by kind, those of `[Controls]` excepted. Unless something may
 /// enable them later, disabled objects are left out.
@@ -15,6 +17,8 @@ pub(crate) struct Objects {
     pub functions: Vec<Item>,
     pub kernels: Vec<Item>,
     pub scalar_kernels: Vec<Item>,
+    pub nodal_kernels: Vec<Item>,
+    pub functor_materials: Vec<Item>,
     pub aux_scalars: Vec<Item>,
     pub bcs: Vec<Item>,
     pub dg_kernels: Vec<Item>,
@@ -72,7 +76,7 @@ impl Objects {
     const CONSTRAINTS: usize = 14;
     pub const DAMPERS: usize = 13;
 
-    pub fn lists(&self) -> [&Vec<Item>; 15] {
+    pub fn lists(&self) -> [&Vec<Item>; 17] {
         [
             &self.functions,
             &self.kernels,
@@ -89,9 +93,11 @@ impl Objects {
             &self.ics,
             &self.dampers,
             &self.constraints,
+            &self.nodal_kernels,
+            &self.functor_materials,
         ]
     }
-    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 15] {
+    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 17] {
         [
             &mut self.functions,
             &mut self.kernels,
@@ -108,6 +114,8 @@ impl Objects {
             &mut self.ics,
             &mut self.dampers,
             &mut self.constraints,
+            &mut self.nodal_kernels,
+            &mut self.functor_materials,
         ]
     }
 
@@ -166,6 +174,8 @@ impl Objects {
         let bcs = self.off(4);
         physics.side_bcs.retain(|k| !bcs.contains(&&*k.name));
         physics.nodal_bcs.retain(|k| !bcs.contains(&&*k.name));
+        let nodal = self.off(15);
+        physics.nodes.retain(|k| !nodal.contains(&&*k.name));
         let (dg, interface) = (self.off(5), self.off(7));
         physics.faces.retain(|k| {
             let list = match k.on {
@@ -185,7 +195,9 @@ impl Objects {
             p.on = Exec(0);
         }
         let gap = |i: &&Item| matches!(i.class.build, Builder::GapSource(_));
-        let fixed = (self.sources.iter().filter(gap)).chain(&self.interface_materials);
+        let fixed = (self.sources.iter().filter(gap))
+            .chain(&self.interface_materials)
+            .chain(&self.functor_materials);
         for i in fixed {
             if !i.p.bool("enable").unwrap_or(true) {
                 return Err(control::cannot_disable(i));
@@ -209,6 +221,7 @@ impl Objects {
             Some(f) => env.functions = f,
             None => build_functions(&self.functions, env)?,
         }
+        build_functors(&self.functor_materials, mesh, env)?;
 
         let mut physics = Physics {
             coord: env.coord,
@@ -366,6 +379,64 @@ impl Objects {
                 on: Faces::Of(on),
                 time: k.class.time,
             });
+        }
+        for (k, comp) in components(&self.nodal_kernels, env)? {
+            let mut b = Build::new(&k.p, env);
+            b.comp = comp;
+            let v = own_variable(&b, true)?;
+            let Builder::Nodal(make) = k.class.build else {
+                return Err(wrong(k));
+            };
+            if !solution[v].fe.is_nodal() {
+                return Err(Error::not_ported(
+                    "nodal kernels for variables without values at nodes are not ported yet",
+                )
+                .at(&k.p.loc));
+            }
+            let obj = make(&mut b)?;
+            let tags = saves.tags(k, &mut b, v, None, (solution, aux))?;
+            let (blocks, mut nodes) = match boundaries_on(&k.p, mesh, true)? {
+                Some(ids) => {
+                    readers.push(Reads::new(&b, &ids, On::Nodes, Some(Coupled::Sol(v))));
+                    // as upstream, once for each of the boundaries
+                    let sets = ids.iter().filter_map(|i| mesh.node_sets.get(i));
+                    (Vec::new(), sets.flatten().copied().collect())
+                }
+                None => {
+                    let ids = object_blocks(&k.p, mesh, &solution[v])?;
+                    let mut nodes: Vec<u32> = (0..mesh.n_elems())
+                        .filter(|&e| ids.contains(&mesh.subdomain[e]))
+                        .flat_map(|e| mesh.elem(e).iter().copied())
+                        .collect();
+                    nodes.sort_unstable();
+                    nodes.dedup();
+                    (ids, nodes)
+                }
+            };
+            let without = match k.p.declares("exclude_boundaries") {
+                true => mesh
+                    .resolve_boundaries(&k.p.strs("exclude_boundaries"))
+                    .map_err(|e| e.at(k.p.loc_of("exclude_boundaries")))?,
+                false => Vec::new(),
+            };
+            let term = |obj, nodes| NodeTerm {
+                name: k.p.name.clone(),
+                obj,
+                var: v,
+                nodes,
+                blocks: blocks.clone(),
+                time: k.class.time,
+                tags,
+            };
+            if !without.is_empty() {
+                let sets = without.iter().filter_map(|i| mesh.node_sets.get(i));
+                let out: BTreeSet<u32> = sets.flatten().copied().collect();
+                let there = nodes.iter().copied().filter(|n| out.contains(n)).collect();
+                nodes.retain(|n| !out.contains(n));
+                let free = mrs_objects::unbound(Coupled::Sol(v));
+                physics.nodes.push(term(free, there));
+            }
+            physics.nodes.push(term(obj, nodes));
         }
         for (k, comp) in components(&self.scalar_kernels, env)? {
             let mut b = Build::new(&k.p, env);

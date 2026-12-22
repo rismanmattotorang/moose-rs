@@ -81,6 +81,7 @@ pub(crate) fn of_object(known: &TagNames, c: &Class, p: &InputParameters) -> Res
         Base::Kernel
         | Base::IntegratedBc
         | Base::ScalarKernel
+        | Base::NodalKernel
         | Base::DgKernel
         | Base::InterfaceKernel
         | Base::DiracKernel

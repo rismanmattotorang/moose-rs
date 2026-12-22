@@ -71,6 +71,7 @@ impl Physics {
             .chain(&self.scalars))
         .chain(self.points.iter().map(|p| &p.term));
         terms.map(|t| &t.tags).any(Tags::uneven)
+            || self.nodes.iter().any(|t| t.tags.uneven())
             || self.nodal_bcs.iter().any(|t| t.tags.uneven())
             || self.faces.iter().flat_map(|t| &t.tags).any(Tags::uneven)
     }

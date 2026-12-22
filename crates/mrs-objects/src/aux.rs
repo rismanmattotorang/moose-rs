@@ -4,6 +4,7 @@
 
 //! Auxiliary kernels, ported from `framework/src/auxkernels`.
 
+use crate::Functor;
 use crate::build::{Base, Build, Builder, Class};
 use crate::functions::FunctionRef;
 use crate::{Aux, Coupled, Ctx, PpRef, Prop, Qp};
@@ -45,12 +46,14 @@ fn constant(b: &mut Build) -> R {
 struct ParsedAux {
     expr: Expr,
     vars: Vec<Coupled>,
+    functors: Vec<Functor>,
     props: Vec<Prop>,
     xyzt: bool,
 }
 impl Aux for ParsedAux {
     fn value(&self, c: &Ctx, q: &Qp<f64>) -> f64 {
         let mut a: Vec<f64> = self.vars.iter().map(|&v| q.val(v)).collect();
+        a.extend(self.functors.iter().map(|f| f.value(c, q)));
         a.extend(self.props.iter().map(|&p| q.prop(p)));
         if self.xyzt {
             a.extend([q.p[0], q.p[1], q.p[2], c.t]);
@@ -96,16 +99,68 @@ fn p_parsed() -> InputParameters {
             Ty::Strs,
             "Vector of values for the constants in constant_names (can be an FParser expression)",
         )
-        .unported(&["functor_names", "functor_symbols", "function", "args"])
+        .opt("functor_names", Ty::Strs, "Functors to use in the parsed expression")
+        .opt("functor_symbols", Ty::Strs, "Symbolic name to use for each functor in 'functor_names' in the parsed expression. If not provided, then the actual functor names will be used in the parsed expression.")
+        .only(&[("evaluate_functors_on_qp", "true")])
+        .unported(&["function", "args"])
 }
 fn parsed(b: &mut Build) -> R {
     let mut names = b.p.strs("coupled_variables");
     let vars = b.coupled_list("coupled_variables")?;
+    let xyzt = b.p.bool("use_xyzt")?;
+    let (functors, symbols) = (b.p.strs("functor_names"), b.p.strs("functor_symbols"));
+    if !symbols.is_empty() && symbols.len() != functors.len() {
+        return Err(b.p.err(
+            "functor_symbols",
+            "functor_symbols must be the same length as functor_names.",
+        ));
+    }
+    for (param, list, more) in [
+        ("functor_symbols", &symbols, ""),
+        (
+            "functor_names",
+            &functors,
+            " Use 'functor_symbols' to disambiguate.",
+        ),
+    ] {
+        if param == "functor_names" && !symbols.is_empty() {
+            continue;
+        }
+        if list.iter().any(|s| names.contains(s)) {
+            return Err(b.p.err(
+                param,
+                format_args!(
+                    "Values in '{param}' cannot overlap with coupled variable names.{more}"
+                ),
+            ));
+        }
+        if xyzt && list.iter().any(|s| ["x", "y", "z", "t"].contains(&&**s)) {
+            return Err(b.p.err(
+                param,
+                format_args!(
+                    "x, y, z, and t cannot be used in '{param}' when use_xyzt=true.{more}"
+                ),
+            ));
+        }
+    }
+    let nodal = b.is_nodal(b.variable()?);
+    let mut read = Vec::new();
+    for n in &functors {
+        let f = b.functor_named("functor_names", n)?;
+        if nodal {
+            b.for_nodes("functor_names", &f)?;
+        }
+        read.push(f);
+    }
+    names.extend(if symbols.is_empty() {
+        functors
+    } else {
+        symbols
+    });
     let mut pn = b.p.strs("material_properties");
     pn.extend(b.p.strs("ad_material_properties"));
     let props = pn.iter().map(|n| b.prop_named(n)).collect::<Result<_>>()?;
     names.extend(pn);
-    let xyzt = b.p.bool("use_xyzt")?;
     if xyzt {
         names.extend(["x", "y", "z", "t"].map(String::from));
     }
@@ -113,6 +168,7 @@ fn parsed(b: &mut Build) -> R {
     Ok(Box::new(ParsedAux {
         expr,
         vars,
+        functors: read,
         props,
         xyzt,
     }))
