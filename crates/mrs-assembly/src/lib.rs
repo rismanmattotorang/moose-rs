@@ -10,15 +10,18 @@
 //! reproducible (Theorem 4 of the report). The only `unsafe` code is in [`scatter`].
 #![deny(unsafe_code)]
 
+mod gaps;
 #[allow(unsafe_code)]
 mod scatter;
 
+pub use gaps::{GapSource, GapSpec};
 use mrs_ad::Dual;
 use mrs_core::{Error, Result};
 use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
 use mrs_fe::{FeType, QpGeom, Table};
 use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
+pub use mrs_objects::Coord;
 use mrs_objects::{
     Ctx, Datum, FaceMaterialObj, FaceObj, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj,
 };
@@ -41,6 +44,9 @@ pub struct Term {
     pub old: bool,
     /// The mass matrix of an explicit method has the sums of the rows on its diagonal.
     pub lump: bool,
+    /// Its integrals over the test functions are the flux that [`Physics::sources`] put on the
+    /// other side of a gap.
+    pub flux: bool,
 }
 
 /// A discontinuous Galerkin kernel or an interface kernel.
@@ -108,16 +114,6 @@ pub struct History {
     pub starting: bool,
 }
 
-/// Coordinate system: factor applied to the volume element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Coord {
-    #[default]
-    Xyz,
-    /// Axisymmetric; the field is the index of the radial coordinate.
-    Rz(usize),
-    Spherical,
-}
-
 /// All objects that contribute to the equations. Materials are in dependency order.
 #[derive(Default)]
 pub struct Physics {
@@ -139,6 +135,7 @@ pub struct Physics {
     pub face_materials: Vec<FaceMaterialTerm>,
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
+    pub sources: Vec<GapSource>,
 }
 
 /// Solution vectors at which the problem is evaluated.
@@ -153,6 +150,9 @@ pub struct State<'a> {
     pub aux_dot: &'a [f64],
     /// Present when some property is remembered.
     pub history: Option<&'a History>,
+    /// Solution from which the values across gaps are taken: `u`, unless their effect alone is
+    /// asked for.
+    pub beyond: &'a [f64],
     /// Old solution, auxiliary variables and time, for the terms that are taken there.
     pub old: (&'a [f64], &'a [f64], f64),
 }
@@ -205,21 +205,11 @@ pub struct Assembler {
     sides: Vec<Vec<(u8, i32)>>,
     faces: Vec<Face>,
     face_colors: Vec<Vec<u32>>,
+    gaps: Vec<gaps::Gap>,
 }
 
 /// Mark of a side in `Assembler::sides` that only face terms visit; no mesh uses this number.
 const FACE: i32 = i32::MIN;
-
-impl Coord {
-    /// Factor of the volume element at a point.
-    fn factor(self, x: &Point) -> f64 {
-        match self {
-            Self::Xyz => 1.0,
-            Self::Rz(r) => 2.0 * std::f64::consts::PI * x[r],
-            Self::Spherical => 4.0 * std::f64::consts::PI * x[0] * x[0],
-        }
-    }
-}
 
 /// Work space of one thread.
 #[derive(Default)]
@@ -395,6 +385,7 @@ impl Assembler {
             sides,
             faces: Vec::new(),
             face_colors: Vec::new(),
+            gaps: Vec::new(),
         })
     }
 
@@ -568,6 +559,10 @@ impl Assembler {
             }
         }
         self.values(ph, st, e, k, s);
+        s.batch.gaps.clear();
+        if let (Some(k), false) = (side, self.gaps.is_empty()) {
+            self.across(st, e, k, nq, &mut s.batch.gaps);
+        }
         s.batch.n_past = 0;
         s.batch.past.iter_mut().for_each(Vec::clear);
         let mut starting = false;
@@ -731,6 +726,21 @@ impl Assembler {
         })
     }
 
+    /// Offsets of the variables in the vector of element `e`.
+    fn starts(&self, e: usize) -> Vec<usize> {
+        let mut start = vec![0; self.dofs.vars.len() + 1];
+        for (v, var) in self.dofs.vars.iter().enumerate() {
+            let live = var.on_block(self.mesh.subdomain[e]);
+            start[v + 1] = start[v]
+                + if live {
+                    var.fe.n_dofs(self.mesh.types[e])
+                } else {
+                    0
+                };
+        }
+        start
+    }
+
     /// Element vector and matrix of all terms on element `e`, in `s.dofs`, `s.re` and `s.ke`.
     /// With `ABS`, absolute values of all summands are added instead: the scale of the rounding
     /// error of each entry (Proposition 6 of the report).
@@ -745,17 +755,7 @@ impl Assembler {
         let mesh = &*self.mesh;
         let block = mesh.subdomain[e];
         let nv = self.dofs.vars.len();
-        // offsets of the variables in the element vector
-        let mut start = vec![0; nv + 1];
-        for v in 0..nv {
-            let live = self.dofs.vars[v].on_block(block);
-            start[v + 1] = start[v]
-                + if live {
-                    self.dofs.vars[v].fe.n_dofs(mesh.types[e])
-                } else {
-                    0
-                };
-        }
+        let start = self.starts(e);
         let n = start[nv];
         s.re.clear();
         s.re.resize(n, 0.0);
@@ -1135,7 +1135,7 @@ impl Assembler {
         self.sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.face_sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.scalar_kernels::<f64, false>(ph, st, parts, r, None);
-        Ok(())
+        self.gap_sources::<false>(ph, st, parts, r)
     }
 
     /// Integrals of the test functions of a variable over some blocks, element by element.
@@ -1230,7 +1230,7 @@ impl Assembler {
             }
         }
         self.scalar_kernels::<T, ABS>(ph, st, parts, r, Some(j));
-        Ok(())
+        self.gap_sources::<ABS>(ph, st, parts, r)
     }
 
     /// Values of all variables at a node; zero where a variable has no degree of freedom.
@@ -1299,6 +1299,7 @@ impl Assembler {
                         grad_dots: &[],
                         past: [&[]; 2],
                         size: 0.0,
+                        gaps: &[],
                     };
                     let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
                     r[row] = v.val();

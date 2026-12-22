@@ -460,3 +460,51 @@ fn faulty_inputs_are_reported_with_their_place() {
         assert!(e.to_string().contains(part), "{e}");
     }
 }
+
+/// Two plates of conductivity 1 and thickness 1 beside a gap of width 1, with `ny` elements
+/// across the second one.
+fn gap(ny: usize, more: &str) -> String {
+    format!(
+        "[Mesh]\n[a]\ntype=GeneratedMeshGenerator\ndim=2\nnx=2\nny=3\n[]
+        [b]\ntype=GeneratedMeshGenerator\ndim=2\nnx=2\nny={ny}\nxmin=2\nxmax=3\nboundary_id_offset=10\nboundary_name_prefix=b\n[]
+        [all]\ntype=CombinerGenerator\ninputs='a b'\n[]\n[]
+        [Variables]\n[u]\n[]\n[]
+        [Kernels]\n[d]\ntype=HeatConduction\nvariable=u\n[]\n[]
+        [BCs]\n[hot]\ntype=DirichletBC\nvariable=u\nboundary=left\nvalue=1\n[]
+        [cold]\ntype=DirichletBC\nvariable=u\nboundary=b_right\nvalue=0\n[]\n[]
+        [Materials]\n[k]\ntype=HeatConductionMaterial\nthermal_conductivity=1\nspecific_heat=1\n[]\n[]
+        [ThermalContact]\n[c]\ntype=GapHeatTransfer\nvariable=u\nprimary=right\nsecondary=b_left\n{more}\n[]\n[]
+        [Postprocessors]\n[near]\ntype=SideAverageValue\nvariable=u\nboundary=right\n[]
+        [far]\ntype=SideAverageValue\nvariable=u\nboundary=b_left\n[]
+        [in]\ntype=SideDiffusiveFluxIntegral\nvariable=u\nboundary=left\ndiffusivity=thermal_conductivity\n[]
+        [out]\ntype=SideDiffusiveFluxIntegral\nvariable=u\nboundary=b_right\ndiffusivity=thermal_conductivity\n[]\n[]
+        [Executioner]\ntype=Steady\nsolve_type=NEWTON\nnl_rel_tol=1e-11\n[]"
+    )
+}
+
+/// Conduction in a gap adds its resistance to those of the plates.
+#[test]
+fn a_gap_is_a_resistance_in_series() {
+    let plain = "emissivity_primary=0\nemissivity_secondary=0\ngap_conductivity=0.5";
+    // values at the quadrature points are exact on meshes that do not match
+    for (ny, quadrature) in [(3, false), (3, true), (4, true)] {
+        let text = gap(ny, &format!("{plain}\nquadrature={quadrature}"));
+        let (mut p, e) = build(&text).expect("valid input");
+        p.run(&e).expect("converges");
+        for (name, value) in [("near", 0.75), ("far", 0.25), ("in", -0.25), ("out", 0.25)] {
+            let v = pp(&p, name);
+            assert!((v - value).abs() < 1e-9, "{ny} {quadrature} {name}: {v}");
+        }
+    }
+}
+
+/// What leaves one side enters the other, whatever the meshes.
+#[test]
+fn sources_across_a_gap_conserve_the_flux() {
+    let text = gap(5, "gap_conductivity=0.5");
+    let (mut p, e) = build(&text).expect("valid input");
+    p.run(&e).expect("converges");
+    let (a, b) = (pp(&p, "in"), pp(&p, "out"));
+    assert!(a < -0.1 && (a + b).abs() < 1e-9, "{a} {b}");
+    same_on_all_threads(&text);
+}

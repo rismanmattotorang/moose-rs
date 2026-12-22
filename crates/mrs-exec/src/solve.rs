@@ -7,7 +7,7 @@
 use crate::{Exec, Problem};
 use mrs_assembly::Parts;
 use mrs_core::{Error, Result};
-use mrs_linalg::{Csr, Ilu0, Lu, gmres, norm};
+use mrs_linalg::{Csr, Ilu0, Lu, gmres, gmres_with, norm};
 
 /// Linear solver selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -96,6 +96,9 @@ const DIRECT_LIMIT: f64 = 3e10;
 /// Relative accuracy asked of GMRES. Tighter than MOOSE's default so that the linear solver
 /// does not show in comparisons with reference results.
 const KRYLOV_TOL: f64 = 1e-12;
+
+/// The same where part of the matrix acts through differences.
+const ACROSS_TOL: f64 = 1e-9;
 
 /// The implicit system of one time step.
 pub(crate) struct System {
@@ -262,6 +265,7 @@ impl Problem {
         let perm = jac.rcm(dofs.n_dofs - dofs.n_local);
         let nonlinear = self.aux.iter().any(|a| a.on.has(Exec::NONLINEAR))
             || self.pps.iter().any(|p| p.on.has(Exec::NONLINEAR));
+        let across = self.asm.couples_across(&self.physics);
         // residual evaluations, and the length of the last update
         let (mut evaluations, mut step) = (1, f64::INFINITY);
         loop {
@@ -311,7 +315,12 @@ impl Problem {
                 self.evaluate(sys, &mut trial, Some(&mut jac))?;
             }
             let mut dx = r.clone();
-            if let Err(e) = self.linear_solve(&jac, &perm, &mut dx) {
+            let solved = if across {
+                self.solve_across(sys, &jac, &perm, &mut dx)
+            } else {
+                self.linear_solve(&jac, &perm, &mut dx)
+            };
+            if let Err(e) = solved {
                 self.say(format_args!("Linear solve failed: {e}"));
                 return Ok(false);
             }
@@ -433,6 +442,85 @@ impl Problem {
         } else {
             Err(Error::solve("the linear solution is not finite"))
         }
+    }
+
+    /// Replaces `b` by the solution of `(a + c) x = b`, where `c` are the derivatives of the
+    /// residual with respect to what lies across gaps. Only the action of `c` is computed, by
+    /// differences of the terms that `a` lacks; upstream takes differences of the whole
+    /// residual there. `a` is the preconditioner.
+    fn solve_across(&mut self, sys: &System, a: &Csr, perm: &[u32], b: &mut [f64]) -> Result<()> {
+        let direct = self.options.linear != Linear::Gmres && a.profile_cost(perm) <= DIRECT_LIMIT;
+        let (lu, ilu) = if direct {
+            (Some(Lu::new(a, perm)?), None)
+        } else {
+            (None, Some(Ilu0::new(a)?))
+        };
+        let n = b.len();
+        let (base, aux) = (self.fields.u.clone(), self.fields.aux.clone());
+        let mut from = vec![0.0; n];
+        self.across(&base, &mut from)?;
+        // rows of nodal conditions do not contain the terms
+        let mut free = vec![1.0; n];
+        let st = self.fields.state();
+        let mut mark = vec![f64::NAN; n];
+        self.asm.nodal_bcs(&self.physics, &st, &mut mark, None);
+        (free.iter_mut().zip(&mark)).for_each(|(f, m)| *f = f64::from(u8::from(m.is_nan())));
+        self.scale_rows(&mut free, None);
+        let size = base.iter().fold(1.0f64, |m, x| m.max(x.abs()));
+        let (mut to, mut failure) = (vec![0.0; n], None);
+        let limit = self.options.l_max_its;
+        let tol = ACROSS_TOL.min(self.options.l_tol);
+        let mut x = vec![0.0; n];
+        let action = |v: &[f64], y: &mut [f64]| {
+            a.mul(v, y);
+            let longest = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            if longest == 0.0 || failure.is_some() {
+                return;
+            }
+            let h = 1e-6 * size / longest;
+            for i in 0..n {
+                self.fields.u[i] = base[i] + h * v[i];
+            }
+            if let Err(e) = self.across(&base, &mut to) {
+                failure = Some(e);
+            }
+            for i in 0..n {
+                y[i] += sys.weight * free[i] * (to[i] - from[i]) / h;
+            }
+        };
+        let s = gmres_with(action, b, &mut x, tol, 0.0, limit, 100, |r, z| {
+            if let Some(lu) = &lu {
+                z.copy_from_slice(r);
+                lu.solve(z);
+            } else if let Some(ilu) = &ilu {
+                ilu.apply(r, z);
+            }
+        });
+        self.fields.u = base;
+        self.fields.aux = aux;
+        self.linear_its += s.iterations;
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        // differences have an error; Newton's method corrects what is left
+        if !s.converged && !(s.residual <= 1e-3 * norm(b)) {
+            return Err(Error::solve(format!(
+                "GMRES stopped after {} iterations with residual {:e}",
+                s.iterations, s.residual
+            )));
+        }
+        b.copy_from_slice(&x);
+        Ok(())
+    }
+
+    /// The terms at gaps: conditions with the unknowns `base` on their own side and the present
+    /// solution beyond, and the sources of the present solution.
+    fn across(&mut self, base: &[f64], out: &mut [f64]) -> Result<()> {
+        self.compute_aux(Exec::LINEAR)?;
+        out.fill(0.0);
+        let far = self.fields.state();
+        let near = mrs_assembly::State { u: base, ..far };
+        self.asm.gap_terms(&self.physics, &near, &far, out)
     }
 
     /// GMRES with ILU(0). `b` is replaced only on success.

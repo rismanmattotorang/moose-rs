@@ -9,7 +9,6 @@ postprocessors/num_iterations.time_integrators/crank_nicolson | compares iterati
 misc/check_error.steady_no_converge | expects the solver to fail on a badly scaled system; the direct solver used here solves it
 misc/check_error.checked_pointer_param_test | the error gives a position here, not a range of columns
 misc/check_error.missing_req_par_action_obj_test | the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
-mesh/node_list_from_side_list.test | the unknown name is reported without the number of the set
 outputs/residuals_output.no_nonlinear_residuals | expects the history of the linear solver; the direct solver used here has none
 time_steppers/postprocessor_dt.test | the specification gives '1-e8' as a tolerance, which is not a number
 time_integrators/scalar.group/scalar | the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
@@ -25,3 +24,5 @@ postprocessors/num_iterations.time_integrators/l_stable_dirk3 | compares iterati
 postprocessors/num_iterations.time_integrators/l_stable_dirk4 | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 postprocessors/num_iterations.time_integrators/ralston | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 modules/heat_transfer/joule_heating.ad_joule_heating_jacobian | the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
+modules/heat_transfer/gap_heat_transfer_radiation.cylinder | the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
+modules/heat_transfer/gap_heat_transfer_radiation.sphere | the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here

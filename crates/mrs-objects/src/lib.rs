@@ -16,6 +16,7 @@ mod build;
 mod faces;
 mod fields;
 mod functions;
+mod gap;
 mod ics;
 mod kernels;
 mod layered;
@@ -30,10 +31,11 @@ mod vectors;
 
 pub use aux::property_aux;
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Field, Functor, Kind, MaterialInfo, Props,
+    Base, Build, Builder, Class, EXEC, Env, Field, Functor, GapRequest, Kind, MaterialInfo, Props,
     common_params, registry,
 };
 pub use functions::{Constant, Function, FunctionRef, inline_function};
+pub use gap::p_search;
 pub use ics::Ic;
 pub use kernels::{body_force, p_body_force};
 pub use materials::derivative_name;
@@ -43,6 +45,26 @@ pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 
 use mrs_ad::{Dual, Scalar};
 use mrs_mesh::Point;
+
+/// Coordinate system: factor applied to the volume element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Coord {
+    #[default]
+    Xyz,
+    /// Axisymmetric; the field is the index of the radial coordinate.
+    Rz(usize),
+    Spherical,
+}
+impl Coord {
+    /// Factor of the volume element at a point.
+    pub fn factor(self, x: &Point) -> f64 {
+        match self {
+            Self::Xyz => 1.0,
+            Self::Rz(r) => 2.0 * std::f64::consts::PI * x[r],
+            Self::Spherical => 4.0 * std::f64::consts::PI * x[0] * x[0],
+        }
+    }
+}
 
 /// Time and postprocessor values visible to every object.
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +103,25 @@ pub enum Coupled {
     Const(f64),
 }
 
+/// What lies on the other side of a gap, seen from a point of a boundary.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Across {
+    /// Negative while the two sides do not touch.
+    pub distance: f64,
+    /// How far the point lies beside the face opposite to it.
+    pub tangential: f64,
+    /// Falls from 1 to 0 over the tangential tolerance beside the face.
+    pub edge: f64,
+    /// Outward normal of the other side, and the closest point there.
+    pub normal: Point,
+    pub closest: Point,
+    pub elem: usize,
+    pub side: usize,
+    /// The variable there. Derivatives with respect to it are not in the matrix; the solver
+    /// adds their effect.
+    pub value: f64,
+}
+
 /// State at one quadrature point (or node).
 #[derive(Debug)]
 pub struct Qp<'a, T> {
@@ -96,6 +137,8 @@ pub struct Qp<'a, T> {
     pub past: [&'a [f64]; 2],
     /// On a side: volume of the element over the area of the side, if an object asked for it.
     pub size: f64,
+    /// Results of the searches across gaps, see [`Build::gap`]; empty where none starts.
+    pub gaps: &'a [Option<Across>],
 }
 
 /// The two sides of a point on a face between elements. The normal points from `here` to
@@ -107,6 +150,10 @@ pub struct Face<'a, T> {
 }
 
 impl<T: Scalar> Qp<'_, T> {
+    #[inline(always)]
+    pub fn across(&self, gap: usize) -> Option<&Across> {
+        self.gaps.get(gap)?.as_ref()
+    }
     #[inline(always)]
     pub fn val(&self, c: Coupled) -> T {
         match c {
@@ -245,6 +292,8 @@ pub struct QpBatch<T> {
     pub n_past: usize,
     pub past: [Vec<f64>; 2],
     pub size: f64,
+    /// Results of the searches across gaps, point by point; empty away from gaps.
+    pub gaps: Vec<Option<Across>>,
 }
 
 /// Points of the two sides of a face; the second list gives the position there of each point here.
@@ -285,6 +334,10 @@ impl<T: Scalar> QpBatch<T> {
             },
             past: [0, 1].map(|k| &self.past[k][q * self.n_past..(q + 1) * self.n_past]),
             size: self.size,
+            gaps: {
+                let n = self.gaps.len() / self.p.len().max(1);
+                &self.gaps[q * n..(q + 1) * n]
+            },
         }
     }
 }

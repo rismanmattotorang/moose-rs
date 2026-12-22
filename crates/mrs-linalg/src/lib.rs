@@ -8,7 +8,7 @@
 mod krylov;
 mod lu;
 
-pub use krylov::{Ilu0, KrylovStats, gmres};
+pub use krylov::{Ilu0, KrylovStats, gmres, gmres_with};
 pub use lu::Lu;
 
 /// Square sparse matrix in compressed row storage with sorted columns.

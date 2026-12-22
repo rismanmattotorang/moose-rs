@@ -65,10 +65,15 @@ fn common() -> InputParameters {
             false,
             "Build the lower-dimensional mesh of all sides",
         )
+        .def(
+            "allow_renumbering",
+            Ty::Bool,
+            true,
+            "If allow_renumbering=false, node and element numbers are kept fixed until deletion",
+        )
         .ignored(&[
             "dim",
             "parallel_type",
-            "allow_renumbering",
             "partitioner",
             "centroid_partitioner_direction",
             "patch_size",
@@ -138,11 +143,7 @@ fn generated() -> InputParameters {
 fn file() -> InputParameters {
     InputParameters::new()
         .req("file", Ty::Str, "The name of the mesh file to read")
-        .ignored(&[
-            "skip_partitioning",
-            "allow_renumbering",
-            "clear_spline_nodes",
-        ])
+        .ignored(&["skip_partitioning", "clear_spline_nodes"])
         .unported(&["use_for_exodus_restart", "exodus_extra_element_integers"])
 }
 
@@ -472,6 +473,7 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         m = modify::refine(&m, |t, i, x| mrs_fe::geometric(t, i, x).0)
             .map_err(|e| e.at(p.loc_of("uniform_refine")))?;
     }
+    m.keeps_numbers = !p.bool("allow_renumbering")?;
     let mut named = std::collections::BTreeMap::new();
     for (id, n) in m.block_names.iter().filter(|(_, n)| !n.is_empty()) {
         if let Some(other) = named.insert(n, id) {

@@ -123,7 +123,7 @@ fn group(
     Ok(names.into_iter().zip(all).collect())
 }
 
-fn field(name: &str, value: &str, loc: &Loc) -> Node {
+pub(crate) fn field(name: &str, value: &str, loc: &Loc) -> Node {
     Node {
         data: Data::Field {
             name: name.to_string(),

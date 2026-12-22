@@ -949,6 +949,8 @@ pub(crate) const CLASSES: &[Class] = &[
     p("SideAverageValue", p_var, side_average),
     p("SideDiffusiveFluxIntegral", p_flux, flux_integral),
     p("SideDiffusiveFluxAverage", p_flux, flux_average),
+    p("ADSideDiffusiveFluxIntegral", p_flux, flux_integral),
+    p("ADSideDiffusiveFluxAverage", p_flux, flux_average),
     p(
         "FunctionElementIntegral",
         p_volume_function,

@@ -75,6 +75,8 @@ funcs! {
 pub struct Expr {
     ops: Vec<Op>,
     vars: Vec<String>,
+    /// Numbers that differ by no more are equal in comparisons.
+    epsilon: f64,
 }
 
 /// Parse failure with a byte offset into the expression.
@@ -129,7 +131,16 @@ impl Expr {
         Ok(Self {
             ops: p.ops,
             vars: p.vars,
+            epsilon: EPSILON,
         })
+    }
+
+    /// Makes comparisons exact.
+    pub fn exact(self) -> Self {
+        Self {
+            epsilon: 0.0,
+            ..self
+        }
     }
 
     /// Variable names by slot.
@@ -202,12 +213,12 @@ impl Expr {
                         Op::Div => a / b,
                         Op::Mod => a - b * (u / v).trunc(),
                         Op::Pow => a.pow(b),
-                        Op::Lt => t(u < v - EPSILON),
-                        Op::Le => t(u <= v + EPSILON),
-                        Op::Gt => t(u - EPSILON > v),
-                        Op::Ge => t(u + EPSILON >= v),
-                        Op::Eq => t((u - v).abs() <= EPSILON),
-                        Op::Ne => t((u - v).abs() > EPSILON),
+                        Op::Lt => t(u < v - self.epsilon),
+                        Op::Le => t(u <= v + self.epsilon),
+                        Op::Gt => t(u - self.epsilon > v),
+                        Op::Ge => t(u + self.epsilon >= v),
+                        Op::Eq => t((u - v).abs() <= self.epsilon),
+                        Op::Ne => t((u - v).abs() > self.epsilon),
                         Op::And => t(u.abs() >= 0.5 && v.abs() >= 0.5),
                         _ => t(u.abs() >= 0.5 || v.abs() >= 0.5),
                     }

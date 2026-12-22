@@ -83,6 +83,21 @@ pub fn gmres(
     atol: f64,
     max_it: usize,
     restart: usize,
+    prec: impl FnMut(&[f64], &mut [f64]),
+) -> KrylovStats {
+    let action = |x: &[f64], y: &mut [f64]| a.mul(x, y);
+    gmres_with(action, b, x, rtol, atol, max_it, restart, prec)
+}
+
+/// [`gmres`] for an operator given by its action on a vector.
+pub fn gmres_with(
+    mut a: impl FnMut(&[f64], &mut [f64]),
+    b: &[f64],
+    x: &mut [f64],
+    rtol: f64,
+    atol: f64,
+    max_it: usize,
+    restart: usize,
     mut prec: impl FnMut(&[f64], &mut [f64]),
 ) -> KrylovStats {
     let n = b.len();
@@ -90,7 +105,7 @@ pub fn gmres(
     let mut st = KrylovStats::default();
     let mut w = vec![0.0; n];
     loop {
-        a.mul(x, &mut w);
+        a(x, &mut w);
         w.iter_mut().zip(b).for_each(|(w, b)| *w = b - *w);
         let beta = norm(&w);
         st.residual = beta;
@@ -108,7 +123,7 @@ pub fn gmres(
             let k = h.len();
             let mut zk = vec![0.0; n];
             prec(&v[k], &mut zk);
-            a.mul(&zk, &mut w);
+            a(&zk, &mut w);
             z.push(zk);
             let mut hk = vec![0.0; k + 2];
             // modified Gram-Schmidt, twice for orthogonality to round-off
@@ -155,7 +170,7 @@ pub fn gmres(
             x.iter_mut().zip(z).for_each(|(x, z)| *x += g * z);
         }
         // stagnation: a full cycle without progress will not improve
-        a.mul(x, &mut w);
+        a(x, &mut w);
         w.iter_mut().zip(b).for_each(|(w, b)| *w = b - *w);
         let end = norm(&w);
         if end > tol && end >= start * (1.0 - 1e-12) {

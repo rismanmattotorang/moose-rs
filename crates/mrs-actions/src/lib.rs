@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod batch;
+mod contact;
 mod extruding;
 mod generators;
 pub mod graph;
@@ -23,7 +24,8 @@ mod steppers;
 pub use schema::{ported_classes, schema};
 
 use mrs_assembly::{
-    Assembler, FaceMaterialTerm, FaceTerm, Faces, MaterialTerm, NodalTerm, Physics, Term,
+    Assembler, FaceMaterialTerm, FaceTerm, Faces, GapSource, GapSpec, MaterialTerm, NodalTerm,
+    Physics, Term,
 };
 use mrs_core::{Error, ErrorKind, Result};
 use mrs_dof::{DofMap, VarSpec};
@@ -265,7 +267,9 @@ struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 23] = [
+const BLOCKS: [&str; 25] = [
+    "ThermalContact",
+    "DiracKernels",
     "UserObjects",
     "VectorPostprocessors",
     "ScalarKernels",
@@ -338,7 +342,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "FVGradientMethods"
                     | "Testing"
                     | "DGDiffusionAction"
-                    | "DiracKernels"
                     | "Distributions"
                     | "Executors"
                     | "FVBCs"
@@ -381,7 +384,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "MortarGapHeatTransfer"
                     | "RayBCs"
                     | "RayKernels"
-                    | "ThermalContact"
             );
             let e = if known {
                 Error::not_ported(format!("the [{}] system is not ported yet", s.name()))
@@ -442,7 +444,13 @@ pub fn build(
     used: &std::collections::HashSet<String>,
 ) -> Result<(Problem, Executioner)> {
     sections(root)?;
-    let r = Reader::new(root, file, options);
+    let given = Reader::new(root, file, options);
+    let expanded = contact::expand(&given)?;
+    let root = expanded.as_ref().unwrap_or(root);
+    let r = Reader {
+        unused: given.unused,
+        ..Reader::new(root, file, options)
+    };
     if let Some(b) = root.find("Application").or(root
         .find("Problem")
         .filter(|b| b.sections().next().is_some()))
@@ -475,6 +483,7 @@ pub fn build(
     let mut aux_scalars = r.objects("AuxScalarKernels", &[Base::AuxScalarKernel])?;
     let bcs = r.objects("BCs", &[Base::IntegratedBc, Base::NodalBc])?;
     let dg_kernels = r.objects("DGKernels", &[Base::DgKernel])?;
+    let sources = r.objects("DiracKernels", &[Base::DiracKernel])?;
     let interface_kernels = r.objects("InterfaceKernels", &[Base::InterfaceKernel])?;
     let mut materials = r.objects("Materials", &[Base::Material, Base::InterfaceMaterial])?;
     let interface_materials: Vec<Item> = materials
@@ -520,6 +529,10 @@ pub fn build(
             .collect(),
         nodal: [&solution, &aux].map(|v| v.iter().map(|v| v.fe.is_nodal()).collect()),
         orders: solution.iter().map(|v| v.fe.order).collect(),
+        aux_orders: aux.iter().map(|v| v.fe.order).collect(),
+        coord,
+        refined: r.refinements > 0
+            || (root.str("Mesh/uniform_refine")).is_some_and(|n| n.trim() != "0"),
         postprocessors: postprocessors.iter().map(|p| p.p.name.clone()).collect(),
         users: (users.iter())
             .map(|u| (u.p.name.clone(), u.class.base == Base::VectorPostprocessor))
@@ -700,7 +713,8 @@ pub fn build(
         let mut b = Build::new(&k.p, &mut env);
         b.comp = comp;
         let v = own_variable(&b, true)?;
-        let ids = boundaries(&k.p, &mesh)?.ok_or_else(|| {
+        let nodal = k.class.base == Base::NodalBc;
+        let ids = boundaries_on(&k.p, &mesh, nodal)?.ok_or_else(|| {
             Error::input(format!(
                 "missing required parameter '{}/boundary'",
                 k.p.path
@@ -718,7 +732,10 @@ pub fn build(
                     )));
                 }
                 requests.push(Request::new(&b, &blocks, Some(&ids)));
-                physics.side_bcs.extend(terms(k, v, obj, b.extra, &ids)?);
+                let flux = b.gives_flux;
+                let mut new = terms(k, v, obj, b.extra, &ids)?;
+                new[0].flux = flux;
+                physics.side_bcs.extend(new);
             }
             Builder::Nodal(make) => {
                 if !solution[v].fe.is_nodal() {
@@ -742,6 +759,15 @@ pub fn build(
             }
             _ => return Err(wrong(k)),
         }
+    }
+    for i in &sources {
+        let mut b = Build::new(&i.p, &mut env);
+        let var = own_variable(&b, true)?;
+        let Builder::GapSource(make) = i.class.build else {
+            return Err(wrong(i));
+        };
+        let gap = make(&mut b)?;
+        physics.sources.push(GapSource { gap, var });
     }
     // scalar variables first, as in MOOSE
     let mut aux_terms = build_aux(
@@ -812,6 +838,20 @@ pub fn build(
         .map(|v| v.fe.default_quadrature_order())
         .max()
         .unwrap_or(0);
+    let mut gaps = Vec::new();
+    for g in &env.gaps {
+        let id = |n: &String| {
+            let text = format!("The boundary '{n}' of a gap does not exist in the mesh");
+            mesh.boundary_id(n).ok_or_else(|| Error::input(text))
+        };
+        gaps.push(GapSpec {
+            here: id(&g.here)?,
+            paired: id(&g.paired)?,
+            order: g.order,
+            of: g.of,
+            tolerance: g.tolerance,
+        });
+    }
     let (qo, qs) = run.quadrature;
     let asm = Assembler::new(
         mesh.clone(),
@@ -820,7 +860,8 @@ pub fn build(
         qo.unwrap_or(order),
         qs.unwrap_or(order),
     )?
-    .with_faces(&physics)?;
+    .with_faces(&physics)?
+    .with_gaps(&gaps)?;
     let mut problem = Problem::new(asm, physics);
     problem.aux = aux_terms;
     problem.pps = pp_terms;
@@ -957,6 +998,7 @@ fn terms(
                 time: i.class.time,
                 old,
                 lump: i.p.declares("lumping") && i.p.bool("lumping")?,
+                flux: false,
             }),
             _ => Err(i
                 .p
@@ -997,7 +1039,7 @@ fn own_variable(b: &Build, solution: bool) -> Result<usize> {
 
 /// The boundaries of an interface object.
 fn interface(i: &Item, mesh: &Mesh) -> Result<Vec<i32>> {
-    boundaries(&i.p, mesh)?.ok_or_else(|| {
+    boundaries_on(&i.p, mesh, false)?.ok_or_else(|| {
         i.p.obj_err(
             "In order to use an interface object, you must specify a boundary where it will live.",
         )
@@ -1138,6 +1180,66 @@ fn boundaries(p: &InputParameters, mesh: &Mesh) -> Result<Option<Vec<i32>>> {
     mesh.resolve_boundaries(&p.strs("boundary"))
         .map(Some)
         .map_err(|e| e.at(p.loc_of("boundary")))
+}
+
+/// [`boundaries`] of an object that lives on nodes or on sides, with the message of
+/// `BoundaryRestrictable` if the mesh has no such set.
+fn boundaries_on(p: &InputParameters, mesh: &Mesh, nodal: bool) -> Result<Option<Vec<i32>>> {
+    let names = p.strs("boundary");
+    if names.iter().any(|n| n == "ANY_BOUNDARY_ID") {
+        return boundaries(p, mesh);
+    }
+    let sides = |id: &i32| mesh.side_sets.contains_key(id);
+    let nodes = |id: &i32| mesh.node_sets.contains_key(id);
+    // unknown names get the numbers after the last one
+    let last = mesh.side_sets.keys().chain(mesh.node_sets.keys()).max();
+    let mut next = last.map_or(0, |i| i + 1);
+    let (mut missing, mut other) = (Vec::new(), Vec::new());
+    for n in &names {
+        let id = mesh.boundary_id(n).unwrap_or_else(|| {
+            next += 1;
+            next - 1
+        });
+        if if nodal { nodes(&id) } else { sides(&id) } {
+            continue;
+        }
+        let text = id.to_string();
+        missing.push(if *n == text {
+            text.clone()
+        } else {
+            format!("{n} ({id})")
+        });
+        if sides(&id) || nodes(&id) {
+            other.push(text);
+        }
+    }
+    if missing.is_empty() {
+        return boundaries(p, mesh);
+    }
+    let (here, there) = if nodal {
+        ("node", "side")
+    } else {
+        ("side", "node")
+    };
+    let mut text = format!(
+        "the following {here} sets (ids) do not exist on the mesh: {}",
+        missing.join(", ")
+    );
+    if !other.is_empty() {
+        let all = other.join(", ");
+        text += &match other.len() {
+            1 => format!(
+                "\n\nThe following boundary id exists as a {there} set but is being requested as a {here} set: {all}"
+            ),
+            _ => format!(
+                "\n\nThe following boundary ids exist as {there} sets but are being requested as {here} sets: {all}"
+            ),
+        };
+        if !nodal {
+            text += "\n\nTry setting Mesh/construct_side_list_from_node_list=true if you want side sets constructed from node sets.";
+        }
+    }
+    Err(p.err("boundary", text))
 }
 
 /// Blocks of the elements that carry sides of the given boundaries.
@@ -1446,7 +1548,7 @@ fn build_materials(
 ) -> Result<Vec<Declared>> {
     let mut built = Vec::new();
     for i in items {
-        let on = boundaries(&i.p, mesh)?;
+        let on = boundaries_on(&i.p, mesh, false)?;
         if on.is_some() && i.p.is_set("block") {
             return Err(i.p.err("boundary", format_args!("Attempted to restrict the object '{}' to a boundary, but the object is already restricted by block(s)", i.p.name)));
         }
@@ -1484,14 +1586,12 @@ fn build_materials(
             let Some(d) = a.2.iter().find(|d| b.2.contains(d)) else {
                 continue;
             };
-            let common = |a: &[i32], b: &[i32]| a.iter().find(|x| b.contains(x)).copied();
-            let place = match (common(&a.4, &b.4), common(&a.5, &b.5)) {
-                (Some(x), _) => format!("block {x}"),
-                (_, Some(x)) => format!("boundary {x}"),
-                _ => continue,
+            // upstream lets the materials of a boundary declare a property twice
+            let Some(x) = a.4.iter().find(|x| b.4.contains(x)) else {
+                continue;
             };
             return Err(items[i].p.obj_err(format_args!(
-                "The following material properties are declared on {place} by multiple materials: {d}"
+                "The following material properties are declared on block {x} by multiple materials: {d}"
             )));
         }
         let near = |b: &Vec<i32>| b.is_empty() || a.4.is_empty() || overlap(&a.4, b);
@@ -1633,12 +1733,24 @@ fn build_aux(
         b.comp = comp;
         let var = own_variable(&b, false)?;
         let blocks = object_blocks(&i.p, mesh, &aux[var])?;
-        let bnd = boundaries(&i.p, mesh)?;
+        let bnd = boundaries_on(&i.p, mesh, aux[var].fe.is_nodal())?;
         if !aux[var].fe.is_nodal() && aux[var].fe.order > 0 {
             return Err(Error::not_ported(
                 "auxiliary kernels on higher-order monomials are not ported yet",
             )
             .at(&i.p.loc));
+        }
+        if let Some(ids) = bnd.as_ref().filter(|_| !aux[var].fe.is_nodal())
+            && i.p.declares("check_boundary_restricted")
+            && i.p.bool("check_boundary_restricted")?
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            let sides = ids.iter().filter_map(|b| mesh.side_sets.get(b)).flatten();
+            for &(e, _) in sides.filter(|s| aux[var].on_block(mesh.subdomain[s.0 as usize])) {
+                if !seen.insert(e) {
+                    return Err(i.p.obj_err(format_args!("Boundary restricted auxiliary kernel '{}' has element (id={e}) connected with more than one boundary sides.\nTo skip this error check, set 'check_boundary_restricted = false'.\nRefer to the AuxKernel documentation on boundary restricted aux kernels for understanding this error.", i.p.name)));
+                }
+            }
         }
         let Builder::Aux(make) = i.class.build else {
             return Err(wrong(i));
@@ -1655,7 +1767,7 @@ fn build_aux(
                 .filter(|v| !v.fe.is_nodal() && !v.fe.is_scalar())
                 .map(|v| v.name.clone())
                 .collect();
-            if !references(&i.p, &elemental, &["variable"]).is_empty() {
+            if !references(&i.p, &elemental, &["variable", "paired_variable"]).is_empty() {
                 return Err(i.p.obj_err(format_args!(
                     "{}: cannot couple elemental variables into nodal objects",
                     i.p.name

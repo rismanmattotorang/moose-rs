@@ -54,6 +54,11 @@ pub struct Mesh {
     pub joined: Vec<(i32, i32)>,
     /// Elements made from a side of another element, with that element.
     pub parents: BTreeMap<u32, u32>,
+    /// Numbers of the nodes in the file they come from; without meaning once nodes are added
+    /// or removed.
+    pub file_numbers: Vec<u32>,
+    /// Set by `allow_renumbering = false`.
+    pub keeps_numbers: bool,
 }
 
 impl Mesh {
@@ -142,9 +147,20 @@ impl Mesh {
             *b += offset;
         }
     }
-    /// Number of every node after libMesh's renumbering, which counts nodes in the order in which
-    /// the elements name them.
+    /// Number of every node as libMesh reports it. Its renumbering counts nodes in the order in
+    /// which the elements name them; without it, their order stays and gaps are closed.
     pub fn renumbered_nodes(&self) -> Vec<u32> {
+        if self.keeps_numbers {
+            let mut order: Vec<u32> = (0..self.n_nodes() as u32).collect();
+            if self.file_numbers.len() == order.len() {
+                order.sort_by_key(|&n| self.file_numbers[n as usize]);
+            }
+            let mut to = vec![0; order.len()];
+            for (i, n) in order.into_iter().enumerate() {
+                to[n as usize] = i as u32;
+            }
+            return to;
+        }
         let mut to = vec![u32::MAX; self.n_nodes()];
         let mut next = 0;
         let alone = 0..self.n_nodes() as u32;
@@ -228,7 +244,7 @@ impl Mesh {
             .map(|n| match self.block_id(n) {
                 Some(id) if present.binary_search(&id).is_ok() => Ok(id),
                 _ => Err(Error::input(format!(
-                    "Block '{n}' does not exist in the mesh"
+                    "the following blocks (ids) do not exist on the mesh: {n}"
                 ))),
             })
             .collect()

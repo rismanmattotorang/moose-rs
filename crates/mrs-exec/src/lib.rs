@@ -276,6 +276,7 @@ impl Fields {
         State {
             ctx: self.ctx(),
             u: &self.u,
+            beyond: &self.u,
             u_dot: &self.u_dot,
             dudot: self.dudot,
             aux: &self.aux,

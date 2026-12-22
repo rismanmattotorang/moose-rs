@@ -65,6 +65,8 @@ pub struct Exodus {
     pub dim: usize,
     /// `coords[axis][node]`
     pub coords: [Vec<f64>; 3],
+    /// Numbers given to the nodes; empty if they are counted.
+    pub node_numbers: Vec<u32>,
     pub blocks: Vec<Block>,
     pub node_sets: Vec<Set>,
     pub side_sets: Vec<SideSet>,
@@ -95,7 +97,7 @@ fn element(t: ElemType) -> (&'static str, Vec<usize>) {
     }
 }
 
-fn element_type(name: &str, n: usize, dim: usize) -> Option<ElemType> {
+fn element_type(name: &str, n: usize) -> Option<ElemType> {
     use ElemType::*;
     let n_ = name.to_ascii_uppercase();
     let is = |p: &[&str]| p.iter().any(|p| n_.starts_with(p));
@@ -103,7 +105,7 @@ fn element_type(name: &str, n: usize, dim: usize) -> Option<ElemType> {
         &[Edge2, Edge3]
     } else if is(&["TRI"]) {
         &[Tri3, Tri6]
-    } else if is(&["QUAD"]) || (is(&["SHELL"]) && dim == 2) {
+    } else if is(&["QUAD", "SHELL"]) {
         &[Quad4, Quad8, Quad9]
     } else if is(&["TET"]) {
         &[Tet4, Tet10]
@@ -161,6 +163,10 @@ impl Exodus {
         };
         if !(1..=3).contains(&out.dim) {
             return Err(bad(format!("{} dimensions", out.dim)));
+        }
+        if let Some(v) = f.vars.get("node_num_map") {
+            let number = |&n: &i64| u32::try_from(n).unwrap_or(u32::MAX);
+            out.node_numbers = v.data.ints().iter().map(number).collect();
         }
         let packed = reals("coord");
         for (k, axis) in ["coordx", "coordy", "coordz"]
@@ -293,20 +299,19 @@ impl Exodus {
         // the dimension of the mesh is that of its elements, not of the coordinates
         let mut types = Vec::new();
         for b in &self.blocks {
-            types.push(
-                element_type(&b.elem_type, b.nodes_per_elem, self.dim).ok_or_else(|| {
-                    Error::not_ported(format!(
-                        "Exodus elements '{}' with {} nodes are not ported yet",
-                        b.elem_type, b.nodes_per_elem
-                    ))
-                })?,
-            );
+            types.push(element_type(&b.elem_type, b.nodes_per_elem).ok_or_else(|| {
+                Error::not_ported(format!(
+                    "Exodus elements '{}' with {} nodes are not ported yet",
+                    b.elem_type, b.nodes_per_elem
+                ))
+            })?);
         }
         let dim = types.iter().map(|t| t.dim()).max().unwrap_or(self.dim);
         let mut m = Mesh::new(dim);
         m.nodes = (0..self.coords[0].len())
             .map(|i| std::array::from_fn(|k| self.coords[k].get(i).copied().unwrap_or(0.0)))
             .collect();
+        m.file_numbers.clone_from(&self.node_numbers);
         for (b, &t) in self.blocks.iter().zip(&types) {
             let map = element(t).1;
             for c in b.conn.chunks_exact(b.nodes_per_elem) {

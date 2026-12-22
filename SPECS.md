@@ -1137,6 +1137,7 @@ Every architecture decision rests on a proved statement of the technical report 
 | D15 | Devices without efficient f64 never hold authoritative solver state (device classes, §16) | Iterative-refinement and flexible-Krylov theory (cited) | DR9 | P7 |
 | D16 | Min–max decimation for live charts | Prop. 11 | — | U3 |
 | D17 | Perfusion as a reaction kernel; scaled concentration for layered diffusion | Props 12, 13 | — | C6-a, C6-b |
+| D18 | Derivatives across gaps act through differences: the matrix holds the exact derivatives of each side, and Newton–Krylov adds the action of the far side as a difference of the gap terms alone, preconditioned by that matrix. The closest points are found once, since meshes do not move yet | Prop. 2 applied to a part of the residual; differences of the whole residual lose the digits of stiff bodies | DR2 | T6 (flux balance), series resistance |
 | H1–H6 | CPU throughput, device throughput, cost of the libMesh shim, corpus runs unchanged, chemical language models, one React code base | **Hypotheses** (§11.1) | — | gates G1–G7 |
 
 ## Appendix E — Review of v1.0 against the implementation (v1.0 → v1.1)

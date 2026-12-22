@@ -333,6 +333,7 @@ impl Expr {
         Some(Self {
             ops,
             vars: self.vars.clone(),
+            epsilon: self.epsilon,
         })
     }
 

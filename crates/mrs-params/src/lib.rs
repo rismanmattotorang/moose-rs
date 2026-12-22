@@ -472,7 +472,7 @@ fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     }
     if let (Some(cond), Some(x)) = (d.range, to_real(v)) {
         let e = mrs_expr::Expr::parse(cond, &[d.name]).map_err(|e| e.to_string())?;
-        if e.eval(&[x]) == 0.0 {
+        if e.exact().eval(&[x]) == 0.0 {
             return Err(format!("{RANGE}; expression = '{cond}', value = {x}"));
         }
     }

@@ -121,6 +121,7 @@ impl World for View<'_> {
                 props: &[],
                 grad_dots: &[],
                 past: [&[]; 2],
+                gaps: &[],
             };
             visit(n, &q);
         }

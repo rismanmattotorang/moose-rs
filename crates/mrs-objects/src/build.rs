@@ -8,7 +8,8 @@ use crate::functions::{Constant, FunctionRef, inline_function};
 use crate::postprocessors::{Postprocessor, PpRef};
 use crate::user::{Column, SpatialRef};
 use crate::{
-    Aux, Coupled, Ctx, FaceMaterialObj, FaceObj, Ic, MaterialObj, NodalObj, Prop, Qp, WeakObj,
+    Aux, Coord, Coupled, Ctx, FaceMaterialObj, FaceObj, Ic, MaterialObj, NodalObj, Prop, Qp,
+    WeakObj,
 };
 use mrs_ad::Scalar;
 use mrs_core::{Error, Result};
@@ -35,6 +36,7 @@ pub enum Base {
     DgKernel,
     InterfaceKernel,
     InterfaceMaterial,
+    DiracKernel,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -55,6 +57,7 @@ impl Base {
             Self::DgKernel => "DGKernel",
             Self::InterfaceKernel => "InterfaceKernel",
             Self::InterfaceMaterial => "InterfaceMaterial",
+            Self::DiracKernel => "DiracKernel",
         }
     }
 }
@@ -157,8 +160,14 @@ pub struct Env {
     pub aux: Vec<String>,
     /// Whether the unknowns and the auxiliary variables are nodal.
     pub nodal: [Vec<bool>; 2],
-    /// Orders of the unknowns.
+    /// Orders of the unknowns, and of the auxiliary variables.
     pub orders: Vec<u8>,
+    pub aux_orders: Vec<u8>,
+    pub coord: Coord,
+    /// The mesh is refined uniformly after it was made.
+    pub refined: bool,
+    /// Searches across gaps that objects asked for.
+    pub gaps: Vec<GapRequest>,
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
     /// Vector and array variables: their kind and components, in order.
@@ -187,6 +196,18 @@ pub struct Env {
     pub dim: usize,
     /// Directory of the input file, for relative data files.
     pub dir: std::path::PathBuf,
+}
+
+/// A search from one boundary for the closest points on another (`PenetrationLocator`), and a
+/// variable there.
+#[derive(Clone, Debug)]
+pub struct GapRequest {
+    pub here: String,
+    pub paired: String,
+    pub order: u8,
+    pub of: Coupled,
+    /// Shared by the objects that name the same boundaries and order.
+    pub tolerance: f64,
 }
 
 /// What other objects may ask about a material.
@@ -234,6 +255,8 @@ pub struct Build<'a> {
     pub pps: Vec<usize>,
     /// Terms the object adds to the rows of other variables.
     pub extra: Vec<(Coupled, Box<dyn WeakObj>)>,
+    /// The integrals of the condition are the flux for the other side of a gap.
+    pub gives_flux: bool,
     /// The user object defines a quantity over space.
     pub gives_spatial: bool,
     /// Parameter whose postprocessors should run whenever the object does.
@@ -256,6 +279,7 @@ impl<'a> Build<'a> {
             offsets: vec![],
             pps: vec![],
             extra: vec![],
+            gives_flux: false,
             gives_spatial: false,
             also_on: None,
             read: Default::default(),
@@ -416,6 +440,63 @@ impl<'a> Build<'a> {
         }
         self.env.grad_dot = true;
         Ok(v)
+    }
+    /// A variable whose value is taken at another place than that of the object.
+    pub fn elsewhere(&self, param: &str) -> Result<Coupled> {
+        let name = self.p.str(param)?;
+        self.lookup_var(&name).ok_or_else(|| {
+            let text = format_args!("Unknown variable '{name}'. It does not exist in the solver system(s) or auxiliary system");
+            self.p.err(param, text)
+        })
+    }
+    /// The parameter `order` of an object that searches across a gap.
+    pub fn gap_order(&self) -> Result<u8> {
+        match self.p.option("order")?.as_str() {
+            "FIRST" => Ok(1),
+            "SECOND" => Ok(2),
+            o => {
+                let text = format!("order = {o} across gaps is not ported yet");
+                Err(Error::not_ported(text).at(self.p.loc_of("order")))
+            }
+        }
+    }
+    /// Asks for a search from the object's boundary to the one that `paired` names, with the
+    /// value of `of` there. Returns its slot in [`Qp::gaps`].
+    pub fn gap(&mut self, paired: &str, of: Coupled) -> Result<usize> {
+        self.gap_from("boundary", paired, of)
+    }
+    /// [`Self::gap`] from the boundary that the parameter `here` names.
+    pub fn gap_from(&mut self, here: &str, paired: &str, of: Coupled) -> Result<usize> {
+        let mut new = GapRequest {
+            // as upstream, only the first boundary counts
+            here: self.p.strs(here).first().cloned().unwrap_or_default(),
+            paired: self.p.str(paired)?,
+            order: self.gap_order()?,
+            of,
+            tolerance: 0.0,
+        };
+        let same =
+            |g: &GapRequest| (&g.here, &g.paired, g.order) == (&new.here, &new.paired, new.order);
+        let mut known: Vec<usize> = Vec::new();
+        for (i, g) in self.env.gaps.iter().enumerate() {
+            if same(g) {
+                known.push(i);
+            }
+        }
+        if let Some(&k) = known.first() {
+            new.tolerance = self.env.gaps[k].tolerance;
+        }
+        if self.p.declares("tangential_tolerance") && self.p.is_set("tangential_tolerance") {
+            new.tolerance = self.p.real("tangential_tolerance")?;
+            for &k in &known {
+                self.env.gaps[k].tolerance = new.tolerance;
+            }
+        }
+        if let Some(&k) = known.iter().find(|&&k| self.env.gaps[k].of == of) {
+            return Ok(k);
+        }
+        self.env.gaps.push(new);
+        Ok(self.env.gaps.len() - 1)
     }
     /// The coupled variable, or the object's own variable when the parameter is absent. As in
     /// MOOSE, naming the object's own variable explicitly is an error.
@@ -665,6 +746,8 @@ pub enum Builder {
     FaceMaterial(Make<Box<dyn FaceMaterialObj>>),
     Ic(Make<Box<dyn Ic>>),
     Aux(Make<Box<dyn Aux>>),
+    /// A source on the other side of a gap; the slot of the search.
+    GapSource(Make<usize>),
     Postprocessor(Make<Postprocessor>),
 }
 
@@ -809,6 +892,8 @@ pub fn common_params(base: Base) -> InputParameters {
         Base::IntegratedBc => {
             implicit(boundary(residual(p))).ignored(&["skip_execution_outside_variable_domain"])
         }
+        Base::DiracKernel => block(residual(p))
+            .only(&[("implicit", "true"), ("drop_duplicate_points", "true")]),
         Base::NodalBc => boundary(residual(p)).only(&[("implicit", "true")]),
         Base::ScalarKernel => residual(p).only(&[("implicit", "true")]),
         Base::ScalarIc => p
@@ -869,7 +954,8 @@ pub fn common_params(base: Base) -> InputParameters {
                 "LINEAR TIMESTEP_END",
                 "When this object is executed.",
             )
-            .ignored(&["check_boundary_restricted", "seed"])
+            .def("check_boundary_restricted", Bool, true, "Whether to check for multiple element sides on the boundary in the case of a boundary restricted, element aux variable.")
+            .ignored(&["seed"])
             .only(&[("implicit", "true")]),
         Base::Postprocessor | Base::UserObject | Base::VectorPostprocessor => {
             let p = boundary(block(displaced(p)))
@@ -919,6 +1005,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::aux::CLASSES,
         crate::postprocessors::CLASSES,
         crate::fields::CLASSES,
+        crate::gap::CLASSES,
         crate::scalars::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,

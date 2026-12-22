@@ -85,6 +85,8 @@ ADRobinBC
 ADScalarLMKernel
 ADScalarTimeDerivative
 ADSideAverageMaterialProperty
+ADSideDiffusiveFluxAverage
+ADSideDiffusiveFluxIntegral
 ADSideIntegralMaterialProperty
 ADStateful
 ADTemplateStateful
@@ -251,7 +253,12 @@ FunctionScalarAux
 FunctionScalarIC
 FunctionSideIntegral
 FunctionValuePostprocessor
+GapConductance
 GapConductanceConstant
+GapHeatPointSourceMaster
+GapHeatTransfer
+GapPerfectConductance
+GapValueAux
 GaussContForcing
 GaussianEnergyFluxBC
 GeneratedMesh
@@ -376,6 +383,7 @@ PatternedMeshGenerator
 PenaltyDirichletBC
 PenaltyInterfaceDiffusion
 PenaltyInterfaceDiffusionDot
+PenetrationAux
 PeriodicFunction
 PiecewiseConstant
 PiecewiseLinear

@@ -8,9 +8,11 @@
 //! automatic differentiation when a table is built, so value and gradient cannot disagree.
 #![forbid(unsafe_code)]
 
+mod contact;
 mod map;
 mod quadrature;
 
+pub use contact::{Contact, Locator};
 pub use map::{QpGeom, Table, eval_at, inverse_map, map_point};
 pub use quadrature::{Rule, rule};
 

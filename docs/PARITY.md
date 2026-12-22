@@ -7,7 +7,7 @@ MPI, optional libraries, or a test that did not pass.
 
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
-| auxkernels | 30 | 0 | 123 | 16 | 169 |
+| auxkernels | 32 | 0 | 121 | 16 | 169 |
 | bcs | 75 | 0 | 33 | 10 | 118 |
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
 | functions | 37 | 0 | 43 | 26 | 106 |
@@ -15,25 +15,26 @@ MPI, optional libraries, or a test that did not pass.
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
 | kernels | 152 | 1 | 91 | 18 | 262 |
 | materials | 111 | 0 | 136 | 19 | 266 |
-| mesh | 30 | 1 | 78 | 33 | 142 |
+| mesh | 33 | 0 | 76 | 33 | 142 |
 | meshgenerators | 280 | 0 | 499 | 102 | 881 |
 | misc | 113 | 3 | 139 | 75 | 330 |
-| modules/heat_transfer | 55 | 1 | 203 | 52 | 311 |
+| modules/heat_transfer | 101 | 3 | 159 | 48 | 311 |
 | outputs | 44 | 1 | 180 | 69 | 294 |
 | postprocessors | 97 | 14 | 120 | 10 | 241 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
 | userobjects | 66 | 0 | 134 | 21 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1329** | **23** | **1921** | **498** | **3771** |
+| **Total** | **1380** | **24** | **1873** | **494** | **3771** |
 
 ## Known failures
 
 * `kernels/ad_coupled_value.trust_user_and_then_error`: expects PETSc to stop on a missing matrix entry; the pattern here is always complete
-* `mesh/node_list_from_side_list.test`: the unknown name is reported without the number of the set
 * `misc/check_error.checked_pointer_param_test`: the error gives a position here, not a range of columns
 * `misc/check_error.missing_req_par_action_obj_test`: the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
 * `misc/check_error.steady_no_converge`: expects the solver to fail on a badly scaled system; the direct solver used here solves it
+* `modules/heat_transfer/gap_heat_transfer_radiation.cylinder`: the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
+* `modules/heat_transfer/gap_heat_transfer_radiation.sphere`: the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/joule_heating.ad_joule_heating_jacobian`: the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
 * `outputs/residuals_output.no_nonlinear_residuals`: expects the history of the linear solver; the direct solver used here has none
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one

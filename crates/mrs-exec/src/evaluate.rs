@@ -204,6 +204,7 @@ impl Problem {
                     ..self.fields.state()
                 };
                 self.asm.at_node::<f64>(&st, n, &mut v, &mut w);
+                let gaps = self.asm.gaps_at_node(&st, n);
                 let q = Qp {
                     size: 0.0,
                     p: if fe.is_scalar() {
@@ -217,6 +218,7 @@ impl Problem {
                     props: &[],
                     grad_dots: &[],
                     past: [&[]; 2],
+                    gaps: &gaps,
                 };
                 let value = a.obj.value(
                     &mrs_objects::Ctx {
@@ -230,13 +232,14 @@ impl Problem {
             return Ok(());
         }
         // constant monomial: average over the element or over its sides on the boundaries
+        // the last side of an element stays, so their order matters
         let places: Vec<(u32, Option<usize>)> = match &a.boundaries {
-            Some(b) => b
-                .iter()
-                .filter_map(|b| mesh.side_sets.get(b))
-                .flatten()
-                .map(|&(e, s)| (e, Some(s as usize)))
-                .collect(),
+            Some(b) => {
+                let sets = b.iter().filter_map(|b| mesh.side_sets.get(b));
+                let mut sides: Vec<(u32, u8)> = sets.flatten().copied().collect();
+                sides.sort_unstable();
+                sides.iter().map(|&(e, s)| (e, Some(s.into()))).collect()
+            }
             None => (0..mesh.n_elems() as u32).map(|e| (e, None)).collect(),
         };
         let mut dof = Vec::new();
@@ -361,6 +364,7 @@ impl Problem {
                         props: &[],
                         grad_dots: &[],
                         past: [&[]; 2],
+                        gaps: &[],
                     };
                     acc.add_keyed(f.key(&ctx, &q), f.at(&ctx, &q), 1.0);
                 }
