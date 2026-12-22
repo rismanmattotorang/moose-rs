@@ -30,6 +30,7 @@ mod postprocessors;
 mod reporters;
 mod scalars;
 mod solution;
+mod tags;
 mod testapp;
 mod trace;
 mod user;
@@ -51,6 +52,7 @@ pub use matlib::tensor_entries;
 pub use points::{Moving, Points};
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use reporters::{Reported, ReporterRef};
+pub use tags::{TagCopy, TagNames, Tagged};
 pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 
 use mrs_ad::{Dual, Scalar};
@@ -305,6 +307,10 @@ pub trait Aux: Send + Sync {
     /// The value at point `q` of an element or side, see [`Weak::eval_at`].
     fn value_at(&self, c: &Ctx, b: &QpBatch<f64>, q: usize) -> f64 {
         self.value(c, &b.at(q))
+    }
+    /// The kernel copies entries of a tagged vector instead of computing values.
+    fn copies(&self) -> Option<TagCopy> {
+        None
     }
 }
 

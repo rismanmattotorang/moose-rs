@@ -12,6 +12,7 @@ mod batch;
 mod chain;
 mod contact;
 mod control;
+mod convergence;
 mod extruding;
 mod generators;
 pub mod graph;
@@ -23,10 +24,15 @@ mod metadata;
 mod objects;
 mod periodic;
 mod properties;
+mod quadrilateral;
 mod radiation;
+mod renamed;
+mod reshaping;
 mod run;
 mod schema;
+mod spline;
 mod steppers;
+mod tags;
 
 pub use schema::{ported_classes, schema};
 
@@ -85,6 +91,7 @@ pub(crate) struct Reader<'a> {
     pub unused: RefCell<Vec<Error>>,
     /// Warnings of the mesh generators.
     pub warnings: RefCell<Vec<String>>,
+    pub tags: mrs_objects::TagNames,
 }
 
 /// Every ported class of the framework and of the modules.
@@ -109,6 +116,7 @@ impl<'a> Reader<'a> {
                 || run::reports_controls(root, options),
             unused: RefCell::default(),
             warnings: RefCell::default(),
+            tags: Default::default(),
         }
     }
 }
@@ -227,68 +235,6 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    /// Residual objects fill the default vectors and matrices; other tags are not ported.
-    fn check_tags(&self, c: &mrs_objects::Class, p: &InputParameters) -> Result<()> {
-        if !matches!(
-            c.base,
-            Base::Kernel | Base::IntegratedBc | Base::NodalBc | Base::ScalarKernel
-        ) {
-            return Ok(());
-        }
-        let kind = if c.time { "TIME" } else { "NONTIME" };
-        if p.declares("vector_tags")
-            && p.strs("vector_tags")
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("previous"))
-        {
-            return Err(
-                Error::not_ported("fixed point iterations are not ported yet")
-                    .at(p.loc_of("vector_tags")),
-            );
-        }
-        let transient = self.root.str("Executioner/type").as_deref() == Some("Transient");
-        for (param, what, usual) in [
-            ("vector_tags", "Vector tag '", vec![kind]),
-            (
-                "matrix_tags",
-                "Matrix tag: ",
-                if c.time {
-                    vec!["SYSTEM", "TIME"]
-                } else {
-                    vec!["SYSTEM"]
-                },
-            ),
-        ] {
-            if !p.is_set(param) {
-                continue;
-            }
-            let tags: Vec<String> = p.strs(param).iter().map(|t| t.to_uppercase()).collect();
-            if tags.is_empty() && param == "vector_tags" {
-                let k = match c.base {
-                    Base::Kernel => "Kernel",
-                    Base::ScalarKernel => "ScalarKernel",
-                    _ => "BC",
-                };
-                return Err(p.obj_err(format_args!(
-                    "MUST provide at least one vector_tag for {k}: {}",
-                    p.name
-                )));
-            }
-            let exists = |t: &str| t == "NONTIME" || t == "SYSTEM" || (t == "TIME" && transient);
-            if let Some(t) = tags.iter().find(|t| !exists(t)) {
-                let quote = if param == "vector_tags" { "'" } else { "" };
-                return Err(p.err(param, format_args!("{what}{t}{quote} does not exist")));
-            }
-            if tags.len() != usual.len() || usual.iter().any(|u| !tags.iter().any(|t| t == u)) {
-                return Err(Error::not_ported(
-                    "tags other than the default ones are not ported yet",
-                )
-                .at(p.loc_of(param)));
-            }
-        }
-        Ok(())
-    }
-
     fn item(&self, b: &Node, path: &str, class: &str, block: &str, bases: &[Base]) -> Result<Item> {
         let c = find_class(class).ok_or_else(|| unknown_object(class, block, &b.loc))?;
         if !bases.contains(&c.base) {
@@ -298,8 +244,8 @@ impl<'a> Reader<'a> {
         }
         let mut p = c.params();
         self.read(&mut p, b, path)?;
-        self.check_tags(c, &p)?;
-        Ok(Item { class: c, p })
+        let tags = tags::of_object(&self.tags, c, &p)?;
+        Ok(Item { class: c, p, tags })
     }
 }
 
@@ -307,10 +253,12 @@ impl<'a> Reader<'a> {
 pub(crate) struct Item {
     class: &'static mrs_objects::Class,
     p: InputParameters,
+    tags: mrs_assembly::Tags,
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 31] = [
+const BLOCKS: [&str; 32] = [
+    "Convergence",
     "ChainControls",
     "GrayDiffuseRadiation",
     "ThermalContact",
@@ -392,7 +340,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "Adaptivity"
                     | "Bounds"
                     | "Contact"
-                    | "Convergence"
                     | "Correctors"
                     | "Covariance"
                     | "FVGradientMethods"
@@ -457,6 +404,8 @@ fn sections(root: &Node) -> Result<()> {
 /// Builds only the mesh and writes it: to `to`, or to the name of the input file with `_in.e`.
 /// Returns a description.
 pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) -> Result<String> {
+    let current = renamed::replace(root);
+    let root = current.as_ref().map_or(root, |c| &c.0);
     sections(root)?;
     let r = Reader::new(root, file, options);
     let (mesh, _) = mesh::build(&r)?;
@@ -464,6 +413,8 @@ pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) 
         return Err(e.clone());
     }
     warn(&r.warnings.borrow(), options.error_on_warning)?;
+    let old_names = current.as_ref().map(|c| &c.1[..]).unwrap_or_default();
+    warn(old_names, options.error_on_deprecated)?;
     let path = match to {
         Some(t) => r.dir.join(t),
         None => {
@@ -498,6 +449,9 @@ pub fn build(
     options: &Options,
     used: &std::collections::HashSet<String>,
 ) -> Result<(Problem, Executioner)> {
+    let current = renamed::replace(root);
+    let root = current.as_ref().map_or(root, |c| &c.0);
+    let old_names = current.as_ref().map(|c| &c.1[..]).unwrap_or_default();
     sections(root)?;
     let given = Reader::new(root, file, options);
     let radiation = radiation::read(&given)?;
@@ -530,6 +484,8 @@ pub fn build(
     };
     r.root = radiating.as_ref().unwrap_or(root);
     let root = r.root;
+    r.tags = tags::names(root)?;
+    tags::check_kernels(root, &r.tags)?;
     let mesh = Arc::new(mesh);
 
     // variables, and the objects written inside their blocks
@@ -659,6 +615,7 @@ pub fn build(
         users: slots[1].clone(),
         dir: r.dir.clone(),
         dim: mesh.dim,
+        tags: r.tags.clone(),
         ..Env::default()
     };
     env.blocks = (mesh.subdomain.iter())
@@ -667,6 +624,7 @@ pub fn build(
         .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
         .collect();
     env.mesh = Some(mesh.clone());
+    env.deprecated.extend_from_slice(old_names);
     for i in &objects.postprocessors {
         mrs_objects::prepare(i.class, &i.p, &mut env)?;
     }
@@ -731,12 +689,13 @@ pub fn build(
         side_users,
         facing,
         interface_properties,
+        saves,
     } = objects.make(&set, None, &mut env, &mut aux)?;
     if properties::wanted(&r) {
         let text = properties::report(&objects.materials, &declared, &requests, &mesh);
         println!("{text}");
     }
-    let run = run::read(&r, options, &env)?;
+    let run = run::read(&r, options, &mut env)?;
     material_coverage(&physics, &mesh, &run.material_coverage.blocks(&mesh)?)?;
     check_properties(&declared, &requests, &mesh)?;
 
@@ -811,7 +770,11 @@ pub fn build(
     problem.ics = ic_terms;
     problem.dampers = dampers;
     problem.ties = tie_terms;
+    problem.keep(saves);
     problem.options = run.solver;
+    problem.criteria = run.criteria.all;
+    problem.nonlinear_criterion = run.criteria.nonlinear;
+    problem.verbose = run.verbose;
     match &run.scaling {
         Some(s) if s.without_matrix => env.warnings.push("Executioner/automatic_scaling: Automatic scaling isn't implemented for the case where you do not have a preconditioning matrix. No scaling will be applied".into()),
         Some(s) => problem.scaling = Some(s.resolve(&solution, &fields)?),
@@ -953,6 +916,7 @@ pub fn build(
     for (list, error) in [
         (&env.warnings, options.error_on_warning),
         (&env.deprecated, options.error_on_deprecated),
+        (&env.remarks, false),
     ] {
         warn(list, error)?;
     }
@@ -1001,6 +965,7 @@ fn terms(
                 old,
                 lump: i.p.declares("lumping") && i.p.bool("lumping")?,
                 flux: false,
+                tags: i.tags,
             }),
             _ => Err(i
                 .p
@@ -1910,6 +1875,12 @@ fn build_aux(
             return Err(wrong(i));
         };
         let obj = make(&mut b)?;
+        if obj
+            .copies()
+            .is_some_and(|c| solution[c.of].fe != aux[var].fe)
+        {
+            return Err(i.p.err("variable", "The AuxVariable this AuxKernel is acting on has to have the same order and family as the variable 'v'"));
+        }
         if let (Some(u), true) = (b.used.first(), aux[var].fe.is_nodal()) {
             return Err(i.p.obj_err(format_args!(
                 "Nodal AuxKernel '{}' attempted to reference material property '{u}'\nConsider using an elemental auxiliary variable for '{}'.",

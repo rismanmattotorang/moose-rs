@@ -7,7 +7,7 @@
 //! The mesh does not move, so every search is done once, at set-up. The sources are summed
 //! serially after the coloured sweeps, so that the result does not depend on the threads.
 
-use crate::{Assembler, Parts, Physics, Scratch, State, Term};
+use crate::{Assembler, Parts, Physics, Pick, Scratch, State, Term};
 use mrs_core::{Error, Result};
 use mrs_dof::DofMap;
 use mrs_fe::{Contact, Family, FeType, Locator, QpGeom};
@@ -212,7 +212,7 @@ impl Assembler {
         parts: Parts,
         r: &mut [f64],
     ) -> Result<()> {
-        if ph.sources.is_empty() || !parts.other {
+        if ph.sources.is_empty() || !parts.other || parts.pick != Pick::System {
             return Ok(());
         }
         // flux that leaves through the functions of each unknown, of all gaps together

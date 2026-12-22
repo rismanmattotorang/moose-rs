@@ -52,21 +52,8 @@ pub struct Transient {
     pub tolerance: f64,
     /// Times that must be hit exactly, ascending.
     pub sync_times: Vec<f64>,
-    pub steady_state: Option<SteadyState>,
-}
-
-/// Detection of a steady state.
-pub struct SteadyState {
-    pub tolerance: f64,
-    pub start: f64,
-    /// Compare the auxiliary variables instead of the solution.
-    pub aux: bool,
-    pub per_time: bool,
-}
-
-fn relative_change(new: &[f64], old: &[f64]) -> f64 {
-    let d: f64 = new.iter().zip(old).map(|(a, b)| (a - b).powi(2)).sum();
-    d.sqrt() / mrs_linalg::norm(new)
+    /// Criterion that detects a steady state, and the time after which it is asked.
+    pub steady_state: Option<(usize, f64)>,
 }
 
 impl Problem {
@@ -417,30 +404,14 @@ impl Problem {
             if old.is_some() {
                 old = Some(self.static_residual()?);
             }
-            if let Some(s) = &x.steady_state
-                && time > s.start
+            if let Some((k, after)) = x.steady_state
+                && time > after
+                && self.is_steady(k)?
             {
-                let f = &self.fields;
-                let change = if s.aux {
-                    let m = self.asm.aux();
-                    (0..m.vars.len())
-                        .map(|v| {
-                            let of = |x: &[f64]| -> Vec<f64> {
-                                let dofs = m.var_dofs(self.asm.mesh(), v);
-                                dofs.iter().map(|&i| x[i as usize]).collect()
-                            };
-                            relative_change(&of(&f.aux), &of(&f.aux_old))
-                        })
-                        .fold(0.0, f64::max)
-                } else {
-                    relative_change(&f.u, &f.u_old)
-                };
-                if change / if s.per_time { dt } else { 1.0 } < s.tolerance {
-                    self.say(format_args!(
-                        "Steady-State Solution Achieved at time: {time}"
-                    ));
-                    steady = true;
-                }
+                self.say(format_args!(
+                    "Steady-State Solution Achieved at time: {time}"
+                ));
+                steady = true;
             }
             let mut memory = Vec::new();
             stepper.memory(&mut memory);

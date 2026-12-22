@@ -287,3 +287,50 @@ fn a_postprocessor_stays_on_the_blocks_of_its_variable() {
         2.0,
     );
 }
+
+#[test]
+fn saved_and_tagged_contributions_balance() {
+    // the flux of u = x is 1 on both sides, and a kernel gives nothing in total
+    let p = run(&format!(
+        "{SQUARE}[Problem]\nextra_tag_vectors=flow\nextra_tag_matrices=mass\n[]
+        [AuxVariables]\n[saved]\n[]\n[tagged]\n[]\n[diagonal]\n[]\n[]
+        [Kernels]\n[d]\ntype=Diffusion\nvariable=u\nsave_in=saved\nextra_vector_tags=flow\n[]
+        [m]\ntype=MassMatrix\nvariable=u\nmatrix_tags=mass\n[]\n[]
+        [AuxKernels]\n[t]\ntype=TagVectorAux\nvariable=tagged\nv=u\nvector_tag=flow\n[]
+        [m]\ntype=TagMatrixAux\nvariable=diagonal\nv=u\nmatrix_tag=mass\n[]\n[]
+        [BCs]\n[l]\ntype=DirichletBC\nvariable=u\nboundary=left\nvalue=0\n[]
+        [r]\ntype=DirichletBC\nvariable=u\nboundary=right\nvalue=1\n[]\n[]
+        [Postprocessors]\n[all]\ntype=NodalSum\nvariable=saved\n[]
+        [saved]\ntype=NodalSum\nvariable=saved\nboundary=right\n[]
+        [tagged]\ntype=NodalSum\nvariable=tagged\nboundary=left\n[]
+        [mass]\ntype=NodalSum\nvariable=diagonal\n[]\n[]
+        [Executioner]\ntype=Steady\n[]"
+    ))
+    .unwrap();
+    close(pp(&p, "all"), 0.0);
+    close(pp(&p, "saved"), 1.0);
+    close(pp(&p, "tagged"), -1.0);
+    // the integral of the square of a bilinear shape function is a ninth of its cell
+    close(pp(&p, "mass"), 4.0 / 9.0);
+}
+
+#[test]
+fn a_reference_residual_ends_the_iteration() {
+    let input = |more: &str| {
+        format!(
+            "{SQUARE}[Problem]\nextra_tag_vectors=ref\n[]
+            [Kernels]\n[r]\ntype=PReaction\nvariable=u\npower=3\nabsolute_value_vector_tags=ref\n[]
+            [f]\ntype=BodyForce\nvariable=u\nvalue=8\nabsolute_value_vector_tags=ref\n[]\n[]
+            [ICs]\n[i]\ntype=ConstantIC\nvariable=u\nvalue=3\n[]\n[]
+            [Convergence]\n[c]\ntype=ReferenceResidualConvergence\nreference_vector=ref
+            nl_abs_tol=1e-50\n{more}\n[]\n[]
+            [Postprocessors]\n[n]\ntype=NumNonlinearIterations\n[]\n[]
+            [Executioner]\ntype=Steady\nnonlinear_convergence=c\n[]"
+        )
+    };
+    let count = |rel: &str| pp(&run(&input(&format!("nl_rel_tol={rel}"))).unwrap(), "n");
+    // (u^3 - 8) / (u^3 + 8) is 0.54 at the start, 0.20 and 0.027 after one and two steps
+    assert_eq!([count("0.6"), count("0.3"), count("0.05")], [0.0, 1.0, 2.0]);
+    let e = run(&input("group_variables='u w'")).err().unwrap();
+    assert!(e.to_string().contains("'w' is not a variable"), "{e}");
+}

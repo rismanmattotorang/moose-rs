@@ -14,6 +14,7 @@ mod gaps;
 mod points;
 #[allow(unsafe_code)]
 mod scatter;
+mod tags;
 
 pub use gaps::{GapSource, GapSpec};
 use mrs_ad::Dual;
@@ -32,6 +33,7 @@ use rayon::prelude::*;
 use scatter::{Shared, Wide};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+pub use tags::{Pick, Tags};
 
 /// A kernel or integrated boundary condition with its place in the problem.
 pub struct Term {
@@ -50,6 +52,7 @@ pub struct Term {
     /// Its integrals over the test functions are the flux that [`Physics::sources`] put on the
     /// other side of a gap.
     pub flux: bool,
+    pub tags: Tags,
 }
 
 /// A discontinuous Galerkin kernel or an interface kernel.
@@ -62,6 +65,8 @@ pub struct FaceTerm {
     pub except: Vec<(u32, u8)>,
     pub on: Faces,
     pub time: bool,
+    /// For the rows on either side.
+    pub tags: [Tags; 2],
 }
 
 /// The faces at which a term acts.
@@ -95,6 +100,7 @@ pub struct NodalTerm {
     pub obj: Box<dyn NodalObj>,
     pub var: usize,
     pub boundaries: Vec<i32>,
+    pub tags: Tags,
 }
 
 pub struct MaterialTerm {
@@ -173,6 +179,7 @@ pub struct Parts {
     pub lump: bool,
     /// Leaves out the sides of the elements and concentrated sources.
     pub volumes: bool,
+    pub pick: Pick,
 }
 impl Parts {
     pub const ALL: Self = Self {
@@ -180,19 +187,26 @@ impl Parts {
         other: true,
         lump: false,
         volumes: false,
+        pick: Pick::System,
     };
     pub const STATIC: Self = Self {
         time: false,
         other: true,
         lump: false,
         volumes: false,
+        pick: Pick::System,
     };
     pub const TIME: Self = Self {
         time: true,
         other: false,
         lump: false,
         volumes: false,
+        pick: Pick::System,
     };
+    #[inline]
+    fn take(&self, time: bool, tags: &Tags) -> bool {
+        (if time { self.time } else { self.other }) && self.pick.takes(tags)
+    }
 }
 
 /// Contributions of the kernels, by row; see [`Assembler::volumes`].
@@ -929,6 +943,22 @@ impl Assembler {
         s: &mut Scratch<T>,
         (terms, derivatives): (&[&Term], bool),
     ) {
+        if let Pick::Abs(k) = parts.pick {
+            // the filter below lets the term pass whatever its tags are
+            let parts = Parts {
+                pick: Pick::Alone,
+                ..parts
+            };
+            for t in terms.iter().filter(|t| t.tags.abs >> k & 1 != 0) {
+                // of this term alone
+                let zero = vec![0.0; s.re.len()];
+                let mut sum = std::mem::replace(&mut s.re, zero);
+                self.add_terms::<T, ABS>(ctx, parts, at, start, s, (&[t], false));
+                sum.iter_mut().zip(&s.re).for_each(|(a, r)| *a += r.abs());
+                s.re = sum;
+            }
+            return;
+        }
         let nv = self.dofs.vars.len();
         let nq = s.batch.len();
         let n = start[nv];
@@ -942,7 +972,7 @@ impl Assembler {
             let mut any = false;
             for t in terms
                 .iter()
-                .filter(|t| t.var == a && if t.time { parts.time } else { parts.other })
+                .filter(|t| t.var == a && parts.take(t.time, &t.tags))
             {
                 T::weak(&*t.obj, ctx, &s.batch, &mut s.flux);
                 any = true;
@@ -994,7 +1024,7 @@ impl Assembler {
                 let side = (f.at[k], f.at[k + 1] as u8);
                 t.except.binary_search(&side).is_err()
             };
-            (if t.time { parts.time } else { parts.other })
+            (t.tags.iter().any(|g| parts.take(t.time, g)))
                 && (t.except.is_empty() || acts_on(0) && acts_on(2))
                 && match (&t.on, f.boundary) {
                     (Faces::Inside(ids), None) => blocks.iter().all(|b| ids.contains(b)),
@@ -1066,8 +1096,15 @@ impl Assembler {
                 ([&a.batch, &b.batch], &f.order),
                 &mut a.pairs,
             );
+            // absolute values are those of each term
+            let before = match parts.pick.is_abs() {
+                true => std::mem::replace(&mut a.re, vec![0.0; n]),
+                false => Vec::new(),
+            };
             for (k, var) in t.vars.iter().enumerate() {
-                let Some(var) = *var else { continue };
+                let Some(var) = var.filter(|_| parts.pick.takes(&t.tags[k])) else {
+                    continue;
+                };
                 let r = k * nv + var;
                 let na = start[r + 1] - start[r];
                 for q in 0..nq {
@@ -1088,6 +1125,7 @@ impl Assembler {
                     }
                 }
             }
+            (a.re.iter_mut().zip(before)).for_each(|(r, b)| *r = b + r.abs());
         }
         a.dofs.clear(); // those of the first element, from `reinit`
         for e in elems {
@@ -1210,13 +1248,14 @@ impl Assembler {
                 };
             }
         }
-        for t in (ph.scalars.iter()).filter(|t| if t.time { parts.time } else { parts.other }) {
+        for t in (ph.scalars.iter()).filter(|t| parts.take(t.time, &t.tags)) {
             let Some(row) = scalar(&self.dofs, t.var) else {
                 continue;
             };
             let mut f = [Flux::default()];
             T::weak(&*t.obj, &st.ctx, &b, &mut f);
-            let sized = |x: f64| if ABS { x.abs() } else { x };
+            let abs = ABS || parts.pick.is_abs();
+            let sized = |x: f64| if abs { x.abs() } else { x };
             r[row] += sized(f[0].source.val());
             let Some(j) = j.as_deref_mut() else { continue };
             for w in 0..nv {
@@ -1449,22 +1488,35 @@ impl Assembler {
     /// Replaces the rows of nodal boundary conditions in the residual and the Jacobian. At a
     /// node of several boundaries the one with the largest number wins, as in MOOSE.
     pub fn nodal_bcs(&self, ph: &Physics, st: &State, r: &mut [f64], j: Option<&mut Csr>) {
+        self.tagged_nodal_bcs(ph, st, Pick::System, r, j);
+    }
+    /// The same in another vector or matrix, of the conditions that are in it.
+    pub fn tagged_nodal_bcs(
+        &self,
+        ph: &Physics,
+        st: &State,
+        pick: Pick,
+        r: &mut [f64],
+        j: Option<&mut Csr>,
+    ) {
         match (&j, self.dofs.vars.len()) {
-            (None, _) => self.nodal_with::<f64>(ph, st, r, j),
-            (_, 0..=4) => self.nodal_with::<Dual<16>>(ph, st, r, j),
-            _ => self.nodal_with::<Dual<64>>(ph, st, r, j),
+            (None, _) => self.nodal_with::<f64>(ph, st, pick, r, j),
+            (_, 0..=4) => self.nodal_with::<Dual<16>>(ph, st, pick, r, j),
+            _ => self.nodal_with::<Dual<64>>(ph, st, pick, r, j),
         }
     }
     fn nodal_with<T: Datum>(
         &self,
         ph: &Physics,
         st: &State,
+        pick: Pick,
         r: &mut [f64],
         mut j: Option<&mut Csr>,
     ) {
         let (mut vars, mut aux) = (Vec::<VarQp<T>>::new(), Vec::new());
         for (b, nodes) in &self.mesh.node_sets {
-            for bc in ph.nodal_bcs.iter().filter(|bc| bc.boundaries.contains(b)) {
+            let acts = |bc: &&NodalTerm| bc.boundaries.contains(b) && pick.takes(&bc.tags);
+            for bc in ph.nodal_bcs.iter().filter(acts) {
                 for &n in nodes {
                     let Some(row) = self.dofs.node_dof(bc.var, n) else {
                         continue;

@@ -102,7 +102,13 @@ impl Problem {
     /// Runs the controls and then all other objects scheduled on `flag`; the controls of
     /// `INITIAL` run after the initial set-up instead.
     pub fn execute(&mut self, flag: Exec) -> Result<()> {
-        if flag != Exec::INITIAL && flag != Exec::LINEAR && flag != Exec::NONLINEAR {
+        let within = [
+            Exec::INITIAL,
+            Exec::LINEAR,
+            Exec::NONLINEAR,
+            Exec::NONLINEAR_CONVERGENCE,
+        ];
+        if !within.contains(&flag) {
             self.steered(|s, p| s.steer(flag, p))?;
         }
         self.run_objects(flag)
@@ -233,6 +239,10 @@ impl Problem {
 
     fn aux_kernel(&self, k: usize, aux: &mut [f64], s: &mut Scratch<f64>) -> Result<()> {
         let a = &self.aux[k];
+        if let Some(c) = a.obj.copies() {
+            self.copy_tag(k, &c, aux);
+            return Ok(());
+        }
         let mesh = self.asm.mesh();
         let map = self.asm.aux();
         let fe = map.vars[a.var].fe;

@@ -82,11 +82,11 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **1,960 tests pass unchanged** in forty-four framework directories and the heat transfer module, 29 fail for listed reasons, 2,188 stop with "not ported" and 630 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **2,137 tests pass unchanged** in forty-four framework directories and the heat transfer module, 33 fail for listed reasons, 2,010 stop with "not ported" and 627 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Builds the same equations | 262 of 267 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 5 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |
-| Knows MOOSE's parameters | 594 ported classes, 9,476 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 623 ported classes, 9,897 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |

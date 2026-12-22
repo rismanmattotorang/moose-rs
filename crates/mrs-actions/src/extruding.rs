@@ -144,25 +144,25 @@ fn straight(p: &InputParameters, m: &Mesh) -> Result<Mesh> {
     Ok(out)
 }
 
-fn add(a: Point, b: Point) -> Point {
+pub(crate) fn add(a: Point, b: Point) -> Point {
     std::array::from_fn(|k| a[k] + b[k])
 }
-fn sub(a: Point, b: Point) -> Point {
+pub(crate) fn sub(a: Point, b: Point) -> Point {
     std::array::from_fn(|k| a[k] - b[k])
 }
-fn times(s: f64, a: Point) -> Point {
+pub(crate) fn times(s: f64, a: Point) -> Point {
     a.map(|x| s * x)
 }
-fn dot(a: Point, b: Point) -> f64 {
+pub(crate) fn dot(a: Point, b: Point) -> f64 {
     (0..3).map(|k| a[k] * b[k]).sum()
 }
-fn norm(a: Point) -> f64 {
+pub(crate) fn norm(a: Point) -> f64 {
     dot(a, a).sqrt()
 }
-fn unit(a: Point) -> Point {
+pub(crate) fn unit(a: Point) -> Point {
     times(1.0 / norm(a), a)
 }
-fn cross(a: Point, b: Point) -> Point {
+pub(crate) fn cross(a: Point, b: Point) -> Point {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -359,7 +359,7 @@ fn normals(p: &InputParameters, m: &Mesh) -> Result<Vec<Point>> {
 }
 
 /// Centroid of a line or surface with straight edges.
-fn centroid(m: &Mesh) -> Point {
+pub(crate) fn centroid(m: &Mesh) -> Point {
     let (mut sum, mut all) = ([0.0; 3], 0.0);
     for e in 0..m.n_elems() {
         let corners = &m.elem(e)[..m.types[e].n_vertices()];

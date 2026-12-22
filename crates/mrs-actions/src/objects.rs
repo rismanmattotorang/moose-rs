@@ -62,6 +62,7 @@ pub(crate) struct Made<'a> {
     pub facing: Vec<(&'a Item, Vec<i32>, usize, Coupled)>,
     /// Interface materials: name, properties and boundaries.
     pub interface_properties: Vec<(String, Vec<String>, Vec<i32>)>,
+    pub saves: Vec<mrs_exec::Save>,
 }
 
 impl Objects {
@@ -273,6 +274,7 @@ impl Objects {
             &mut readers,
         )?;
 
+        let mut saves = tags::Saves::default();
         for (k, comp) in components(&self.kernels, env)? {
             let mut b = Build::new(&k.p, env);
             b.comp = comp;
@@ -287,7 +289,10 @@ impl Objects {
             };
             let obj = make(&mut b)?;
             requests.push(Request::new(&b, &ids, None));
-            physics.kernels.extend(terms(k, v, obj, b.extra, &ids)?);
+            let own = saves.tags(k, &mut b, v, None, (solution, aux))?;
+            let mut new = terms(k, v, obj, b.extra, &ids)?;
+            new[0].tags = own;
+            physics.kernels.extend(new);
         }
         for (k, comp) in components(&self.dg_kernels, env)? {
             let mut b = Build::new(&k.p, env);
@@ -318,6 +323,7 @@ impl Objects {
                 .copied()
                 .collect();
             except.sort_unstable();
+            let own = saves.tags(k, &mut b, v, None, (solution, aux))?;
             physics.faces.push(FaceTerm {
                 name: k.p.name.clone(),
                 obj,
@@ -325,6 +331,7 @@ impl Objects {
                 except,
                 on: Faces::Inside(ids),
                 time: k.class.time,
+                tags: [own; 2],
             });
         }
         let mut facing = Vec::new();
@@ -344,10 +351,17 @@ impl Objects {
             };
             let obj = make(&mut b)?;
             requests.extend(face_requests(&b, mesh, &behind, &on));
+            let mut own = [k.tags; 2];
+            for (side, var) in [Some(v), there].into_iter().enumerate() {
+                if let Some(var) = var {
+                    own[side] = saves.tags(k, &mut b, var, Some(side), (solution, aux))?;
+                }
+            }
             physics.faces.push(FaceTerm {
                 name: k.p.name.clone(),
                 obj,
                 vars: [Some(v), there],
+                tags: own,
                 except: Vec::new(),
                 on: Faces::Of(on),
                 time: k.class.time,
@@ -397,8 +411,16 @@ impl Objects {
                     }
                     requests.push(Request::new(&b, &blocks, Some(&ids)));
                     let flux = b.gives_flux;
+                    let own = saves.tags(k, &mut b, v, None, (solution, aux))?;
+                    if flux && own != Default::default() {
+                        return Err(Error::not_ported(
+                            "tags of a condition that gives its flux to another side are not ported yet",
+                        )
+                        .at(&k.p.loc));
+                    }
                     let mut new = terms(k, v, obj, b.extra, &ids)?;
                     new[0].flux = flux;
+                    new[0].tags = own;
                     physics.side_bcs.extend(new);
                 }
                 Builder::Nodal(make) => {
@@ -414,11 +436,13 @@ impl Objects {
                     let obj = make(&mut b)?;
                     let own = Some(Coupled::Sol(v));
                     readers.push(Reads::new(&b, &ids, On::Nodes, own));
+                    let tags = saves.tags(k, &mut b, v, None, (solution, aux))?;
                     physics.nodal_bcs.push(NodalTerm {
                         name: k.p.name.clone(),
                         obj,
                         var: v,
                         boundaries: ids,
+                        tags,
                     });
                 }
                 _ => return Err(wrong(k)),
@@ -515,6 +539,7 @@ impl Objects {
         physics.nonlocal = env.nonlocal;
         Ok(Made {
             physics,
+            saves: saves.0,
             aux: aux_terms,
             pps: pp_terms,
             pp_order,

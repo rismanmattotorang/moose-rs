@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod checkpoint;
+mod convergence;
 mod evaluate;
 mod initial;
 mod output;
@@ -16,17 +17,22 @@ mod snes;
 mod solve;
 mod stages;
 mod stepping;
+mod tags;
 mod ties;
 mod transient;
 mod world;
 
 pub use checkpoint::{Keep, Origin, latest, read_mesh, resolve};
+pub use convergence::{
+    Criterion, Group, Limits, Reference, SteadyState, Symbol, Test, Tolerances, Track,
+};
 pub use output::{Format, Output};
 pub use scaling::Scaling;
 pub use solve::{Coupling, JacobianTest, Linear, PetscOptions, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};
 pub use stepping::{Adaptive, Rule, Sequence, Smallest, Stepper};
-pub use transient::{Executioner, Scheme, Steady, SteadyState, Transient};
+pub use tags::Save;
+pub use transient::{Executioner, Scheme, Steady, Transient};
 
 use mrs_assembly::{Assembler, Physics, State};
 use mrs_objects::{Aux, Coupled, Ctx, Held, Ic, Postprocessor};
@@ -42,6 +48,7 @@ impl Exec {
     pub const NONLINEAR: Self = Self(8);
     pub const TIMESTEP_END: Self = Self(16);
     pub const FINAL: Self = Self(32);
+    pub const NONLINEAR_CONVERGENCE: Self = Self(64);
 
     /// Reads flags such as `initial timestep_end`; `None` for a flag that is not ported.
     pub fn parse(words: &[String]) -> Option<Self> {
@@ -54,6 +61,7 @@ impl Exec {
                     "NONLINEAR" => 8,
                     "TIMESTEP_END" => 16,
                     "FINAL" => 32,
+                    "NONLINEAR_CONVERGENCE" => 64,
                     "ALWAYS" => 1 | 2 | 4 | 8 | 16,
                     "NONE" => 0,
                     _ => return None,
@@ -64,7 +72,7 @@ impl Exec {
     /// Names of the flags of the set.
     pub fn names(self) -> Vec<&'static str> {
         let one = |k: u8| Self(self.0 & (1 << k));
-        (0..6)
+        (0..7)
             .map(one)
             .filter(|f| f.0 != 0)
             .map(Self::first_name)
@@ -72,13 +80,14 @@ impl Exec {
     }
     /// Name of the first flag of the set.
     pub fn first_name(self) -> &'static str {
-        const NAMES: [&str; 6] = [
+        const NAMES: [&str; 7] = [
             "INITIAL",
             "TIMESTEP_BEGIN",
             "LINEAR",
             "NONLINEAR",
             "TIMESTEP_END",
             "FINAL",
+            "NONLINEAR_CONVERGENCE",
         ];
         NAMES
             .get(self.0.trailing_zeros() as usize)
@@ -206,6 +215,15 @@ pub struct Problem {
     pub ties: Vec<TieTerm>,
     pub outputs: Vec<Output>,
     pub options: SolverOptions,
+    /// Objects of `[Convergence]`, and the one that ends the nonlinear iteration instead of
+    /// the tolerances in `options`.
+    pub criteria: Vec<Criterion>,
+    pub nonlinear_criterion: Option<usize>,
+    /// Memory of the tolerances, and the residual before the solution was modified.
+    pub(crate) track: convergence::Track,
+    pub(crate) before: Option<f64>,
+    /// Tells why iterations end.
+    pub verbose: bool,
     pub fields: Fields,
     /// Prints solver progress.
     pub console: bool,
@@ -242,6 +260,7 @@ pub struct Problem {
     pub scaling: Option<Scaling>,
     /// Lumped mass: row and value.
     lumped: Vec<(usize, f64)>,
+    notes: tags::Notes,
 }
 
 fn lumped(asm: &Assembler, physics: &Physics) -> Vec<(usize, f64)> {
@@ -269,6 +288,11 @@ impl Problem {
             ics: Vec::new(),
             outputs: Vec::new(),
             options: SolverOptions::default(),
+            criteria: Vec::new(),
+            nonlinear_criterion: None,
+            track: Default::default(),
+            before: None,
+            verbose: false,
             fields: Fields {
                 u: z(),
                 u_old: z(),
@@ -300,6 +324,7 @@ impl Problem {
             residual: Vec::new(),
             row_scale,
             factors,
+            notes: Default::default(),
             scaling: None,
             lumped,
         }

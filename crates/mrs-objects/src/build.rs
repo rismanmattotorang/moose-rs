@@ -176,6 +176,7 @@ pub struct Env {
     /// Orders of the unknowns, and of the auxiliary variables.
     pub orders: Vec<u8>,
     pub aux_orders: Vec<u8>,
+    pub tags: crate::TagNames,
     pub coord: Coord,
     /// The mesh is refined uniformly after it was made.
     pub refined: bool,
@@ -207,6 +208,8 @@ pub struct Env {
     /// Warnings, and uses of deprecated input.
     pub warnings: Vec<String>,
     pub deprecated: Vec<String>,
+    /// Remarks where MOOSE says nothing, which are never errors.
+    pub remarks: Vec<String>,
     /// Dimension of the mesh.
     pub dim: usize,
     /// Values that chained controls pass on, and whether they are truth values.
@@ -844,14 +847,6 @@ impl Class {
 /// Parameters shared by all classes of a system.
 pub fn common_params(base: Base) -> InputParameters {
     use Ty::*;
-    const TAGS: [&str; 6] = [
-        "extra_vector_tags",
-        "extra_matrix_tags",
-        "absolute_value_vector_tags",
-        "matrix_only",
-        "save_in",
-        "diag_save_in",
-    ];
     let p = InputParameters::new()
         .def(
             "enable",
@@ -886,7 +881,20 @@ pub fn common_params(base: Base) -> InputParameters {
                 "The tag for the matrices this object should fill",
             )
             .ignored(&["seed"])
-            .unported(&TAGS)
+            .opt(
+                "extra_vector_tags",
+                Strs,
+                "The extra tags for the vectors this object should fill",
+            )
+            .opt(
+                "extra_matrix_tags",
+                Strs,
+                "The extra tags for the matrices this object should fill",
+            )
+            .opt("absolute_value_vector_tags", Strs, "The tags for the vectors this residual object should fill with the absolute value of the residual contribution")
+            .def("matrix_only", Bool, false, "Whether this object is only doing assembly to matrices (no vectors)")
+            .opt("save_in", Strs, "The name of auxiliary variables to save this object's residual contributions to.")
+            .opt("diag_save_in", Strs, "The name of auxiliary variables to save this object's diagonal Jacobian contributions to.")
     };
     let implicit = |p: InputParameters| {
         p.def(
@@ -927,7 +935,8 @@ pub fn common_params(base: Base) -> InputParameters {
                 "The variable on the other side of the interface.",
             )
             .only(&[("implicit", "true")])
-            .unported(&["save_in_var_side", "diag_save_in_var_side"]),
+            .opt("save_in_var_side", Strs, "This parameter must exist if save_in variables are specified and must have the same length as save_in.")
+            .opt("diag_save_in_var_side", Strs, "This parameter must exist if diag_save_in variables are specified and must have the same length as diag_save_in."),
         Base::InterfaceMaterial => boundary(displaced(p)).ignored(&["seed"]).only(&[
             ("constant_on", "NONE"),
             ("compute", "true"),
@@ -1068,6 +1077,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::points::CLASSES,
         crate::scalars::CLASSES,
         crate::solution::CLASSES,
+        crate::tags::CLASSES,
         crate::csv::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,

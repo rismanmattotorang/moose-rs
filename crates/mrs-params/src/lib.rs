@@ -66,6 +66,8 @@ pub struct InputParameters {
     decls: Vec<Param>,
     /// Old names of parameters, and their present names.
     renamed: Vec<(&'static str, &'static str)>,
+    /// Defaults for parameters of the base class, which [`Self::plus`] applies.
+    defaults: Vec<(String, String)>,
     values: BTreeMap<String, (String, Loc)>,
 }
 
@@ -173,6 +175,8 @@ impl InputParameters {
         if let Some(d) = self.decls.iter_mut().find(|d| d.name == name) {
             d.default = Some(v.to_string());
             d.required = false;
+        } else {
+            self.defaults.push((name.to_string(), v.to_string()));
         }
         self
     }
@@ -182,6 +186,9 @@ impl InputParameters {
             self = self.push(d);
         }
         self.renamed.extend(other.renamed);
+        for (name, v) in other.defaults {
+            self = self.set_default(&name, v);
+        }
         self
     }
     /// Adapts the parameters that a base class declares for all its classes to what MOOSE has

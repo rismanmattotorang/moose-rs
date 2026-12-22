@@ -224,6 +224,11 @@ impl Problem {
         if !self.options.solve || n == 0 {
             return Ok((sys, true));
         }
+        if self.notes_tags() || self.physics.uneven() {
+            return Err(Error::not_ported(
+                "tags with an explicit time integrator are not ported yet",
+            ));
+        }
         self.preset();
         let dofs = self.asm.dofs();
         for (i, v) in dofs.vars.iter().enumerate() {

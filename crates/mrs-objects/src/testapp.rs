@@ -45,6 +45,49 @@ fn inflow(b: &mut Build) -> Obj {
     )))
 }
 
+/// `PReaction`: (test, c u^p).
+struct PowerReaction(Coupled, f64, f64);
+impl Weak for PowerReaction {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        Flux::source(q.val(self.0).pow(T::cst(self.2)) * self.1)
+    }
+}
+fn p_power_reaction() -> InputParameters {
+    none()
+        .def("coefficient", Ty::Real, 1.0, "Coefficient of the term")
+        .def("power", Ty::Real, 1.0, "Variable power")
+}
+fn power_reaction(b: &mut Build) -> Obj {
+    let (c, p) = (b.p.real("coefficient")?, b.p.real("power")?);
+    Ok(Box::new(PowerReaction(b.variable()?, c, p)))
+}
+
+/// `MassMatrix`: (test, rho u), which only counts in a matrix.
+struct Mass(Coupled, Prop);
+impl Weak for Mass {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>) -> Flux<T> {
+        Flux::source(q.val(self.0) * q.prop(self.1).val())
+    }
+}
+fn p_mass() -> InputParameters {
+    none()
+        .def(
+            "density",
+            Ty::Str,
+            1,
+            "The material property defining the density",
+        )
+        .set_default("matrix_only", "true")
+}
+fn mass(b: &mut Build) -> Obj {
+    if !b.p.is_set("matrix_tags") && !b.p.is_set("extra_matrix_tags") {
+        return Err(b
+            .p
+            .obj_err("One of 'matrix_tags' or 'extra_matrix_tags' must be provided"));
+    }
+    Ok(Box::new(Mass(b.variable()?, b.prop("density")?)))
+}
+
 /// `NanKernel`: diffusion that breaks at a given step.
 struct Breaking(Coupled, usize);
 impl Weak for Breaking {
@@ -648,6 +691,8 @@ const fn side(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) 
 
 pub(crate) const CLASSES: &[Class] = &[
     kernel("GaussContForcing", p_gauss, gauss),
+    kernel("PReaction", p_power_reaction, power_reaction),
+    kernel("MassMatrix", p_mass, mass),
     kernel("ADCoupledValueTest", p_coupled_value, coupled_value),
     kernel("ADFluxDivergence", p_flux_divergence, flux_divergence),
     kernel("ADCoupledConvection", p_convection, convection),

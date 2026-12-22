@@ -4,8 +4,9 @@
 
 //! Newton's method with an exact Jacobian and a backtracking line search.
 
+use crate::convergence::{Iterate, Tolerances, Verdict};
 use crate::{Exec, Problem};
-use mrs_assembly::Parts;
+use mrs_assembly::{Parts, Pick, State};
 use mrs_core::{Error, Result};
 use mrs_io::csv::scientific;
 use mrs_linalg::{Csr, Ilu0, Lu, gmres, gmres_with, norm};
@@ -54,15 +55,12 @@ pub struct PetscOptions {
 /// Tolerances, named after the executioner parameters of MOOSE.
 #[derive(Clone, Debug)]
 pub struct SolverOptions {
-    pub nl_rel_tol: f64,
-    pub nl_abs_tol: f64,
-    pub nl_max_its: usize,
-    pub nl_max_funcs: usize,
-    /// Converged when the update is shorter than this fraction of the solution.
-    pub nl_rel_step_tol: f64,
-    /// Diverged when the residual exceeds this multiple of the first one, or this value.
-    pub nl_div_tol: f64,
-    pub nl_abs_div_tol: f64,
+    pub nl: Tolerances,
+    /// The first residual is the one before boundary conditions and constraints change the
+    /// solution (`use_pre_SMO_residual`).
+    pub before: bool,
+    /// Tolerances set by options of PETSc, which the default criterion does not use.
+    pub snes: Vec<(String, f64)>,
     pub l_tol: f64,
     pub l_max_its: usize,
     pub l_abs_tol: f64,
@@ -73,10 +71,10 @@ pub struct SolverOptions {
     /// `solve_type = LINEAR`: one linear solve without convergence check.
     pub linear_problem: bool,
     pub jacobian_test: JacobianTest,
-    /// Takes at least one iteration (`-snes_force_iteration`).
-    pub force_iteration: bool,
     /// Says why a linear solve ended (`-ksp_converged_reason`).
     pub linear_reason: bool,
+    /// The same for the nonlinear solve (`-snes_converged_reason`).
+    pub nonlinear_reason: bool,
     /// Writes the first assembled system to this file, for comparison with MOOSE.
     pub dump_system: Option<std::path::PathBuf>,
     /// The Jacobian lumps the mass terms that ask for it. False where MOOSE applies the exact
@@ -86,17 +84,17 @@ pub struct SolverOptions {
     pub repeat_assembly: usize,
     /// False for `Problem/solve = false`.
     pub solve: bool,
+    /// Tag of the matrix that takes the place of the Jacobian; 0 for itself.
+    pub matrix: u8,
+    /// Leaves the residual zero, as a `TagTestProblem` may do.
+    pub no_residual: bool,
 }
 impl Default for SolverOptions {
     fn default() -> Self {
         Self {
-            nl_rel_tol: 1e-8,
-            nl_abs_tol: 1e-50,
-            nl_max_its: 50,
-            nl_max_funcs: 10000,
-            nl_rel_step_tol: 0.0,
-            nl_div_tol: 1e10,
-            nl_abs_div_tol: 1e50,
+            nl: Tolerances::default(),
+            before: false,
+            snes: Vec::new(),
             l_tol: 1e-5,
             l_max_its: 10000,
             l_abs_tol: 1e-50,
@@ -105,12 +103,14 @@ impl Default for SolverOptions {
             petsc: None,
             linear_problem: false,
             jacobian_test: JacobianTest::Off,
-            force_iteration: false,
             linear_reason: false,
+            nonlinear_reason: false,
             dump_system: None,
             lump: false,
             repeat_assembly: 0,
             solve: true,
+            matrix: 0,
+            no_residual: false,
         }
     }
 }
@@ -193,17 +193,17 @@ impl Problem {
             Some(j) => {
                 if whole {
                     let all = Parts { lump, ..Parts::ALL };
-                    self.asm.jacobian(&self.physics, &st, all, r, j)?;
+                    self.assemble(&st, all, r, j)?;
                     self.tie(r, Some(j), false)?;
                 } else {
                     let (mut p, mut k) = (vec![0.0; r.len()], self.matrix()?);
-                    (self.asm).jacobian(&self.physics, &st, Parts::STATIC, &mut p, &mut k)?;
+                    self.assemble(&st, Parts::STATIC, &mut p, &mut k)?;
                     self.tie(&mut p, Some(&mut k), false)?;
                     let time = Parts {
                         lump,
                         ..Parts::TIME
                     };
-                    self.asm.jacobian(&self.physics, &st, time, r, j)?;
+                    self.assemble(&st, time, r, j)?;
                     let w = sys.weight;
                     r.iter_mut().zip(&p).for_each(|(r, p)| *r += w * p);
                     j.val.iter_mut().zip(&k.val).for_each(|(a, b)| *a += w * b);
@@ -211,7 +211,14 @@ impl Problem {
                 old(r);
                 self.add_lumped(r, Some(j), false);
                 self.scale_rows(r, Some(j));
-                self.asm.nodal_bcs(&self.physics, &st, r, Some(j));
+                if self.separate() {
+                    self.asm.nodal_bcs(&self.physics, &st, r, None);
+                    let (ph, pick) = (&self.physics, Pick::Matrix(self.options.matrix));
+                    let mut rows = vec![0.0; r.len()];
+                    (self.asm).tagged_nodal_bcs(ph, &st, pick, &mut rows, Some(j));
+                } else {
+                    self.asm.nodal_bcs(&self.physics, &st, r, Some(j));
+                }
             }
             None => {
                 if whole {
@@ -230,7 +237,26 @@ impl Problem {
                 self.asm.nodal_bcs(&self.physics, &st, r, None);
             }
         }
+        if self.options.no_residual {
+            r.fill(0.0);
+        }
         self.check_functions()
+    }
+
+    /// The residual and the Jacobian do not consist of the same terms.
+    fn separate(&self) -> bool {
+        self.options.matrix != 0 || self.physics.uneven()
+    }
+
+    /// Residual and Jacobian of some terms.
+    fn assemble(&self, st: &State, parts: Parts, r: &mut [f64], j: &mut Csr) -> Result<()> {
+        if !self.separate() {
+            return self.asm.jacobian(&self.physics, st, parts, r, j);
+        }
+        let pick = Pick::Matrix(self.options.matrix);
+        let of = Parts { pick, ..parts };
+        self.asm.jacobian(&self.physics, st, of, r, j)?;
+        self.asm.residual(&self.physics, st, parts, r)
     }
 
     /// Adds the lumped time derivatives, or the absolute values of the summands.
@@ -273,6 +299,29 @@ impl Problem {
 
     /// Solves for the current time. `Ok(false)` means that the iteration did not converge.
     pub(crate) fn newton(&mut self, sys: &System) -> Result<bool> {
+        let done = self.iterate(sys)?;
+        if self.notes_tags() {
+            self.note_vectors()?;
+        }
+        // PETSc writes this itself
+        if self.options.nonlinear_reason && self.options.petsc.is_none() {
+            let n = self.nonlinear_its;
+            self.say(match done {
+                true => format!("Nonlinear solve converged due to CONVERGED_USER iterations {n}"),
+                false if n >= self.options.nl.max_its => {
+                    format!(
+                        "Nonlinear solve did not converge due to DIVERGED_MAX_IT iterations {n}"
+                    )
+                }
+                false => {
+                    format!("Nonlinear solve did not converge due to DIVERGED_USER iterations {n}")
+                }
+            });
+        }
+        Ok(done)
+    }
+
+    fn iterate(&mut self, sys: &System) -> Result<bool> {
         let n = self.fields.u.len();
         self.nonlinear_its = 0;
         self.linear_its = 0;
@@ -281,6 +330,17 @@ impl Problem {
             return Ok(true);
         }
         let opt = self.options.clone();
+        self.before = None;
+        if opt.before && !opt.linear_problem {
+            let mut r = vec![0.0; n];
+            self.evaluate(sys, &mut r, None)?;
+            let size = norm(&r);
+            self.say(format_args!(
+                " * Nonlinear |R| = {} (Before preset BCs, predictors, correctors, and constraints)",
+                scientific(size)
+            ));
+            self.before = Some(size);
+        }
         if let Some(o) = &opt.petsc {
             #[cfg(feature = "petsc")]
             return self.newton_petsc(sys, o);
@@ -302,15 +362,13 @@ impl Problem {
             return Ok(true);
         }
         self.evaluate(sys, &mut r, Some(&mut jac))?;
-        let r0 = norm(&r);
         if let Some(f) = self.options.dump_system.take() {
             self.dump(&f, &r, &jac)?;
         }
-        let mut rnorm = r0;
+        let mut rnorm = norm(&r);
         let dofs = self.asm.dofs();
         let perm = jac.rcm(dofs.n_dofs - dofs.n_local);
-        let nonlinear = self.aux.iter().any(|a| a.on.has(Exec::NONLINEAR))
-            || self.pps.iter().any(|p| p.on.has(Exec::NONLINEAR));
+        let nonlinear = self.scheduled(Exec::NONLINEAR);
         let across = self.physics.nonlocal || self.asm.couples_across(&self.physics);
         // residual evaluations, and the length of the last update
         let (mut evaluations, mut step) = (1, f64::INFINITY);
@@ -327,40 +385,34 @@ impl Problem {
                     return Ok(true);
                 }
             }
-            if self.fail_step {
-                return Ok(false);
+            let verdict = match opt.linear_problem {
+                true if self.fail_step => Verdict::Diverged,
+                true if rnorm == 0.0 => Verdict::Converged,
+                true => Verdict::Iterating,
+                false => self.judge(&Iterate {
+                    iteration: it,
+                    x: norm(&self.fields.u),
+                    step,
+                    residual: rnorm,
+                    evaluations,
+                })?,
+            };
+            match verdict {
+                Verdict::Converged => return Ok(true),
+                Verdict::Diverged => return Ok(false),
+                Verdict::Iterating if it >= opt.nl.max_its || !rnorm.is_finite() => {
+                    return Ok(false);
+                }
+                Verdict::Iterating => {}
             }
-            if !rnorm.is_finite() {
-                self.say("Failed to converge, residual norm is NaN");
-                return Ok(false);
-            }
-            let forced = opt.force_iteration && it == 0;
-            if (rnorm <= opt.nl_abs_tol || rnorm <= opt.nl_rel_tol * r0) && !forced || rnorm == 0.0
-            {
-                return Ok(true);
-            }
-            if evaluations >= opt.nl_max_funcs {
-                self.say("Exceeded maximum number of residual evaluations");
-                return Ok(false);
-            }
-            if step < opt.nl_rel_step_tol * norm(&self.fields.u) {
-                self.say("Converged due to small update length");
-                return Ok(true);
-            }
-            if opt.nl_div_tol > 0.0 && rnorm > r0 * opt.nl_div_tol
-                || opt.nl_abs_div_tol > 0.0 && rnorm > opt.nl_abs_div_tol
-            {
-                self.say("Diverged: the residual exceeds the divergence tolerance");
-                return Ok(false);
-            }
-            if it >= opt.nl_max_its {
-                return Ok(false);
-            }
+            // this many iterations are done whatever the residual is
+            let forced = self.nonlinear_criterion.is_some() || it < opt.nl.forced_its;
             if nonlinear {
                 // upstream runs these objects before each Jacobian, after its residual
                 self.execute(Exec::NONLINEAR)?;
                 self.evaluate(sys, &mut trial, Some(&mut jac))?;
             }
+            self.note_diagonals()?;
             let mut dx = r.clone();
             let solved = if across {
                 self.solve_across(sys, &jac, &perm, &mut dx)
@@ -393,7 +445,7 @@ impl Problem {
                 let umax = start.iter().fold(0.0f64, |m, x| m.max(x.abs()));
                 let dmax = dx.iter().fold(0.0f64, |m, x| m.max(x.abs()));
                 self.fields.u.copy_from_slice(&start);
-                if dmax <= 1e-12 * umax {
+                if dmax <= 1e-12 * umax && !forced {
                     self.update_dot(sys);
                     self.say("Converged: the update is at round-off level");
                     return Ok(true);

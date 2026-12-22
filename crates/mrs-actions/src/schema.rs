@@ -133,6 +133,7 @@ pub fn schema(class: &str) -> Option<InputParameters> {
         .or_else(|| mesh::schema(class))
         .or_else(|| crate::run::schema(class))
         .or_else(|| crate::control::schema(class))
+        .or_else(|| crate::convergence::schema(class))
 }
 
 /// Names of all ported classes, sorted.
@@ -143,12 +144,15 @@ pub fn ported_classes() -> Vec<&'static str> {
         .chain(crate::generators::CLASSES)
         .chain(crate::joining::CLASSES)
         .chain(crate::extruding::CLASSES)
-        .chain([crate::radiation::PATCHES])
+        .chain(crate::reshaping::CLASSES)
+        .chain(crate::quadrilateral::CLASSES)
+        .chain([crate::radiation::PATCHES, crate::spline::CLASS])
         .chain(crate::metadata::CLASSES)
         .collect();
     v.extend(crate::run::CLASSES);
     v.extend(crate::control::CLASSES);
     v.extend(crate::chain::CLASSES);
+    v.extend(crate::convergence::CLASSES);
     v.sort_unstable();
     v
 }

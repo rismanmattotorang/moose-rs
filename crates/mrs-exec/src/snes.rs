@@ -6,7 +6,7 @@
 //! so that iteration counts can be compared.
 
 use crate::solve::{Coupling, PetscOptions, System};
-use crate::{Exec, MassSolve, Problem};
+use crate::{Exec, MassSolve, Problem, convergence};
 use mrs_core::{Error, Result};
 use mrs_io::csv::scientific;
 use mrs_linalg::Csr;
@@ -24,7 +24,6 @@ struct Ordered<'a> {
     entries: Vec<usize>,
     /// Objects run before each Jacobian.
     before_jacobian: bool,
-    first: f64,
 }
 
 impl Ordered<'_> {
@@ -51,46 +50,25 @@ impl Nonlinear for Ordered<'_> {
         let mut sys = System::new(self.sys.dot);
         sys.weight = self.sys.matrix_weight.unwrap_or(self.sys.weight);
         (self.problem).evaluate(&sys, &mut self.r, Some(&mut self.jac))?;
+        self.problem.note_diagonals()?;
         (j.val.iter_mut().zip(&self.entries)).for_each(|(v, &k)| *v = self.jac.val[k]);
         Ok(())
     }
 
-    /// The test of `DefaultNonlinearConvergence`.
     fn judge(&mut self, i: Iterate) -> Result<Verdict> {
-        let p = &*self.problem;
-        let o = &p.options;
-        if i.iteration == 0 {
-            self.first = i.residual;
-        }
-        let r = i.residual;
-        if p.fail_step {
-            return Ok(Verdict::Diverged);
-        }
-        if i.iteration == 0 && o.force_iteration {
-            return Ok(Verdict::Iterating);
-        }
-        if r.is_nan() {
-            p.say("Failed to converge, residual norm is NaN");
-            return Ok(Verdict::Diverged);
-        }
-        if r < o.nl_abs_tol || r <= self.first * o.nl_rel_tol {
-            return Ok(Verdict::Converged);
-        }
-        if i.evaluations >= o.nl_max_funcs {
-            p.say("Exceeded maximum number of residual evaluations");
-            return Ok(Verdict::Diverged);
-        }
-        if i.step < o.nl_rel_step_tol * i.x {
-            p.say("Converged due to small update length");
-            return Ok(Verdict::Converged);
-        }
-        if o.nl_div_tol > 0.0 && r > self.first * o.nl_div_tol
-            || o.nl_abs_div_tol > 0.0 && r > o.nl_abs_div_tol
-        {
-            p.say("Diverged: the residual exceeds the divergence tolerance");
-            return Ok(Verdict::Diverged);
-        }
-        Ok(Verdict::Iterating)
+        self.problem.residual.clone_from(&self.r);
+        let verdict = self.problem.judge(&convergence::Iterate {
+            iteration: i.iteration,
+            x: i.x,
+            step: i.step,
+            residual: i.residual,
+            evaluations: i.evaluations,
+        })?;
+        Ok(match verdict {
+            convergence::Verdict::Iterating => Verdict::Iterating,
+            convergence::Verdict::Converged => Verdict::Converged,
+            convergence::Verdict::Diverged => Verdict::Diverged,
+        })
     }
 
     fn updated(&mut self, x: &[f64], step: &[f64], new: &mut [f64]) -> bool {
@@ -142,8 +120,8 @@ impl Problem {
             linear_tolerance: self.options.l_tol,
             linear_absolute_tolerance: self.options.l_abs_tol,
             linear_iterations: self.options.l_max_its,
-            iterations: self.options.nl_max_its,
-            evaluations: self.options.nl_max_funcs,
+            iterations: self.options.nl.max_its,
+            evaluations: self.options.nl.max_funcs,
             side: o.side,
             norm: o.norm,
         }
@@ -197,8 +175,7 @@ impl Problem {
         let (pattern, entries) = self.ordered(&jac, &from, &to, &o.coupling);
         let mut x: Vec<f64> = from.iter().map(|&d| self.fields.u[d as usize]).collect();
         let settings = self.settings(o);
-        let before_jacobian = self.aux.iter().any(|a| a.on.has(Exec::NONLINEAR))
-            || self.pps.iter().any(|p| p.on.has(Exec::NONLINEAR));
+        let before_jacobian = self.scheduled(Exec::NONLINEAR);
         let mut problem = Ordered {
             problem: self,
             sys,
@@ -207,7 +184,6 @@ impl Problem {
             jac,
             entries,
             before_jacobian,
-            first: 0.0,
         };
         let done = solve(&mut problem, pattern, &mut x, &settings)?;
         problem.set(&x);

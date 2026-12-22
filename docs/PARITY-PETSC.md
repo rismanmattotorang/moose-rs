@@ -8,43 +8,43 @@ MPI, optional libraries, or a test that did not pass.
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | actions | 11 | 0 | 11 | 0 | 22 |
-| auxkernels | 55 | 0 | 100 | 14 | 169 |
+| auxkernels | 56 | 0 | 99 | 14 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
 | bcs | 75 | 0 | 33 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
 | constraints | 38 | 0 | 10 | 1 | 49 |
 | controls | 54 | 0 | 16 | 36 | 106 |
-| convergence | 0 | 0 | 62 | 2 | 64 |
+| convergence | 44 | 0 | 19 | 1 | 64 |
 | coord_type | 4 | 0 | 1 | 0 | 5 |
 | dampers | 13 | 0 | 0 | 2 | 15 |
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
-| dirackernels | 24 | 0 | 9 | 2 | 35 |
-| executioners | 12 | 0 | 35 | 5 | 52 |
+| dirackernels | 25 | 0 | 8 | 2 | 35 |
+| executioners | 17 | 0 | 30 | 5 | 52 |
 | fixedbugs | 1 | 0 | 0 | 0 | 1 |
 | functions | 59 | 0 | 21 | 26 | 106 |
 | geomsearch | 11 | 1 | 64 | 4 | 80 |
 | globalparams | 1 | 0 | 2 | 0 | 3 |
 | ics | 38 | 0 | 18 | 5 | 61 |
-| interfacekernels | 31 | 0 | 17 | 6 | 54 |
+| interfacekernels | 35 | 0 | 13 | 6 | 54 |
 | interfaces | 1 | 0 | 51 | 7 | 59 |
-| kernels | 152 | 2 | 88 | 20 | 262 |
+| kernels | 153 | 2 | 87 | 20 | 262 |
 | materials | 124 | 0 | 125 | 17 | 266 |
 | mesh | 43 | 0 | 66 | 33 | 142 |
-| meshgenerators | 340 | 0 | 463 | 78 | 881 |
-| misc | 118 | 2 | 140 | 70 | 330 |
-| modules/heat_transfer | 144 | 2 | 117 | 48 | 311 |
+| meshgenerators | 417 | 0 | 386 | 78 | 881 |
+| misc | 123 | 2 | 135 | 70 | 330 |
+| modules/heat_transfer | 149 | 2 | 114 | 46 | 311 |
 | outputs | 105 | 0 | 137 | 52 | 294 |
 | parser | 18 | 0 | 20 | 4 | 42 |
 | postprocessors | 116 | 0 | 115 | 10 | 241 |
 | preconditioners | 5 | 0 | 24 | 9 | 38 |
-| problems | 8 | 0 | 40 | 61 | 109 |
+| problems | 25 | 0 | 23 | 61 | 109 |
 | quadrature | 1 | 0 | 9 | 0 | 10 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
 | restart | 23 | 0 | 14 | 26 | 63 |
 | restrictable | 1 | 0 | 18 | 0 | 19 |
 | scalar_kernels | 5 | 0 | 5 | 0 | 10 |
-| scaling | 7 | 0 | 12 | 0 | 19 |
-| tag | 1 | 0 | 29 | 1 | 31 |
+| scaling | 11 | 0 | 8 | 0 | 19 |
+| tag | 18 | 0 | 12 | 1 | 31 |
 | time_integrators | 73 | 1 | 21 | 5 | 100 |
 | time_steppers | 46 | 2 | 20 | 4 | 72 |
 | usability | 5 | 0 | 0 | 2 | 7 |
@@ -52,7 +52,7 @@ MPI, optional libraries, or a test that did not pass.
 | utils | 2 | 0 | 20 | 20 | 42 |
 | variables | 14 | 0 | 52 | 3 | 69 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1978** | **10** | **2188** | **631** | **4807** |
+| **Total** | **2159** | **10** | **2010** | **628** | **4807** |
 
 ## Known failures
 

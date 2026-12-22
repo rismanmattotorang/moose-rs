@@ -8,14 +8,14 @@ use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
     Coupling, Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, PetscOptions,
-    Rule, Scheme, SolverOptions, Steady, SteadyState, Stepper, Transient, latest, resolve,
+    Rule, Scheme, SolverOptions, Steady, Stepper, Transient, latest, resolve,
 };
 use mrs_hit::Node;
 use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 28] = [
+pub(crate) const CLASSES: [&str; 30] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -36,6 +36,8 @@ pub(crate) const CLASSES: [&str; 28] = [
     "SMP",
     "FDP",
     "FEProblem",
+    "TagTestProblem",
+    "ReferenceResidualProblem",
     "ControlOutput",
     crate::properties::OUTPUT,
     "Checkpoint",
@@ -65,6 +67,8 @@ pub(crate) struct Run {
     pub side_properties: bool,
     /// Runs auxiliary kernels and user objects twice to compare their results.
     pub check_aux_state: bool,
+    pub criteria: crate::convergence::Criteria,
+    pub verbose: bool,
 }
 
 const SOLVE: &str = "PJFNK JFNK NEWTON FD LINEAR";
@@ -101,38 +105,10 @@ fn petsc(p: InputParameters) -> InputParameters {
 
 fn solve_params() -> InputParameters {
     petsc(InputParameters::new())
-        .def("nl_rel_tol", Ty::Real, 1e-8, "Nonlinear Relative Tolerance")
-        .def(
-            "nl_abs_tol",
-            Ty::Real,
-            1e-50,
-            "Nonlinear Absolute Tolerance",
-        )
-        .def("nl_max_its", Ty::Uint, 50, "Max Nonlinear Iterations")
-        .def(
-            "nl_max_funcs",
-            Ty::Uint,
-            10000,
-            "Max Nonlinear solver function evaluations",
-        )
-        .def(
-            "nl_rel_step_tol",
-            Ty::Real,
-            0.0,
-            "Nonlinear Relative step Tolerance",
-        )
-        .def(
-            "nl_div_tol",
-            Ty::Real,
-            1e10,
-            "Nonlinear Relative Divergence Tolerance. A negative value disables this check.",
-        )
-        .def(
-            "nl_abs_div_tol",
-            Ty::Real,
-            1e50,
-            "Nonlinear Absolute Divergence Tolerance. A negative value disables this check.",
-        )
+        .plus(crate::convergence::nonlinear())
+        .opt("nonlinear_convergence", Ty::Strs, "Name of the Convergence object(s) to use to assess convergence of the nonlinear system(s) solve. If not provided, the default Convergence associated with the Problem will be constructed internally.")
+        .opt("multiapp_fixed_point_convergence", Ty::Str, "Name of the Convergence object to use to assess convergence of the MultiApp fixed point solve. If not provided, a default Convergence will be constructed internally from the executioner parameters.")
+        .def("use_pre_SMO_residual", Ty::Bool, false, "Compute the pre-SMO residual norm and use it in the relative convergence check.")
         .opt("automatic_scaling", Ty::Bool, "Whether to use automatic scaling for the variables.")
         .def("compute_scaling_once", Ty::Bools, 1, "Whether the scaling factors should only be computed once at the beginning of the simulation through an extra Jacobian evaluation. If this is set to false, then the scaling factors will be computed during an extra Jacobian evaluation at the beginning of every time step.")
         .def("off_diagonals_in_auto_scaling", Ty::Bools, 0, "Whether to consider off-diagonals when determining automatic scaling factors.")
@@ -144,10 +120,7 @@ fn solve_params() -> InputParameters {
         .def("l_max_its", Ty::Uint, 10000, "Max Linear Iterations")
         .def("l_abs_tol", Ty::Real, 1e-50, "Linear Absolute Tolerance")
         .ignored(&[
-            // libMesh does not pass it on to PETSc
-            "nl_abs_step_tol",
             "compute_initial_residual_before_preset_bcs",
-            "use_pre_SMO_residual",
             "residual_and_jacobian_together",
             "snesmf_reuse_base",
             "contact_line_search_ltol",
@@ -163,12 +136,9 @@ fn solve_params() -> InputParameters {
             "num_grids",
             "splitting",
             "restart_file_base",
-            "nonlinear_convergence",
-            "nl_forced_its",
             "skip_exception_check",
             "auto_preconditioning",
             "reuse_preconditioner",
-            "multiapp_fixed_point_convergence",
         ])
 }
 
@@ -419,6 +389,9 @@ fn problem() -> InputParameters {
             false,
             "Skip the check for a nonlinear system",
         )
+        .opt("extra_tag_vectors", Ty::Strs, "Extra vectors to add to the system that can be filled by objects which compute residuals and Jacobians (Kernels, BCs, etc.) by setting tags on them.")
+        .opt("extra_tag_matrices", Ty::Strs, "Extra matrices to add to the system that can be filled by objects which compute residuals and Jacobians (Kernels, BCs, etc.) by setting tags on them.")
+        .opt("extra_tag_solutions", Ty::Strs, "Extra solution vectors to add to the system that can be used by objects for coupling variable values stored in them.")
         .ignored(&[
             "error_on_jacobian_nonzero_reallocation",
             "use_hash_table_matrix_assembly",
@@ -437,9 +410,7 @@ fn problem() -> InputParameters {
             "fv_face_integrity_check",
         ])
         .unported(&[
-            "extra_tag_vectors",
-            "extra_tag_matrices",
-            "extra_tag_solutions",
+            "not_zeroed_tag_vectors",
             "coord_type",
             "rz_coord_axis",
             "block",
@@ -469,6 +440,18 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         "SMP" => smp(),
         "FDP" => smp().ignored(&["finite_difference_type", "implicit_geometric_coupling"]),
         "FEProblem" => problem(),
+        "TagTestProblem" => problem()
+            .opt(
+                "test_tag_vectors",
+                Ty::Strs,
+                "Vector tags we are going to test against",
+            )
+            .opt(
+                "test_tag_matrices",
+                Ty::Strs,
+                "Matrix tags we are going to test against",
+            ),
+        "ReferenceResidualProblem" => problem().plus(crate::convergence::reference()),
         "Exodus"
         | "CSV"
         | "Console"
@@ -557,12 +540,8 @@ fn transient_params() -> InputParameters {
             false,
             "Whether or not to check for steady state conditions",
         )
-        .def(
-            "steady_state_tolerance",
-            Ty::Real,
-            1e-8,
-            "Relative change per unit time regarded as steady",
-        )
+        .plus(crate::convergence::steady())
+        .opt("steady_state_convergence", Ty::Str, "Name of the Convergence object to use to assess whether the solution has reached a steady state. If not provided, a default Convergence will be constructed internally from the executioner parameters.")
         .def(
             "steady_state_start_time",
             Ty::Real,
@@ -596,18 +575,6 @@ fn transient_params() -> InputParameters {
             1e-12,
             "Tolerance for the final time and the sync times",
         )
-        .def(
-            "check_aux",
-            Ty::Bool,
-            false,
-            "Whether to check the auxiliary system for convergence to steady-state",
-        )
-        .def(
-            "normalize_solution_diff_norm_by_dt",
-            Ty::Bool,
-            true,
-            "Whether to divide the solution difference norm by dt",
-        )
         .ignored(&["use_multiapp_dt"])
         .unported(&[
             "n_startup_steps",
@@ -615,11 +582,10 @@ fn transient_params() -> InputParameters {
             "time_periods",
             "time_period_starts",
             "time_period_ends",
-            "steady_state_convergence",
         ])
 }
 
-pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
+pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> {
     let node = r.root.find("Executioner").ok_or_else(|| {
         Error::input("\"Executioner\" does not exist: the input has no [Executioner] block")
     })?;
@@ -632,14 +598,10 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         c => return Err(unknown_object(c, "Executioner", &node.loc)),
     };
     let p = r.block_of(&class, p, node, "Executioner")?;
+    let criteria = crate::convergence::read(r, &p, env)?;
     let mut solver = SolverOptions {
-        nl_rel_tol: p.real("nl_rel_tol")?,
-        nl_max_funcs: p.uint("nl_max_funcs")?,
-        nl_rel_step_tol: p.real("nl_rel_step_tol")?,
-        nl_div_tol: p.real("nl_div_tol")?,
-        nl_abs_div_tol: p.real("nl_abs_div_tol")?,
-        nl_abs_tol: p.real("nl_abs_tol")?,
-        nl_max_its: p.uint("nl_max_its")?,
+        nl: criteria.tolerances.clone(),
+        before: p.bool("use_pre_SMO_residual")?,
         l_tol: p.real("l_tol")?,
         l_max_its: p.uint("l_max_its")?,
         l_abs_tol: p.real("l_abs_tol")?,
@@ -766,15 +728,11 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             error_on_dtmin: p.bool("error_on_dtmin")?,
             tolerance: p.real("timestep_tolerance")?,
             sync_times: all_sync_times(r)?,
-            steady_state: if p.bool("steady_state_detection")? {
-                Some(SteadyState {
-                    tolerance: p.real("steady_state_tolerance")?,
-                    start: p.real("steady_state_start_time")?,
-                    aux: p.bool("check_aux")?,
-                    per_time: p.bool("normalize_solution_diff_norm_by_dt")?,
-                })
-            } else {
-                None
+            steady_state: match criteria.steady {
+                Some(k) if p.bool("steady_state_detection")? => {
+                    Some((k, p.real("steady_state_start_time")?))
+                }
+                _ => None,
             },
         }))
     };
@@ -815,13 +773,13 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
     let mut side_properties = true;
     let mut check_aux_state = false;
     if let Some(b) = r.root.find("Problem") {
-        if let Some(t) = b.str("type")
-            && t != "FEProblem"
-        {
-            return Err(unknown_object(&t, "Problem", &b.loc));
+        let class = b.str("type").unwrap_or_else(|| "FEProblem".into());
+        let p = (class.ends_with("Problem").then(|| schema(&class)).flatten())
+            .ok_or_else(|| unknown_object(&class, "Problem", &b.loc))?;
+        let p = r.block_of(&class, p, b, "Problem")?;
+        if class == "TagTestProblem" {
+            (solver.no_residual, solver.matrix) = tested(&p, &r.tags)?;
         }
-        let p = problem();
-        let p = r.block_of("FEProblem", p, b, "Problem")?;
         solver.solve = p.bool("solve")?;
         check_aux_state = p.bool("check_uo_aux_state")?;
         interfaces = p.bool("interface_kernel_integrity_check")?;
@@ -840,6 +798,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         ));
     }
     apply_petsc(&options.petsc, &mut solver)?;
+    overruled(&mut solver, env, criteria.by_tolerances);
     if options.by_petsc {
         // objects with automatic differentiation contribute to all columns
         if let Some(l @ ("contact" | "project")) = by_petsc.line_search.as_deref() {
@@ -864,7 +823,38 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         boundary_variables,
         side_properties,
         check_aux_state,
+        criteria,
+        verbose: p.bool("verbose")?,
     })
+}
+
+/// What a `TagTestProblem` solves with: whether the residual stays zero, and the matrix that
+/// takes the place of the Jacobian.
+fn tested(p: &InputParameters, tags: &mrs_objects::TagNames) -> Result<(bool, u8)> {
+    use mrs_objects::Tagged;
+    let missing = |t: &str| Error::input(format!("Tag {t} does not exist"));
+    let vectors = p.strs("test_tag_vectors");
+    for t in &vectors {
+        tags.vector(t).ok_or_else(|| missing(t))?;
+    }
+    let has = |t: &str| vectors.iter().any(|v| v.eq_ignore_ascii_case(t));
+    if has("residual") && !(has("nontime") && (has("time") || !tags.transient)) {
+        return Err(
+            Error::not_ported("a residual without some of its parts is not ported yet")
+                .at(p.loc_of("test_tag_vectors")),
+        );
+    }
+    let mut first = None;
+    for t in p.strs("test_tag_matrices") {
+        let Some(Tagged::Matrix(k)) = tags.matrix(&t) else {
+            return Err(missing(&t));
+        };
+        first = Some(first.map_or(k, |f: u8| f.min(k)));
+    }
+    let first = first.ok_or_else(|| {
+        Error::not_ported("a solve without a matrix is not ported yet").at(&p.loc)
+    })?;
+    Ok((!has("residual"), first))
 }
 
 /// Whether a block contains an object with automatic differentiation.
@@ -1050,6 +1040,43 @@ fn petsc_block(p: &InputParameters, s: &mut SolverOptions) -> Result<()> {
     apply_petsc(&all, s)
 }
 
+/// Options of PETSc with the parameters of the default criterion that replace them.
+const SNES: [(&str, &str); 5] = [
+    ("-snes_atol", "nl_abs_tol"),
+    ("-snes_rtol", "nl_rel_tol"),
+    ("-snes_stol", "nl_rel_step_tol"),
+    ("-snes_max_it", "nl_max_its"),
+    ("-snes_max_funcs", "nl_max_funcs"),
+];
+
+/// `DefaultNonlinearConvergence::checkPetscToleranceOverrides`
+fn overruled(s: &mut SolverOptions, env: &mut Env, by_tolerances: bool) {
+    let mut text = String::new();
+    for (option, param) in SNES {
+        let Some(&(_, v)) = s.snes.iter().find(|o| o.0 == option) else {
+            continue;
+        };
+        let used = match param {
+            "nl_abs_tol" => s.nl.abs_tol,
+            "nl_rel_tol" => s.nl.rel_tol,
+            "nl_rel_step_tol" => s.nl.rel_step_tol,
+            "nl_max_its" => s.nl.max_its as f64,
+            _ => s.nl.max_funcs as f64,
+        };
+        if v != used {
+            let [v, used] = [v, used].map(|v| mrs_io::csv::number(v, 6));
+            text.push_str(&format!("  {option} = {v} ({param} = {used})\n"));
+        }
+        if param == "nl_max_its" {
+            // PETSc stops by itself
+            s.nl.max_its = v as usize;
+        }
+    }
+    if by_tolerances && !text.is_empty() && s.solve && !s.linear_problem {
+        env.warnings.push(format!("The following PETSc SNES option(s) were set to a value different from what this Convergence object enforces. Because this object performs its own convergence check using its own cached tolerances, these PETSc-level settings have no effect:\n{text}"));
+    }
+}
+
 /// Options with an effect on results are applied. The others select or tune PETSc solvers;
 /// moose-rs solves the same linear systems to a tighter tolerance, so they have no effect.
 fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) -> Result<()> {
@@ -1069,12 +1096,14 @@ fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) -> R
                 ));
             }
             ("-ksp_converged_reason", _) => s.linear_reason = true,
-            ("-snes_force_iteration", _) => s.force_iteration = true,
+            ("-snes_converged_reason", _) => s.nonlinear_reason = true,
+            ("-snes_force_iteration", _) => s.nl.forced_its = s.nl.forced_its.max(1),
             ("-snes_type", "test") => s.jacobian_test = JacobianTest::Only,
             ("-snes_type", "ksponly") => ksp_only = true,
-            ("-snes_rtol", _) => s.nl_rel_tol = num.unwrap_or(s.nl_rel_tol),
-            ("-snes_atol", _) => s.nl_abs_tol = num.unwrap_or(s.nl_abs_tol),
-            ("-snes_max_it", _) => s.nl_max_its = v.parse().unwrap_or(s.nl_max_its),
+            (n, _) if num.is_some() && SNES.iter().any(|s| s.0 == n) => {
+                s.snes.retain(|o| o.0 != n);
+                s.snes.push((n.to_string(), num.unwrap_or(0.0)));
+            }
             _ => {}
         }
     }

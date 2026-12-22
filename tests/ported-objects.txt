@@ -135,6 +135,7 @@ AverageElementSize
 AverageNodalVariableValue
 AverageValueConstraint
 BDF2
+BSplineCurveGenerator
 BadStatefulMaterial
 BlockDeletionGenerator
 BlockToMeshConverterGenerator
@@ -148,6 +149,7 @@ BoundingValueElementDamper
 BoundingValueNodalDamper
 BreakBoundaryOnSubdomainGenerator
 BreakMeshByBlockGenerator
+BreakMeshByElementGenerator
 CSV
 CSVReader
 CSVReaderVectorPostprocessor
@@ -208,7 +210,9 @@ DGConvection
 DGDiffusion
 DGFunctionConvectionDirichletBC
 DGFunctionDiffusionDirichletBC
+DefaultNonlinearConvergence
 DefaultPostprocessorDiffusion
+DefaultSteadyStateConvergence
 DerivativeParsedMaterial
 DerivativeSumMaterial
 DifferencePostprocessor
@@ -250,6 +254,7 @@ EmptyVectorPostprocessor
 EqualValueBoundaryConstraint
 EqualValueEmbeddedConstraint
 EqualValueNodalConstraint
+ExamplePatchMeshGenerator
 Exodus
 ExplicitEuler
 ExplicitMidpoint
@@ -261,6 +266,8 @@ FDP
 FEProblem
 FileMesh
 FileMeshGenerator
+FillBetweenPointVectorsGenerator
+FillBetweenSidesetsGenerator
 FindValueOnLine
 FlipSidesetGenerator
 FuncCoefDiffusion
@@ -329,6 +336,7 @@ InterfaceDiffusion
 InterfaceReaction
 InterfacialSource
 IntersectionPointsAlongLine
+IterationCountConvergence
 IterationInfo
 JSON
 JouleHeatingHeatGeneratedAux
@@ -357,6 +365,7 @@ MMSDiffusion
 MTBC
 MTMaterial
 MassLumpedTimeDerivative
+MassMatrix
 MatBodyForce
 MatCoefDiffusion
 MatCoupledForce
@@ -379,6 +388,8 @@ MeshExtruderGenerator
 MeshGeneratorMesh
 MeshInfo
 MooseVariable
+MoveNodeGenerator
+MultiPostprocessorConvergence
 NanKernel
 NearestPointAverage
 NearestPointIntegralVariablePostprocessor
@@ -412,9 +423,12 @@ OneSideDiffusion
 OutputTestMaterial
 PIDChainControl
 PIDTransientControl
+PReaction
 ParsedAux
 ParsedChainControl
+ParsedConvergence
 ParsedCurveGenerator
+ParsedElementDeletionGenerator
 ParsedFunction
 ParsedGenerateNodeset
 ParsedGenerateSideset
@@ -448,10 +462,12 @@ PointValue
 PointValueSampler
 PolyLineMeshGenerator
 PostprocessorAux
+PostprocessorConvergence
 PostprocessorDirichletBC
 PostprocessorFunction
 PostprocessorNeumannBC
 PostprocessorSinkScalarKernel
+PostprocessorSteadyStateConvergence
 PropertyReadFile
 QuotientAux
 QuotientScalarAux
@@ -464,6 +480,8 @@ RealFunctionControl
 RealToBoolChainControl
 RealVectorFunctionControl
 Receiver
+ReferenceResidualConvergence
+ReferenceResidualProblem
 RenameBlockGenerator
 RenameBoundaryGenerator
 ReporterPointSource
@@ -477,6 +495,8 @@ ScalarL2Error
 ScalarLMKernel
 ScalarLagrangeMultiplier
 ScalarSolutionIC
+ScalarTagMatrixAux
+ScalarTagVectorAux
 ScalarVarBC
 ScalarVariable
 ScaleOldChainControl
@@ -492,6 +512,7 @@ SideDiffusiveFluxIntegral
 SideExtremeValue
 SideIntegralMaterialProperty
 SideIntegralVariablePostprocessor
+SideSetExtruderGenerator
 SideSetHeatTransferKernel
 SideSetHeatTransferMaterial
 SideSetsAroundSubdomainGenerator
@@ -528,7 +549,14 @@ StitchMeshGenerator
 SubdomainBoundingBoxGenerator
 SubdomainIDGenerator
 SubdomainPerElementGenerator
+SuppliedStatusConvergence
 SurfaceRadiationVectorPostprocessor
+TagMatrixAux
+TagTestProblem
+TagVectorArrayVariableAux
+TagVectorArrayVariableValueAux
+TagVectorAux
+TagVectorDofValueAux
 TemplateStateful
 TerminateChainControl
 Terminator
@@ -548,6 +576,7 @@ TimeExtremeValue
 TimePeriod
 TimePostprocessor
 TimestepSize
+TransfiniteMeshGenerator
 TransformGenerator
 Transient
 TrussHeatConduction

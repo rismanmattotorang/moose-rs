@@ -7,7 +7,9 @@
 use crate::generators::{
     self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
 };
-use crate::{Reader, extruding, graph, joining, metadata, radiation};
+use crate::{
+    Reader, extruding, graph, joining, metadata, quadrilateral, radiation, reshaping, spline,
+};
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
 use mrs_hit::Node;
@@ -380,6 +382,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .or_else(|| joining::schema(class))
             .or_else(|| extruding::schema(class))
             .or_else(|| radiation::schema(class))
+            .or_else(|| reshaping::schema(class))
+            .or_else(|| quadrilateral::schema(class))
+            .or_else(|| (class == spline::CLASS).then(spline::schema))
             .or_else(|| metadata::schema(class))?,
     };
     p.class = class.to_string();
@@ -595,7 +600,9 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
         let class = b.str("type").ok_or_else(|| {
             Error::input(format!("missing required parameter '{path}/type'")).at(&b.loc)
         })?;
-        ps.push(read(r, b, &class, &path)?);
+        let p = read(r, b, &class, &path)?;
+        reshaping::check(&p)?;
+        ps.push(p);
     }
     let names: Vec<_> = ps.iter().map(|p| (p.name.clone(), p.loc.clone())).collect();
     let find = |p: &InputParameters, param: &str, n: &str| {
@@ -609,9 +616,17 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
     let mut deps = Vec::new();
     for p in &ps {
         let mut on = Vec::new();
-        for param in ["input", "inputs", "extrusion_curve"]
-            .into_iter()
-            .filter(|n| p.declares(n))
+        for param in [
+            "input",
+            "inputs",
+            "extrusion_curve",
+            "start_mesh",
+            "end_mesh",
+            "input_mesh_1",
+            "input_mesh_2",
+        ]
+        .into_iter()
+        .filter(|n| p.declares(n))
         {
             for i in p.strs(param) {
                 on.push(find(p, param, &i)?);
@@ -619,7 +634,18 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
         }
         deps.push(on);
     }
-    let order = graph::order("MeshGenerator system", &names, &deps)?;
+    let order = graph::order("MeshGenerator system", &names, &deps).map_err(|e| {
+        let cycle = graph::cycle(&deps);
+        let list: Vec<&str> = cycle.iter().map(|&i| names[i].0.as_str()).collect();
+        let text = format!(
+            "Cyclic dependencies detected in mesh generation: {}",
+            list.join(" <- ")
+        );
+        match e.loc {
+            Some(loc) => Error::input(text).at(&loc),
+            None => Error::input(text),
+        }
+    })?;
     let is_used = |i: usize| deps.iter().any(|d| d.contains(&i));
     let finals: Vec<usize> = (0..ps.len()).filter(|&i| !is_used(i)).collect();
     let end = match last {
@@ -702,6 +728,15 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     }
     if joining::CLASSES.contains(&p.class.as_str()) {
         return joining::run(r, p, inputs);
+    }
+    if reshaping::CLASSES.contains(&p.class.as_str()) {
+        return reshaping::run(r, p, inputs);
+    }
+    if quadrilateral::CLASSES.contains(&p.class.as_str()) {
+        return quadrilateral::run(p);
+    }
+    if p.class == spline::CLASS {
+        return spline::run(p, inputs);
     }
     let mut inputs = inputs.into_iter();
     let mut m = inputs.next().unwrap_or_default();

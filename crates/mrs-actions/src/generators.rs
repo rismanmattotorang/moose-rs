@@ -505,20 +505,10 @@ pub(crate) fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<
                 }
             };
             let remove = p.option("operation")? == "REMOVE";
-            let mut gone: Vec<bool> = (m.subdomain.iter())
+            let gone = (m.subdomain.iter())
                 .map(|b| ids.contains(b) == remove)
                 .collect();
-            if p.bool("delete_exteriors")? {
-                for (&e, &of) in &m.parents {
-                    gone[e as usize] |= gone[of as usize];
-                }
-            }
-            if gone.iter().all(|&g| g) {
-                return Err(p.obj_err("no elements are left"));
-            }
-            let name = p.get("new_boundary").map(str::to_string);
-            let cut = name.as_deref().map(|n| (boundary_id(&m, n), n));
-            m = modify::delete_elements(&m, &gone, cut);
+            m = crate::reshaping::delete(p, &m, gone)?;
         }
         "BoundaryDeletionGenerator" => {
             let mut ids = Vec::new();
