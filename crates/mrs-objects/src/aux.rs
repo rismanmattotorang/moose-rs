@@ -247,6 +247,10 @@ impl Aux for MaterialReal {
         self.1 * q.prop(self.0) + self.2
     }
 }
+/// Writes one component of a material property.
+pub fn property_aux(offset: usize) -> Box<dyn Aux> {
+    Box::new(MaterialReal(Prop::At(offset), 1.0, 0.0))
+}
 fn p_material() -> InputParameters {
     none()
         .req("property", Ty::Str, "The material property name.")

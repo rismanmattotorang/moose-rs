@@ -37,6 +37,8 @@ pub(crate) struct Run {
     /// Quadrature order for volumes and for sides, when given.
     pub quadrature: (Option<usize>, Option<usize>),
     pub coverage: bool,
+    /// Runs auxiliary kernels and user objects twice to compare their results.
+    pub check_aux_state: bool,
 }
 
 const SOLVE: &str = "PJFNK JFNK NEWTON FD LINEAR";
@@ -198,6 +200,12 @@ fn problem() -> InputParameters {
             "Whether every block must have a material when one has",
         )
         .def(
+            "check_uo_aux_state",
+            Ty::Bool,
+            false,
+            "True to turn on a check that no state presents during the evaluation of user objects and aux kernels",
+        )
+        .def(
             "skip_nl_system_check",
             Ty::Bool,
             false,
@@ -210,7 +218,6 @@ fn problem() -> InputParameters {
             "boundary_restricted_node_integrity_check",
             "boundary_restricted_elem_integrity_check",
             "ignore_zeros_in_jacobian",
-            "check_uo_aux_state",
             "material_dependency_check",
             "allow_initial_conditions_with_restart",
             "fv_bcs_integrity_check",
@@ -447,7 +454,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             abort_on_solve_fail: p.bool("abort_on_solve_fail")?,
             error_on_dtmin: p.bool("error_on_dtmin")?,
             tolerance: p.real("timestep_tolerance")?,
-            sync_times: outputs_block(r)?.map_or(Ok(vec![]), |p| p.reals("sync_times"))?,
+            sync_times: all_sync_times(r)?,
             steady_state: if p.bool("steady_state_detection")? {
                 Some(SteadyState {
                     tolerance: p.real("steady_state_tolerance")?,
@@ -484,6 +491,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         }
     }
     let mut coverage = true;
+    let mut check_aux_state = false;
     if let Some(b) = r.root.find("Problem") {
         if let Some(t) = b.str("type")
             && t != "FEProblem"
@@ -493,6 +501,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         let p = problem();
         let p = r.block(p, b, "Problem")?;
         solver.solve = p.bool("solve")?;
+        check_aux_state = p.bool("check_uo_aux_state")?;
         coverage = match p.option("kernel_coverage_check")?.as_str() {
             "TRUE" | "ON" | "YES" => solver.solve,
             "FALSE" | "OFF" | "NO" | "SKIP_LIST" => false,
@@ -510,6 +519,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         solver,
         quadrature,
         coverage,
+        check_aux_state,
     })
 }
 
@@ -669,6 +679,12 @@ fn outputs_params() -> InputParameters {
             Ty::Str,
             "Common file base name to be utilized with all output objects",
         )
+        .def(
+            "min_simulation_time_interval",
+            Ty::Real,
+            0.0,
+            "The minimum simulation time between output steps",
+        )
         .opt("execute_on", Ty::Multi(EXEC), "When output occurs")
         .def(
             "time_step_interval",
@@ -687,8 +703,10 @@ fn outputs_params() -> InputParameters {
             Ty::Reals,
             "Times at which the output and solution is forced to occur",
         )
+        .only(&[("perf_graph", "false"), ("progress", "false")])
+        .def("print_automatic_aux_variable_creation", Ty::Bool, true, "Flag to print list of aux variables created for automatic output by MaterialOutputAction.")
+        .def("print_unsupported_prop_names", Ty::Bool, true, "Flag to print names of material properties that are not supported for automatic output by MaterialOutputAction.")
         .ignored(&[
-            "perf_graph",
             "print_linear_residuals",
             "print_nonlinear_residuals",
             "color",
@@ -700,7 +718,6 @@ fn outputs_params() -> InputParameters {
             "perf_graph_live_time_limit",
             "perf_graph_live_mem_limit",
             "solution_invalidity_history",
-            "progress",
         ])
         .unported(&[
             "nemesis",
@@ -717,7 +734,6 @@ fn outputs_params() -> InputParameters {
             "dofmap",
             "controls",
             "output_if_base_contains",
-            "min_simulation_time_interval",
             "append_date",
             "append_date_format",
             "perf_graph_json",
@@ -757,44 +773,95 @@ fn object_params(class: &str) -> InputParameters {
             Ty::Strs,
             "Control the output of scalar variables",
         )
-        .ignored(&["execute_system_information_on", "control_tags"])
-        .unported(&[
+        .opt(
             "start_time",
+            Ty::Real,
+            "Time at which this output object begins to operate",
+        )
+        .opt(
             "end_time",
+            Ty::Real,
+            "Time at which this output object stop operating",
+        )
+        .opt(
+            "start_step",
+            Ty::Uint,
+            "Time step at which this output object begins to operate",
+        )
+        .opt(
+            "end_step",
+            Ty::Uint,
+            "Time step at which this output object stop operating",
+        )
+        .def(
+            "min_simulation_time_interval",
+            Ty::Real,
+            0.0,
+            "The minimum simulation time between output steps",
+        )
+        .opt(
             "sync_times",
+            Ty::Reals,
+            "Times at which the output and solution is forced to occur",
+        )
+        .def(
             "sync_only",
+            Ty::Bool,
+            false,
+            "Only export results at sync times",
+        )
+        .def(
+            "append_object_name",
+            Ty::Bool,
+            true,
+            "Append the object's name to a file name that comes from the common 'file_base'",
+        )
+        .ignored(&[
+            "execute_system_information_on",
+            "control_tags",
+            "execute_input_on",
+        ])
+        .unported(&[
             "additional_execute_on",
             "file_base_suffix",
             "append_date",
             "output_if_base_contains",
             "refinements",
             "use_displaced",
-            "output_material_properties",
-            "show_material_properties",
             "elemental_as_nodal",
             "scalar_as_nodal",
             "output_linear",
             "output_nonlinear",
+            "output_limiting_function",
+            "sync_times_object",
             "execute_postprocessors_on",
             "execute_vector_postprocessors_on",
             "minimum_time_interval",
+            "sampling_blocks",
+            "serialize_sampling",
         ]);
     match class {
         "CSV" => p
             .def("precision", Ty::Uint, 14, "Set the output precision")
-            .ignored(&["sort_columns", "align", "create_final_symlink"])
+            .def("delimiter", Ty::Str, ",", "Assign the delimiter (default is ','")
+            .def("time_data", Ty::Bool, false, "When true and VecptorPostprocessor data exists, write a csv file containing the timestep and time information.")
+            .def("time_column", Ty::Bool, true, "Whether or not the 'time' column should be written for Postprocessor CSV files")
+            .def("create_latest_symlink", Ty::Bool, false, "Enable/disable the creation of a _LATEST symlink for vector postprocessor data.")
+            .def("create_final_symlink", Ty::Bool, false, "Enable/disable the creation of a _FINAL symlink for vector postprocessor data with 'execute_on' includes 'FINAL'.")
+            .ignored(&["sort_columns", "align"])
             .unported(&[
-                "delimiter",
-                "time_data",
-                "time_column",
                 "new_row_tolerance",
                 "new_row_detection_columns",
             ]),
-        "Exodus" => p.ignored(&[
+        "Exodus" => p
+            .def("output_material_properties", Ty::Bool, false, "Flag indicating if material properties should be output")
+            .opt("show_material_properties", Ty::Strs, "List of material properties that should be written to the output")
+            .def("overwrite", Ty::Bool, false, "When true the latest timestep will overwrite the existing file, so only a single timestep exists.")
+            .def("position", Ty::Point, "0 0 0", "Set a positional offset, this vector will get added to the nodal coordinates to move the domain.")
+            .ignored(&[
             "write_hdf5",
             "output_dimension",
             "sequence",
-            "overwrite",
             "discontinuous",
         ]),
         "Console" => p
@@ -840,6 +907,50 @@ fn outputs_block(r: &Reader) -> Result<Option<InputParameters>> {
         .transpose()
 }
 
+/// Times that any output object asks the time stepper to hit.
+fn all_sync_times(r: &Reader) -> Result<Vec<f64>> {
+    let Some(block) = r.root.find("Outputs") else {
+        return Ok(Vec::new());
+    };
+    let common = r.block(outputs_params(), block, "Outputs")?;
+    let mut all = common.reals("sync_times")?;
+    for s in r.active(block)? {
+        if let Some(t) = s.str("type") {
+            let path = format!("Outputs/{}", s.name());
+            if ["Exodus", "CSV", "Console"].contains(&t.as_str()) {
+                all.extend(r.block(object_params(&t), s, &path)?.reals("sync_times")?);
+            }
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    Ok(all)
+}
+
+/// Properties that the outputs ask of all materials, and what to print about their output.
+pub(crate) fn material_output(r: &Reader) -> Result<(Option<Vec<String>>, [bool; 2])> {
+    let Some(block) = r.root.find("Outputs") else {
+        return Ok((None, [true; 2]));
+    };
+    let common = r.block(outputs_params(), block, "Outputs")?;
+    let mut names = None;
+    for s in r.active(block)? {
+        if s.str("type").as_deref() == Some("Exodus") {
+            let path = format!("Outputs/{}", s.name());
+            let p = r.block(object_params("Exodus"), s, &path)?;
+            if p.bool("output_material_properties")? {
+                let v: &mut Vec<String> = names.get_or_insert_default();
+                v.extend(p.strs("show_material_properties"));
+            }
+        }
+    }
+    let print = [
+        common.bool("print_automatic_aux_variable_creation")?,
+        common.bool("print_unsupported_prop_names")?,
+    ];
+    Ok((names, print))
+}
+
 /// Output objects of the input file at `file`.
 pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
     let common = match outputs_block(r)? {
@@ -854,6 +965,9 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
         }
         if p.is_set("time_step_interval") {
             o.interval = p.uint("time_step_interval")?.max(1);
+        }
+        if p.is_set("sync_times") {
+            o.sync_times = p.reals("sync_times")?;
         }
         if p.is_set("show") {
             o.show = Some(p.strs("show"));
@@ -874,7 +988,9 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
         Ok(())
     };
     let given = common.get("file_base").map(|b| r.dir.join(b));
-    let mut out = Vec::new();
+    let mut out: Vec<Output> = Vec::new();
+    // outputs that use the common name, and have no answer to a clash
+    let mut shared: Vec<String> = Vec::new();
     for (name, format) in [("exodus", Format::Exodus), ("csv", Format::Csv)] {
         if common.bool(name)? {
             let base = given
@@ -882,6 +998,7 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
                 .unwrap_or_else(|| format!("{text}_out").into());
             let mut o = Output::new(name, format, base);
             set(&mut o, &common)?;
+            shared.push(name.to_string());
             out.push(o);
         }
     }
@@ -895,6 +1012,20 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
     if let Some(block) = block {
         for s in r.active(block)? {
             let path = format!("Outputs/{}", s.name());
+            if ["none", "all"].contains(&s.name()) {
+                return Err(Error::input(format!(
+                    "The name '{}' is a reserved name for output objects",
+                    s.name()
+                ))
+                .at(&s.loc));
+            }
+            if out.iter().any(|o| o.name == s.name()) {
+                return Err(Error::input(format!(
+                    "The output object named '{}' already exists.",
+                    s.name()
+                ))
+                .at(&s.loc));
+            }
             let class = s.str("type").ok_or_else(|| {
                 Error::input(format!("missing required parameter '{path}/type'")).at(&s.loc)
             })?;
@@ -910,24 +1041,94 @@ pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
             }
             let base = match p.get("file_base") {
                 Some(b) if p.is_set("file_base") => r.dir.join(b),
-                _ => given
-                    .clone()
-                    .unwrap_or_else(|| format!("{text}_{}", s.name()).into()),
+                _ => match &given {
+                    Some(g)
+                        if !p.is_set("append_object_name") || !p.bool("append_object_name")? =>
+                    {
+                        if !p.is_set("append_object_name") {
+                            shared.push(s.name().to_string());
+                        }
+                        g.clone()
+                    }
+                    Some(g) => format!("{}_{}", g.display(), s.name()).into(),
+                    None => format!("{text}_{}", s.name()).into(),
+                },
             };
+            if format == Format::Exodus && p.is_set("execute_on") && exec_flags(&p)? == Exec(0) {
+                return Err(p.obj_err("The current settings results in only the input file and no variables being output to the Exodus file, this is not supported."));
+            }
             let mut o = Output::new(s.name(), format, base);
             set(&mut o, &common)?;
             set(&mut o, &p)?;
+            o.times = (
+                p.opt_real("start_time")?.unwrap_or(f64::NEG_INFINITY),
+                p.opt_real("end_time")?.unwrap_or(f64::INFINITY),
+            );
+            if p.is_set("start_step") {
+                o.steps.0 = p.uint("start_step")?;
+            }
+            if p.is_set("end_step") {
+                o.steps.1 = p.uint("end_step")?;
+            }
+            if p.is_set("min_simulation_time_interval") {
+                o.least_interval = p.real("min_simulation_time_interval")?;
+            }
+            o.sync_only = p.bool("sync_only")?;
+            if format == Format::Exodus {
+                o.overwrite = p.bool("overwrite")?;
+                o.position = p.point("position")?;
+            }
             if format == Format::Console {
                 o.max_rows = p.uint("max_rows")?;
             }
             if format == Format::Csv {
                 o.precision = p.uint("precision")?;
+                o.delimiter = p.get("delimiter").unwrap_or(",").to_string();
+                o.time_data = p.bool("time_data")?;
+                o.time_column = p.bool("time_column")?;
+                o.links = [
+                    p.bool("create_latest_symlink")?,
+                    p.bool("create_final_symlink")?,
+                ];
                 if o.precision > 100 {
                     return Err(p.err("precision", "more than 100 digits"));
                 }
             }
             out.push(o);
         }
+    }
+    for o in out.iter().filter(|o| o.format != Format::Console) {
+        if o.on.has(Exec::LINEAR) || o.on.has(Exec::NONLINEAR) {
+            return Err(Error::not_ported(format!(
+                "output of '{}' at every linear or nonlinear iteration is not ported yet",
+                o.name
+            )));
+        }
+    }
+    for (i, o) in out
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.format != Format::Console)
+    {
+        let Some(other) = out[..i]
+            .iter()
+            .find(|p| p.format == o.format && p.base == o.base)
+        else {
+            continue;
+        };
+        let file = o.path();
+        let file = file.file_name().unwrap_or_default().to_string_lossy();
+        let common = given.is_some() && [o, other].iter().any(|o| shared.contains(&o.name));
+        return Err(Error::input(if common {
+            format!(
+                "The output object '{}' would write to the file '{file}', which is also used by another output object, because both fall back to the common 'file_base' set in the [Outputs] block. MOOSE will not silently rename an output to resolve this collision.",
+                o.name
+            )
+        } else {
+            format!(
+                "An output file with the name, {file}, already exists. If both outputs fall back to a common 'file_base' set in the [Outputs] block, give one of them its own distinct 'file_base' or set 'append_object_name = true' on it to avoid this collision."
+            )
+        }));
     }
     for o in &out {
         if let Some(d) = o.base.parent().filter(|d| !d.as_os_str().is_empty()) {

@@ -323,13 +323,21 @@ impl Exodus {
                 m.boundary_names.insert(s.id as i32, s.name.clone());
             }
         }
+        // sides 1 and 2 of a shell are its faces, its edges follow
+        let faces: Vec<u32> = (self.blocks.iter())
+            .flat_map(|b| {
+                let shell = b.elem_type.to_ascii_uppercase().starts_with("SHELL");
+                std::iter::repeat_n(if shell { 2 } else { 0 }, b.n_elems())
+            })
+            .collect();
         for s in &self.side_sets {
             let sides = s
                 .sides
                 .iter()
                 .map(|&(e, k)| {
                     let t = m.types[e as usize];
-                    match side_map(t).get(k as usize) {
+                    let edge = k.checked_sub(faces[e as usize]);
+                    match edge.and_then(|k| side_map(t).get(k as usize)) {
                         Some(&l) if (l as usize) < t.n_sides() => Ok((e, l)),
                         _ => Err(Error::io(format!(
                             "side set {}: element {} has no side {}",

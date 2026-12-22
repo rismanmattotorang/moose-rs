@@ -6,6 +6,7 @@
 
 use crate::{ElemType, Mesh};
 use mrs_core::{Error, Result};
+use std::collections::HashMap;
 
 /// Extents and element counts of a structured mesh.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +47,41 @@ pub fn generate(b: &Box3, t: ElemType) -> Result<Mesh> {
     rectilinear(b.dim, &ticks, t)
 }
 
+/// Splits every 27-node cell into 24 tetrahedra, four on each face, that meet in its centre.
+fn tetrahedra(hexes: &Mesh) -> Mesh {
+    let mut m = Mesh::new(3);
+    let mut of: HashMap<(u32, u8), i32> = HashMap::new();
+    for (&id, sides) in &hexes.side_sets {
+        of.extend(sides.iter().map(|&s| (s, id)));
+    }
+    let mut new = vec![u32::MAX; hexes.nodes.len()];
+    for e in 0..hexes.n_elems() {
+        let apex = hexes.elem(e)[26];
+        for s in 0..6u8 {
+            let face = hexes.side_nodes(e, s as usize);
+            for k in 0..4 {
+                let old = [face[k], face[8], face[(k + 1) % 4], apex];
+                let nodes = old.map(|n| {
+                    let to = &mut new[n as usize];
+                    if *to == u32::MAX {
+                        *to = m.nodes.len() as u32;
+                        m.nodes.push(hexes.nodes[n as usize]);
+                    }
+                    *to
+                });
+                if let Some(&id) = of.get(&(e as u32, s)) {
+                    let at = (m.n_elems() as u32, 0);
+                    m.side_sets.entry(id).or_default().push(at);
+                }
+                m.add_elem(ElemType::Tet4, &nodes, 0);
+            }
+        }
+    }
+    m.boundary_names.clone_from(&hexes.boundary_names);
+    m.node_sets_from_side_sets();
+    m
+}
+
 /// Mesh on the tensor product of `ticks`; the entries beyond `dim` are ignored.
 pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mesh> {
     if t.dim() != dim {
@@ -54,9 +90,12 @@ pub fn rectilinear(dim: usize, ticks: &[Vec<f64>; 3], t: ElemType) -> Result<Mes
         )));
     }
     if matches!(t, ElemType::Tet4 | ElemType::Tet10) {
-        return Err(Error::not_ported(format!(
-            "generated meshes of {t:?} elements are not yet ported (Phase 2)"
-        )));
+        let m = tetrahedra(&rectilinear(dim, ticks, ElemType::Hex27)?);
+        return Ok(if t == ElemType::Tet10 {
+            crate::second_order(&m)
+        } else {
+            m
+        });
     }
     let n: [usize; 3] = std::array::from_fn(|d| if d < dim { ticks[d].len() - 1 } else { 0 });
     let total = n[..dim].iter().try_fold(1usize, |a, &b| a.checked_mul(b));

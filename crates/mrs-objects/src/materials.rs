@@ -4,7 +4,7 @@
 
 //! Materials, ported from `framework/src/materials`.
 
-use crate::build::{Base, Build, Builder, Class};
+use crate::build::{Base, Build, Builder, Class, Functor};
 use crate::functions::FunctionRef;
 use crate::{Coupled, Ctx, Material, MaterialObj, PpRef, Prop, Qp};
 use mrs_ad::Scalar;
@@ -93,24 +93,139 @@ fn functions(b: &mut Build) -> R {
     Ok(Box::new(Functions(f)))
 }
 
-/// `ParsedMaterial`, `ADParsedMaterial`: an expression of variables, properties, constants and
-/// postprocessors.
+/// `ParsedMaterial`, `DerivativeParsedMaterial` and AD versions: an expression of variables,
+/// properties, constants, postprocessors and functors, and its derivatives.
 struct ParsedMaterial {
-    expr: Expr,
-    vars: Vec<Coupled>,
+    /// The value and the derivatives, in declaration order.
+    exprs: Vec<Expr>,
+    /// Variables, and the distance they keep from 0 and 1.
+    vars: Vec<(Coupled, Option<f64>)>,
     props: Vec<Prop>,
     pps: Vec<PpRef>,
+    extra: Vec<Extra>,
+    functors: Vec<Functor>,
+    /// Derivatives of `props`.
+    slopes: Vec<Prop>,
+}
+#[derive(Clone, Copy)]
+enum Extra {
+    Coordinate(usize),
+    Time,
+    StepSize,
 }
 impl Material for ParsedMaterial {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]) {
-        let args: Vec<T> = self
-            .vars
-            .iter()
-            .map(|&v| q.val(v))
-            .chain(self.props.iter().map(|&p| q.prop(p)))
-            .chain(self.pps.iter().map(|p| T::cst(p.get(c))))
-            .collect();
-        out[0] = self.expr.eval(&args);
+        let mut args: Vec<T> = Vec::with_capacity(16);
+        args.extend(self.vars.iter().map(|&(v, tol)| {
+            let x = q.val(v);
+            match tol {
+                Some(t) if x.val() < t => T::cst(t),
+                Some(t) if x.val() > 1.0 - t => T::cst(1.0 - t),
+                _ => x,
+            }
+        }));
+        args.extend(self.props.iter().map(|&p| q.prop(p)));
+        args.extend(self.pps.iter().map(|p| T::cst(p.get(c))));
+        args.extend(self.extra.iter().map(|e| {
+            T::cst(match *e {
+                Extra::Coordinate(k) => q.p[k],
+                Extra::Time => c.t,
+                Extra::StepSize => c.dt,
+            })
+        }));
+        args.extend(self.functors.iter().map(|f| f.value(c, q)));
+        args.extend(self.slopes.iter().map(|&p| q.prop(p)));
+        for (o, e) in out.iter_mut().zip(&self.exprs) {
+            *o = e.eval(&args);
+        }
+    }
+}
+/// `DerivativeMaterialPropertyNameInterface::derivativePropertyName`.
+pub(crate) fn derivative_name(base: &str, by: &[String]) -> String {
+    let mut by = by.to_vec();
+    by.sort();
+    let power = |n: usize| {
+        if n > 1 {
+            format!("^{n}")
+        } else {
+            String::new()
+        }
+    };
+    let mut name = format!("d{}{base}/", power(by.len()));
+    for group in by.chunk_by(|a, b| a == b) {
+        name += &format!("d{}{}", group[0], power(group.len()));
+    }
+    name
+}
+
+/// A property named in `material_property_names`: `F`, `a:=F(c,d)`, `D[F(c),c]`, `Old[F]`.
+#[derive(Clone)]
+struct Described {
+    symbol: String,
+    base: String,
+    depends: Vec<String>,
+    by: Vec<String>,
+    age: Option<usize>,
+}
+impl Described {
+    fn parse(text: &str) -> Option<Self> {
+        let list = |s: &str| -> Vec<String> {
+            let parts = s.split(',').map(str::trim).filter(|s| !s.is_empty());
+            parts.map(String::from).collect()
+        };
+        let (symbol, rest) = match text.rsplit_once(":=") {
+            Some((n, r)) => (Some(n.to_string()), r),
+            None => (None, text),
+        };
+        let function = |s: &str| -> Option<(String, Vec<String>)> {
+            match (s.find('('), s.rfind(')')) {
+                (None, None) => Some((s.to_string(), Vec::new())),
+                (Some(a), Some(b)) if a < b => Some((s[..a].to_string(), list(&s[a + 1..b]))),
+                _ => None,
+            }
+        };
+        let (mut by, mut age) = (Vec::new(), None);
+        let (base, depends) = match (rest.find('['), rest.rfind(']')) {
+            (None, None) => function(rest)?,
+            (Some(a), Some(b)) if a < b => {
+                let inner = &rest[a + 1..b];
+                match &rest[..a] {
+                    "Old" => {
+                        age = Some(0);
+                        (inner.to_string(), Vec::new())
+                    }
+                    "Older" => {
+                        age = Some(1);
+                        (inner.to_string(), Vec::new())
+                    }
+                    "D" => {
+                        let end = inner.rfind(')').map(|k| k + 1);
+                        let end = end.or(inner.find(',')).unwrap_or(inner.len());
+                        by = list(&inner[end..]);
+                        function(inner[..end].trim())?
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            symbol: symbol.unwrap_or_else(|| base.clone()),
+            base,
+            depends,
+            by,
+            age,
+        })
+    }
+    fn depends_on(&self, v: &String) -> bool {
+        self.depends.contains(v) || self.by.contains(v)
+    }
+    fn property(&self) -> String {
+        if self.by.is_empty() {
+            self.base.clone()
+        } else {
+            derivative_name(&self.base, &self.by)
+        }
     }
 }
 fn p_parsed() -> InputParameters {
@@ -156,50 +271,196 @@ fn p_parsed() -> InputParameters {
             "enable_ad_cache",
             "enable_auto_optimize",
             "disable_fpoptimizer",
-            "evalerror_behavior",
             "epsilon",
         ])
-        .unported(&[
-            "tol_names",
-            "tol_values",
-            "functor_names",
-            "functor_symbols",
-            "extra_symbols",
-            "f_name",
-            "args",
-            "function",
-            "output_properties",
-        ])
+        .only(&[("evalerror_behavior", "nan")])
+        .opt("tol_names", Ty::Strs, "Vector of variable names to be protected from being 0 or 1 within a tolerance (needed for log(c) and log(1-c) terms)")
+        .opt("tol_values", Ty::Reals, "Vector of tolerance values for the variables in tol_names")
+        .opt("functor_names", Ty::Strs, "Functors to use in the parsed expression")
+        .opt("functor_symbols", Ty::Strs, "Symbolic name to use for each functor in 'functor_names' in the parsed expression.")
+        .opt("extra_symbols", Ty::Multi("x y z t dt"), "Special symbols, like point coordinates, time, and timestep size.")
+        .def("error_on_missing_material_properties", Ty::Bool, true, "Throw an error if any explicitly requested non-derivative material property does not exist.")
+        .unported(&["f_name", "args", "function"])
+}
+fn p_derivative() -> InputParameters {
+    p_parsed()
+        .def(
+            "derivative_order",
+            Ty::Uint,
+            3,
+            "Maximum order of derivatives taken",
+        )
+        .opt(
+            "additional_derivative_symbols",
+            Ty::Strs,
+            "A list of additional (non-variable) symbols (such as material property or postprocessor names) to take derivatives w.r.t.",
+        )
 }
 fn parsed(b: &mut Build) -> R {
+    parsed_with(b, 0, false)
+}
+fn derivative(b: &mut Build) -> R {
+    let order = b.p.uint("derivative_order")?;
+    parsed_with(b, order, false)
+}
+fn ad_derivative(b: &mut Build) -> R {
+    let order = b.p.uint("derivative_order")?;
+    parsed_with(b, order, true)
+}
+/// `ad` declares derivatives that vanish too, as upstream.
+fn parsed_with(b: &mut Build, order: usize, ad: bool) -> R {
     let mut names = b.p.strs("coupled_variables");
-    let vars = b.coupled_list("coupled_variables")?;
-    let prop_names = b.p.strs("material_property_names");
-    if let Some(n) = prop_names.iter().find(|n| n.contains(['(', ':', '['])) {
-        return Err(mrs_core::Error::not_ported(format!(
-            "'{n}': derivative and aliased property names are not ported yet"
-        ))
-        .at(b.p.loc_of("material_property_names")));
+    let n_vars = names.len();
+    if (1..n_vars).any(|i| names[..i].contains(&names[i])) {
+        return Err(b
+            .p
+            .obj_err("A nonlinear variable can only be coupled in once."));
     }
-    let props = prop_names
-        .iter()
-        .map(|n| b.prop_named(n))
-        .collect::<Result<_>>()?;
+    let (tn, tv) = (b.p.strs("tol_names"), b.p.reals("tol_values")?);
+    if tn.len() != tv.len() {
+        return Err(b
+            .p
+            .obj_err("The parameter vectors tol_names and tol_values must have equal length."));
+    }
+    let tol = |n: &String| tn.iter().position(|t| t == n).map(|k| tv[k]);
+    let vars = b.coupled_list("coupled_variables")?;
+    let vars = vars.into_iter().zip(names.iter().map(tol)).collect();
+    let error = b.p.bool("error_on_missing_material_properties")?;
+    let mut described = Vec::new();
+    for text in b.p.strs("material_property_names") {
+        let d = Described::parse(&text).ok_or_else(|| {
+            let t = format_args!("Malformed material_properties expression '{text}'");
+            b.p.err("material_property_names", t)
+        })?;
+        described.push(d);
+    }
+    let mut props = Vec::new();
+    for d in &described {
+        props.push(match d.age {
+            Some(age) => b.prop_past(&d.base, age)?,
+            None if d.by.is_empty() && error => b.prop_named(&d.property())?,
+            None => b.prop_or_zero(&d.property())?,
+        });
+        names.push(d.symbol.clone());
+    }
     let pp_names = b.p.strs("postprocessor_names");
     let pps = pp_names
         .iter()
         .map(|n| b.pp_named("postprocessor_names", n))
         .collect::<Result<_>>()?;
-    names.extend(prop_names);
     names.extend(pp_names);
-    let expr = expression(b, "expression", &names)?;
+    let mut extra = Vec::new();
+    for e in b.p.strs("extra_symbols") {
+        let e = e.to_ascii_lowercase();
+        extra.push(match e.as_str() {
+            "x" => Extra::Coordinate(0),
+            "y" => Extra::Coordinate(1),
+            "z" => Extra::Coordinate(2),
+            "t" => Extra::Time,
+            _ => Extra::StepSize,
+        });
+        names.push(e);
+    }
+    let functor_names = b.p.strs("functor_names");
+    let symbols = b.p.strs("functor_symbols");
+    if !symbols.is_empty() && symbols.len() != functor_names.len() {
+        return Err(b.p.obj_err("The parameter vector functor_symbols must be of same length as functor_names, if not empty."));
+    }
+    let functors = (functor_names.iter())
+        .map(|n| b.functor_named("functor_names", n))
+        .collect::<Result<_>>()?;
+    names.extend(if symbols.is_empty() {
+        functor_names
+    } else {
+        symbols
+    });
+
+    // what derivatives are taken by: the variables, and symbols the user adds
+    let mut by: Vec<usize> = (0..n_vars).collect();
+    if order > 0 {
+        let more = b.p.strs("additional_derivative_symbols");
+        for (i, n) in more.iter().enumerate() {
+            let fail = |t: String| Err(b.p.err("additional_derivative_symbols", t));
+            match names.iter().position(|m| m == n) {
+                None => return fail(format!("Invalid symbol name '{n}'.")),
+                Some(k) if k < n_vars => {
+                    return fail(format!(
+                        "Symbol name '{n}' is a coupled variable. Derivatives w.r.t. coupled variables are always taken and they must not be specified again."
+                    ));
+                }
+                Some(_) if more[..i].contains(n) => {
+                    return fail(format!("Symbol name '{n}' was given more than once."));
+                }
+                Some(k) => by.push(k),
+            }
+        }
+    }
+    // the derivatives of the properties, which other materials may give: a symbol for each
+    let mut slopes = Vec::new();
+    // (symbol, variable) -> symbol of the derivative
+    let mut rules: Vec<(usize, usize, usize)> = Vec::new();
+    let mut level: Vec<(usize, usize, Described)> = Vec::new();
+    for (k, d) in described.iter().enumerate() {
+        level.push((n_vars + k, 0, d.clone()));
+    }
+    for _ in 0..order {
+        let mut next = Vec::new();
+        for (symbol, from, d) in &level {
+            for (at, &v) in by.iter().enumerate().skip(*from) {
+                if d.age.is_some() || !d.depends_on(&names[v]) {
+                    continue;
+                }
+                let mut d = d.clone();
+                d.by.push(names[v].clone());
+                slopes.push(b.prop_or_zero(&d.property())?);
+                rules.push((*symbol, v, names.len()));
+                next.push((names.len(), at, d));
+                let n = rules.len();
+                names.push(format!("matpropautoderiv{}", n - 1));
+            }
+        }
+        level = next;
+    }
+
+    let text = b.p.str("expression")?;
+    let expr = expression(b, "expression", &names).map_err(|e| {
+        let text = format!("Invalid parsed material function \"{text}\"; {}", e.message);
+        mrs_core::Error { message: text, ..e }
+    })?;
     let name = b.p.str("property_name")?;
     b.declare(&name, 1)?;
+    let mut exprs = vec![expr.clone()];
+    let mut todo: Vec<(Expr, usize, Vec<String>)> = vec![(expr, 0, Vec::new())];
+    while let Some((e, from, path)) = todo.pop() {
+        if path.len() == order {
+            continue;
+        }
+        for (at, &v) in by.iter().enumerate().skip(from) {
+            let rule = |s: usize| {
+                let r = rules.iter().find(|r| r.0 == s && r.1 == v);
+                r.map(|r| r.2)
+            };
+            let d = e.derivative(v, &rule).ok_or_else(|| {
+                b.p.obj_err("the derivatives of this expression are too long")
+            })?;
+            if d.constant() == Some(0.0) && !ad {
+                continue;
+            }
+            let mut path = path.clone();
+            path.push(names[v].clone());
+            b.declare(&derivative_name(&name, &path), 1)?;
+            exprs.push(d.clone());
+            todo.push((d, at, path));
+        }
+    }
     Ok(Box::new(ParsedMaterial {
-        expr,
+        exprs,
         vars,
         props,
         pps,
+        extra,
+        functors,
+        slopes,
     }))
 }
 
@@ -267,4 +528,6 @@ pub(crate) const CLASSES: &[Class] = &[
     m("ADGenericFunctionMaterial", p_generic, functions),
     m("ParsedMaterial", p_parsed, parsed),
     m("ADParsedMaterial", p_parsed, parsed),
+    m("DerivativeParsedMaterial", p_derivative, derivative),
+    m("ADDerivativeParsedMaterial", p_derivative, ad_derivative),
 ];

@@ -81,9 +81,9 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **462 tests pass unchanged** in eight framework directories, 9 fail for listed reasons, 845 stop with "not ported" and 210 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **787 tests pass unchanged** in twelve framework directories, 9 fail for listed reasons, 1,209 stop with "not ported" and 319 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Agrees with the original program | MOOSE, built on the same machine, passes every test that moose-rs passes. Over the 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
-| Knows MOOSE's parameters | 267 ported classes, 4,034 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 372 ported classes, 6,059 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |

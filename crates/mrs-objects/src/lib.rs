@@ -17,17 +17,25 @@ mod fields;
 mod functions;
 mod ics;
 mod kernels;
+mod layered;
 mod materials;
+mod matlib;
 mod postprocessors;
 mod scalars;
 mod testapp;
+mod trace;
+mod user;
+mod vectors;
 
+pub use aux::property_aux;
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Field, Props, common_params, find_class, registry,
+    Base, Build, Builder, Class, EXEC, Env, Field, Kind, MaterialInfo, Props, common_params,
+    find_class, registry,
 };
 pub use functions::{Constant, Function, FunctionRef, inline_function};
 pub use ics::Ic;
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
+pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 
 use mrs_ad::{Dual, Scalar};
 use mrs_mesh::Point;
@@ -46,6 +54,10 @@ pub struct Ctx<'a> {
     pub pps_initial: &'a [f64],
     /// Values of the scalar unknowns and of the scalar auxiliary variables.
     pub scalars: [&'a [f64]; 2],
+    /// Results of the user objects, by slot; empty for postprocessors.
+    pub held: &'a [Held],
+    /// Node or centre of the element at which an auxiliary kernel is evaluated.
+    pub place: Point,
 }
 
 /// A field variable at a point.
@@ -76,6 +88,8 @@ pub struct Qp<'a, T> {
     pub props: &'a [T],
     /// Time derivatives of the gradients of the unknowns; empty unless an object asked for them.
     pub grad_dots: &'a [[T; 3]],
+    /// Properties at the end of the previous step and of the one before, for [`Prop::Past`].
+    pub past: [&'a [f64]; 2],
 }
 
 impl<T: Scalar> Qp<'_, T> {
@@ -116,6 +130,7 @@ impl<T: Scalar> Qp<'_, T> {
     pub fn prop(&self, p: Prop) -> T {
         match p {
             Prop::At(i) => self.props[i],
+            Prop::Past(age, i) => T::cst(self.past[age][i]),
             Prop::Const(v) => T::cst(v),
         }
     }
@@ -126,6 +141,8 @@ impl<T: Scalar> Qp<'_, T> {
 pub enum Prop {
     /// Offset into the property array of a point.
     At(usize),
+    /// Value one (0) or two (1) steps ago, and its place among the remembered properties.
+    Past(usize, usize),
     Const(f64),
 }
 
@@ -169,6 +186,10 @@ pub trait Weak: Send + Sync {
 /// A material, written generically. `out` holds its properties in declaration order.
 pub trait Material: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]);
+    /// `initQpStatefulProperties`: the values from which remembered properties start.
+    fn init(&self, c: &Ctx, q: &Qp<f64>, out: &mut [f64]) {
+        self.eval(c, q, out);
+    }
 }
 
 /// A nodal boundary condition: the residual row that replaces the assembled one.
@@ -197,6 +218,8 @@ pub struct QpBatch<T> {
     pub aux: Vec<VarQp<f64>>,
     pub props: Vec<T>,
     pub grad_dots: Vec<[T; 3]>,
+    pub n_past: usize,
+    pub past: [Vec<f64>; 2],
 }
 
 impl<T: Scalar> QpBatch<T> {
@@ -232,6 +255,7 @@ impl<T: Scalar> QpBatch<T> {
             } else {
                 &self.grad_dots[q * self.n_vars..(q + 1) * self.n_vars]
             },
+            past: [0, 1].map(|k| &self.past[k][q * self.n_past..(q + 1) * self.n_past]),
         }
     }
 }
@@ -252,6 +276,7 @@ macro_rules! object_safe {
         /// Object-safe face of [`Material`].
         pub trait MaterialObj: Send + Sync {
             $(fn $m(&self, c: &Ctx, b: &mut QpBatch<$t>, offsets: &[usize]);)*
+            fn start(&self, c: &Ctx, b: &mut QpBatch<f64>, offsets: &[usize]);
         }
         impl<M: Material> MaterialObj for M {
             $(fn $m(&self, c: &Ctx, b: &mut QpBatch<$t>, offsets: &[usize]) {
@@ -263,6 +288,15 @@ macro_rules! object_safe {
                     }
                 }
             })*
+            fn start(&self, c: &Ctx, b: &mut QpBatch<f64>, offsets: &[usize]) {
+                let mut out = vec![0.0; offsets.len()];
+                for q in 0..b.len() {
+                    self.init(c, &b.at(q), &mut out);
+                    for (&o, &v) in offsets.iter().zip(&out) {
+                        b.props[q * b.n_props + o] = v;
+                    }
+                }
+            }
         }
         /// Object-safe face of [`Nodal`].
         pub trait NodalObj: Send + Sync {
@@ -278,7 +312,7 @@ macro_rules! object_safe {
             }
         }
         /// Scalar types the objects are instantiated for.
-        pub trait Datum: Scalar {
+        pub trait Datum: Scalar + 'static {
             fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]);
             fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]);
             fn nodal(n: &dyn NodalObj, c: &Ctx, q: &Qp<Self>) -> Self;

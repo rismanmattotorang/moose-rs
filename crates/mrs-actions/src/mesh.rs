@@ -438,6 +438,10 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
                 format_args!("You must supply the same number of {of} ids and names parameters"),
             ));
         }
+        if let Some(k) = (1..n.len()).find(|&k| n[..k].contains(&n[k])) {
+            let text = format_args!("The following dynamic {of} name is not unique: {}", n[k]);
+            return Err(p.err(names, text));
+        }
         Ok(i.into_iter().map(|i| i as i32).zip(n).collect())
     };
     m.block_names

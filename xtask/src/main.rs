@@ -1,5 +1,6 @@
 //! Development tasks: corpus index, bundle planner, registry scan, parity, oracle build.
 
+mod bench;
 mod corpus;
 mod parity;
 mod plan;
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         ["parity", "system", dirs @ ..] => system::compare(dirs),
         ["parity", reports @ ..] => parity::track(reports),
         ["plan", rest @ ..] => plan::plan(rest),
+        ["bench", rest @ ..] => bench::bench(rest),
         ["oracle", "build", stages @ ..] => {
             run(std::process::Command::new(root().join("scripts/oracle-build.sh")).args(stages))
         }
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
                  parity schema UP OURS   compare `moose_test-opt --json` with `moose-rs --json`\n\
                  parity system DIR..     compare residuals and Jacobians with the reference build\n\
                  plan [--top N]          rank the next port bundles\n\
+                 bench [RUNS]            time the assembly and whole runs against the reference build\n\
                  oracle build [stage..]  build the pinned upstream MOOSE into ./oracle"
             );
             return ExitCode::from(2);

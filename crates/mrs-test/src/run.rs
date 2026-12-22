@@ -506,7 +506,7 @@ fn case(c: &Case, dir: &Path, cfg: &Config) -> (Outcome, Option<f64>) {
 }
 
 fn outputs(c: &Case) -> Vec<String> {
-    ["exodiff", "csvdiff", "check_files"]
+    ["exodiff", "csvdiff", "check_files", "check_not_exists"]
         .iter()
         .flat_map(|k| c.list(k))
         .collect()
@@ -682,8 +682,16 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
                     return Err(format!("file '{f}' was not written"));
                 }
             }
-            if c.get("check_not_exists").is_some() || c.get("file_expect_out").is_some() {
-                return Err("this kind of file check is not supported by this runner".into());
+            if let Some(f) = (c.list("check_not_exists").iter()).find(|f| dir.join(f).is_file()) {
+                return Err(format!("file '{f}' was written"));
+            }
+            if let Some(pattern) = c.get("file_expect_out") {
+                for f in c.list("check_files") {
+                    let text = std::fs::read_to_string(dir.join(&f)).map_err(|e| e.to_string())?;
+                    if !search(pattern, &text)? {
+                        return Err(format!("'{pattern}' missing in file '{f}'"));
+                    }
+                }
             }
         }
         "PetscJacobianTester" => {

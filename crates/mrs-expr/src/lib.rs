@@ -9,6 +9,8 @@
 //! (requirement N-05). Evaluating with dual numbers gives exact derivatives.
 #![forbid(unsafe_code)]
 
+mod derivative;
+
 use mrs_ad::Scalar;
 use std::collections::HashMap;
 

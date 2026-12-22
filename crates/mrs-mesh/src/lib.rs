@@ -76,6 +76,20 @@ impl Mesh {
         }
         c
     }
+    /// Number of every node after libMesh's renumbering, which counts nodes in the order in which
+    /// the elements name them.
+    pub fn renumbered_nodes(&self) -> Vec<u32> {
+        let mut to = vec![u32::MAX; self.n_nodes()];
+        let mut next = 0;
+        let alone = 0..self.n_nodes() as u32;
+        for n in self.conn.iter().copied().chain(alone) {
+            if to[n as usize] == u32::MAX {
+                to[n as usize] = next;
+                next += 1;
+            }
+        }
+        to
+    }
     /// Subdomain ids present in the mesh, ascending.
     pub fn blocks(&self) -> Vec<i32> {
         let mut b = self.subdomain.clone();

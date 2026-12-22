@@ -11,13 +11,14 @@ mod initial;
 mod output;
 mod solve;
 mod transient;
+mod world;
 
 pub use output::{Format, Output};
 pub use solve::{JacobianTest, Linear, SolverOptions};
 pub use transient::{Executioner, Scheme, Steady, SteadyState, Stepper, Transient};
 
 use mrs_assembly::{Assembler, Physics, State};
-use mrs_objects::{Aux, Coupled, Ctx, Ic, Postprocessor};
+use mrs_objects::{Aux, Coupled, Ctx, Held, Ic, Postprocessor};
 
 /// Set of execution flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -48,6 +49,20 @@ impl Exec {
             ))
         })
     }
+    /// Name of the first flag of the set.
+    pub fn first_name(self) -> &'static str {
+        const NAMES: [&str; 6] = [
+            "INITIAL",
+            "TIMESTEP_BEGIN",
+            "LINEAR",
+            "NONLINEAR",
+            "TIMESTEP_END",
+            "FINAL",
+        ];
+        NAMES
+            .get(self.0.trailing_zeros() as usize)
+            .unwrap_or(&"NONE")
+    }
     pub fn has(self, o: Self) -> bool {
         self.0 & o.0 != 0
     }
@@ -74,6 +89,13 @@ pub struct PpTerm {
     pub pps: Vec<usize>,
     /// Names of the outputs it is written to; empty for all.
     pub outputs: Vec<String>,
+    /// Order among independent objects.
+    pub group: i64,
+    /// Runs before (`true`) or after the auxiliary kernels, whatever reads it.
+    pub before_aux: Option<bool>,
+    /// Its columns are written to files, one for the whole run if they hold its history.
+    pub vector: bool,
+    pub history: bool,
 }
 
 pub struct IcTerm {
@@ -104,6 +126,11 @@ pub struct Fields {
     pub pps_initial: Vec<f64>,
     /// Memory of the postprocessors that keep some.
     pub memory: Vec<[f64; 2]>,
+    /// Results of the user objects, by slot.
+    pub held: Vec<Held>,
+    /// Remembered material properties, and their present values.
+    pub history: Option<mrs_assembly::History>,
+    pub remembered: Vec<f64>,
     /// Time steps whose solve failed.
     pub failures: usize,
     /// First scalar unknown and first scalar auxiliary unknown.
@@ -128,6 +155,13 @@ pub struct Problem {
     pub fields: Fields,
     /// Prints solver progress.
     pub console: bool,
+    /// Warnings during the run are errors.
+    pub error_on_warning: bool,
+    /// Runs auxiliary kernels and user objects twice to find those that depend on their past.
+    pub check_aux_state: bool,
+    /// A user object asked to end the run, or to repeat the step.
+    pub(crate) end_run: bool,
+    pub(crate) fail_step: bool,
     pub nonlinear_its: usize,
     pub linear_its: usize,
     /// Residual norm at every nonlinear iteration of the last solve.
@@ -183,6 +217,10 @@ impl Problem {
                 ..Fields::default()
             },
             console: true,
+            error_on_warning: false,
+            check_aux_state: false,
+            end_run: false,
+            fail_step: false,
             nonlinear_its: 0,
             linear_its: 0,
             history: Vec::new(),
@@ -199,8 +237,15 @@ impl Problem {
 }
 
 impl Fields {
-    /// Moves the postprocessor values one step back.
-    pub(crate) fn keep_pps(&mut self) {
+    pub(crate) fn keep_past_properties(&mut self) {
+        if let Some(h) = &mut self.history {
+            h.past.swap(0, 1);
+            h.past[0].clone_from(&self.remembered);
+        }
+    }
+    /// Moves the values of postprocessors and material properties one step back.
+    pub(crate) fn keep_past(&mut self) {
+        self.keep_past_properties();
         self.pps_older.clone_from(&self.pps_old);
         self.pps_old.clone_from(&self.pps);
     }
@@ -217,6 +262,8 @@ impl Fields {
                 self.u.get(self.scalars[0]..).unwrap_or(&[]),
                 self.aux.get(self.scalars[1]..).unwrap_or(&[]),
             ],
+            held: &self.held,
+            place: [0.0; 3],
         }
     }
     pub fn state(&self) -> State<'_> {
@@ -227,6 +274,7 @@ impl Fields {
             dudot: self.dudot,
             aux: &self.aux,
             aux_dot: &self.aux_dot,
+            history: self.history.as_ref(),
         }
     }
 }

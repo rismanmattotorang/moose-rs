@@ -101,8 +101,8 @@ pub(crate) fn variable() -> InputParameters {
             Ty::Reals,
             "Specifies a scaling factor to apply to this variable",
         )
+        .opt("outputs", Ty::Strs, "Vector of output names where you would like to restrict the output of variables(s) associated with this object")
         .ignored(&[
-            "outputs",
             "use_dual",
             "implicit",
             "eigen",

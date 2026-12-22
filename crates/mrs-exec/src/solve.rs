@@ -55,6 +55,8 @@ pub struct SolverOptions {
     pub linear_reason: bool,
     /// Writes the first assembled system to this file, for comparison with MOOSE.
     pub dump_system: Option<std::path::PathBuf>,
+    /// For measurements: assembles residual and Jacobian this many times instead of solving.
+    pub repeat_assembly: usize,
     /// False for `Problem/solve = false`.
     pub solve: bool,
 }
@@ -77,6 +79,7 @@ impl Default for SolverOptions {
             force_iteration: false,
             linear_reason: false,
             dump_system: None,
+            repeat_assembly: 0,
             solve: true,
         }
     }
@@ -199,6 +202,13 @@ impl Problem {
         self.fields.u = u;
         let mut jac = self.asm.matrix();
         let (mut r, mut trial) = (vec![0.0; n], vec![0.0; n]);
+        if opt.repeat_assembly > 0 {
+            for _ in 0..opt.repeat_assembly {
+                self.evaluate(sys, &mut trial, None)?;
+                self.evaluate(sys, &mut r, Some(&mut jac))?;
+            }
+            return Ok(true);
+        }
         self.evaluate(sys, &mut r, Some(&mut jac))?;
         let r0 = norm(&r);
         if let Some(f) = self.options.dump_system.take() {
@@ -222,6 +232,9 @@ impl Problem {
                 if opt.jacobian_test == JacobianTest::Only {
                     return Ok(true);
                 }
+            }
+            if self.fail_step {
+                return Ok(false);
             }
             if !rnorm.is_finite() {
                 self.say("Failed to converge, residual norm is NaN");

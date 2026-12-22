@@ -6,6 +6,7 @@
 
 use crate::functions::{Constant, FunctionRef, inline_function};
 use crate::postprocessors::{Postprocessor, PpRef};
+use crate::user::{Column, SpatialRef};
 use crate::{Aux, Coupled, Ctx, Ic, MaterialObj, NodalObj, Prop, Qp, WeakObj};
 use mrs_ad::Scalar;
 use mrs_core::{Error, Result};
@@ -27,6 +28,8 @@ pub enum Base {
     ScalarKernel,
     ScalarIc,
     AuxScalarKernel,
+    UserObject,
+    VectorPostprocessor,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -42,6 +45,8 @@ impl Base {
             Self::ScalarKernel => "ScalarKernel",
             Self::ScalarIc => "ScalarInitialCondition",
             Self::AuxScalarKernel => "AuxScalarKernel",
+            Self::UserObject => "UserObject",
+            Self::VectorPostprocessor => "VectorPostprocessor",
         }
     }
 }
@@ -72,7 +77,54 @@ impl Field {
 pub struct Props {
     /// name -> (offset, number of components)
     pub slots: BTreeMap<String, (usize, usize)>,
+    /// Types of the declared properties.
+    pub kinds: BTreeMap<String, Kind>,
     pub n: usize,
+}
+
+/// Type of a material property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Real,
+    Vector,
+    /// A list of numbers; `false` if its size is not known to others before the run.
+    List(bool),
+    /// 3 x 3 components
+    Tensor,
+    /// 3 x 3 x 3 x 3 components
+    Tensor4,
+    /// Six components of a symmetric tensor
+    Sym,
+    /// 6 x 6 components
+    Sym4,
+    Other,
+}
+impl Kind {
+    /// Endings of the names under which the components are written, in storage order; `None`
+    /// for a type that is not written.
+    pub fn suffixes(self, size: usize) -> Option<Vec<String>> {
+        let digits = |n: usize, base: usize| {
+            let of = |mut k: usize| {
+                let mut s = Vec::new();
+                for _ in 0..n {
+                    s.push(char::from(b'0' + (k % base) as u8));
+                    k /= base;
+                }
+                format!("_{}", s.iter().rev().collect::<String>())
+            };
+            (0..base.pow(n as u32)).map(of).collect()
+        };
+        Some(match self {
+            Self::Real => vec![String::new()],
+            Self::Vector => ["_x", "_y", "_z"].map(String::from).to_vec(),
+            Self::List(true) => (0..size).map(|k| format!("_{k}")).collect(),
+            Self::Tensor => digits(2, 3),
+            Self::Tensor4 => digits(4, 3),
+            Self::Sym => digits(1, 6),
+            Self::Sym4 => digits(2, 6),
+            Self::List(false) | Self::Other => return None,
+        })
+    }
 }
 
 impl Props {
@@ -95,6 +147,8 @@ impl Props {
 pub struct Env {
     pub solution: Vec<String>,
     pub aux: Vec<String>,
+    /// Whether the unknowns and the auxiliary variables are nodal.
+    pub nodal: [Vec<bool>; 2],
     /// Vector and array variables: their kind and components, in order.
     pub fields: BTreeMap<String, (Field, Vec<Coupled>)>,
     /// Some object reads the time derivative of a gradient.
@@ -104,7 +158,16 @@ pub struct Env {
     pub functions: BTreeMap<String, FunctionRef>,
     /// Postprocessor names; the position is the slot of the value.
     pub postprocessors: Vec<String>,
+    /// Names of the user objects and vector postprocessors, whose slots follow, and whether they
+    /// are vector postprocessors.
+    pub users: Vec<(String, bool)>,
+    /// Uses of a user object as a quantity over space: its slot, and the error if it is none.
+    pub spatial_uses: Vec<(usize, Error)>,
+    /// Material objects by name.
+    pub materials: BTreeMap<String, MaterialInfo>,
     pub props: Props,
+    /// Offsets of the properties whose earlier values some object reads.
+    pub remembered: Vec<usize>,
     /// Warnings, and uses of deprecated input.
     pub warnings: Vec<String>,
     pub deprecated: Vec<String>,
@@ -112,6 +175,14 @@ pub struct Env {
     pub dim: usize,
     /// Directory of the input file, for relative data files.
     pub dir: std::path::PathBuf,
+}
+
+/// What other objects may ask about a material.
+#[derive(Clone, Debug, Default)]
+pub struct MaterialInfo {
+    pub properties: Vec<String>,
+    pub blocks: Vec<i32>,
+    pub boundary: bool,
 }
 
 /// A coefficient as MOOSE's functors allow it: function, field or property.
@@ -138,6 +209,10 @@ pub struct Build<'a> {
     pub comp: usize,
     /// Properties this object reads.
     pub used: Vec<String>,
+    /// Properties it reads at earlier steps, which does not order the materials.
+    pub recalled: Vec<String>,
+    /// Properties it reads as zero where they do not exist; also listed in `used`.
+    pub optional: Vec<String>,
     /// Properties this object declares, with the storage offset of every component.
     pub declared: Vec<String>,
     pub offsets: Vec<usize>,
@@ -145,6 +220,10 @@ pub struct Build<'a> {
     pub pps: Vec<usize>,
     /// Terms the object adds to the rows of other variables.
     pub extra: Vec<(Coupled, Box<dyn WeakObj>)>,
+    /// The user object defines a quantity over space.
+    pub gives_spatial: bool,
+    /// Parameter whose postprocessors should run whenever the object does.
+    pub also_on: Option<&'static str>,
 }
 
 impl<'a> Build<'a> {
@@ -154,10 +233,14 @@ impl<'a> Build<'a> {
             env,
             comp: 0,
             used: vec![],
+            recalled: vec![],
+            optional: vec![],
             declared: vec![],
             offsets: vec![],
             pps: vec![],
             extra: vec![],
+            gives_spatial: false,
+            also_on: None,
         }
     }
 
@@ -345,20 +428,22 @@ impl<'a> Build<'a> {
 
     /// A quantity given by a number, function, variable, expression or material property.
     pub fn functor(&mut self, param: &str) -> Result<Functor> {
-        let name = self.p.str(param)?;
-        if let Some(f) = self.env.functions.get(&name) {
+        self.functor_named(param, &self.p.str(param)?)
+    }
+    pub fn functor_named(&mut self, param: &str, name: &str) -> Result<Functor> {
+        if let Some(f) = self.env.functions.get(name) {
             return Ok(Functor::Function(f.clone()));
         }
-        if let Some(v) = self.lookup_var(&name) {
+        if let Some(v) = self.lookup_var(name) {
             return Ok(Functor::Field(v));
         }
         if let Ok(v) = name.parse() {
             return Ok(Functor::Field(Coupled::Const(v)));
         }
-        if self.env.props.slots.contains_key(&name) {
-            return Ok(Functor::Prop(self.prop_named(&name)?));
+        if self.env.props.slots.contains_key(name) {
+            return Ok(Functor::Prop(self.prop_named(name)?));
         }
-        self.function_named(param, &name).map(Functor::Function)
+        self.function_named(param, name).map(Functor::Function)
     }
     /// Offset of the first component of a property this object reads.
     pub fn prop_slot(&mut self, name: &str, size: usize) -> Result<usize> {
@@ -376,11 +461,47 @@ impl<'a> Build<'a> {
             Err(_) => self.prop_slot(name, 1).map(Prop::At),
         }
     }
+    /// A property that is zero where it does not exist.
+    pub fn prop_or_zero(&mut self, name: &str) -> Result<Prop> {
+        if !self.used.iter().any(|u| u == name) {
+            self.optional.push(name.to_string());
+        }
+        self.prop_named(name)
+    }
+    /// Value of a scalar property one (0) or two (1) steps ago.
+    pub fn prop_past(&mut self, name: &str, age: usize) -> Result<Prop> {
+        if let Ok(v) = name.parse() {
+            return Ok(Prop::Const(v));
+        }
+        let slot = self.env.props.slot(name, 1);
+        let slot = slot.map_err(|e| e.at(&self.p.loc))?;
+        self.recalled.push(name.to_string());
+        let all = &mut self.env.remembered;
+        let k = all.iter().position(|&o| o == slot).unwrap_or_else(|| {
+            all.push(slot);
+            all.len() - 1
+        });
+        Ok(Prop::Past(age, k))
+    }
+    /// Properties that must exist where the object is.
+    pub fn required(&self) -> Vec<String> {
+        let needed = |u: &&String| !self.optional.contains(u);
+        let used = self.used.iter().filter(needed);
+        used.chain(&self.recalled).cloned().collect()
+    }
     /// A scalar property given by name or number.
     pub fn prop(&mut self, param: &str) -> Result<Prop> {
         self.prop_named(&self.p.str(param)?)
     }
     pub fn declare(&mut self, name: &str, size: usize) -> Result<()> {
+        let kind = match size {
+            1 => Kind::Real,
+            3 => Kind::Vector,
+            _ => Kind::Other,
+        };
+        self.declare_as(name, kind, size)
+    }
+    pub fn declare_as(&mut self, name: &str, kind: Kind, size: usize) -> Result<()> {
         if self.declared.iter().any(|d| d == name) {
             return Err(self.p.obj_err(format_args!(
                 "The following material property is declared twice: {name}"
@@ -391,6 +512,7 @@ impl<'a> Build<'a> {
             .props
             .slot(name, size)
             .map_err(|e| e.at(&self.p.loc))?;
+        self.env.props.kinds.insert(name.to_string(), kind);
         self.declared.push(name.to_string());
         self.offsets.extend(s..s + size);
         Ok(())
@@ -408,6 +530,58 @@ impl<'a> Build<'a> {
                 format_args!("A Postprocessor with the name \"{name}\" was not found"),
             )
         })
+    }
+    fn user_slot(&mut self, name: &str) -> Option<(usize, bool)> {
+        let i = self.env.users.iter().position(|u| u.0 == name)?;
+        let slot = self.env.postprocessors.len() + i;
+        self.pps.push(slot);
+        Some((slot, self.env.users[i].1))
+    }
+    /// Slot of a vector postprocessor.
+    pub fn vpp_named(&mut self, param: &str, name: &str) -> Result<usize> {
+        match self.user_slot(name) {
+            Some((slot, true)) => Ok(slot),
+            _ => Err(self.p.err(
+                param,
+                format_args!("A VectorPostprocessor with the name \"{name}\" was not found."),
+            )),
+        }
+    }
+    pub fn vpp(&mut self, param: &str) -> Result<usize> {
+        self.vpp_named(param, &self.p.str(param)?)
+    }
+    /// A column of the vector postprocessor given by `param`.
+    pub fn column_named(&mut self, param: &str, column: &str) -> Result<Column> {
+        Ok(Column {
+            slot: self.vpp(param)?,
+            object: self.p.str(param)?,
+            name: column.to_string(),
+        })
+    }
+    pub fn column(&mut self, param: &str, column: &str) -> Result<Column> {
+        self.column_named(param, &self.p.str(column)?)
+    }
+    /// A user object that defines a quantity over space.
+    pub fn spatial(&mut self, param: &str) -> Result<SpatialRef> {
+        let name = self.p.str(param)?;
+        let Some((slot, _)) = self.user_slot(&name) else {
+            return Err(self.p.err(
+                param,
+                format_args!("The requested UserObject with the name \"{name}\" was not found."),
+            ));
+        };
+        let e = format_args!("{name} does not satisfy the Spatial UserObject interface!");
+        let e = self.p.obj_err(e);
+        self.env.spatial_uses.push((slot, e));
+        Ok(SpatialRef(slot))
+    }
+    /// Whether a variable has its unknowns at nodes.
+    pub fn is_nodal(&self, v: Coupled) -> bool {
+        match v {
+            Coupled::Sol(i) => self.env.nodal[0].get(i) == Some(&true),
+            Coupled::Aux(i) => self.env.nodal[1].get(i) == Some(&true),
+            Coupled::Const(_) => true,
+        }
     }
     pub fn pp(&mut self, param: &str) -> Result<PpRef> {
         self.pp_named(param, &self.p.str(param)?)
@@ -577,7 +751,12 @@ pub fn common_params(base: Base) -> InputParameters {
                 ("compute", "true"),
                 ("implicit", "true"),
             ])
-            .unported(&["output_properties", "declare_suffix"]),
+            .opt(
+                "output_properties",
+                Strs,
+                "List of material properties, from this material, to output",
+            )
+            .unported(&["declare_suffix"]),
         Base::Ic => boundary(block(p))
             .req(
                 "variable",
@@ -599,26 +778,33 @@ pub fn common_params(base: Base) -> InputParameters {
             )
             .ignored(&["check_boundary_restricted", "seed"])
             .only(&[("implicit", "true")]),
-        Base::Postprocessor => boundary(block(displaced(p)))
+        Base::Postprocessor | Base::UserObject | Base::VectorPostprocessor => {
+            let p = boundary(block(displaced(p)))
             .def(
                 "execute_on",
                 Multi(EXEC),
                 "TIMESTEP_END",
                 "When this object is executed.",
             )
-            .opt(
+            .def("force_preaux", Bool, false, "Forces the UserObject to be executed in PREAUX")
+            .def("force_postaux", Bool, false, "Forces the UserObject to be executed in POSTAUX")
+            .def("execution_order_group", Int, 0, "Execution order groups are executed in increasing order (e.g., the lowest number is executed first).")
+            .ignored(&["allow_duplicate_execution_on_initial", "seed", "prop_getter_suffix", "use_interpolated_state"])
+            .only(&[("force_preic", "false"), ("implicit", "true")]);
+            if base == Base::UserObject {
+                return p;
+            }
+            let p = p.opt(
                 "outputs",
                 Strs,
                 "Vector of output names where you would like to restrict the output",
-            )
-            .ignored(&["allow_duplicate_execution_on_initial", "seed"])
-            .only(&[
-                ("force_preaux", "false"),
-                ("force_postaux", "false"),
-                ("force_preic", "false"),
-                ("execution_order_group", "0"),
-                ("implicit", "true"),
-            ]),
+            );
+            if base == Base::Postprocessor {
+                return p;
+            }
+            p.def("contains_complete_history", Bool, false, "Set this flag to indicate that the values in all vectors declared by this VPP represent a time history.")
+                .ignored(&["parallel_type"])
+        }
     }
 }
 
@@ -634,11 +820,14 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::bcs::CLASSES,
         crate::functions::CLASSES,
         crate::materials::CLASSES,
+        crate::matlib::CLASSES,
         crate::ics::CLASSES,
         crate::aux::CLASSES,
         crate::postprocessors::CLASSES,
         crate::fields::CLASSES,
         crate::scalars::CLASSES,
+        crate::layered::CLASSES,
+        crate::vectors::CLASSES,
         crate::testapp::CLASSES,
     ]
     .into_iter()

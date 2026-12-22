@@ -293,10 +293,33 @@ fn results_do_not_depend_on_the_thread_count() {
         [Kernels]\n[m]\ntype=ADScalarLMKernel\nvariable=u\nkappa=l\npp_name=area\nvalue=1.3\n[]\n[]
         [ScalarKernels]\n[n]\ntype=NullScalarKernel\nvariable=l\n[]\n[]
         [Postprocessors]\n[area]\ntype=VolumePostprocessor\nexecute_on=INITIAL\n[]\n[]";
-    for text in [&field, &scalar] {
+    for text in [&field, &scalar, &MEMORY.to_string()] {
         same_on_all_threads(text);
     }
 }
+
+/// Materials with memory in the volume and on one boundary, where another one gives `m`.
+const MEMORY: &str = "[Mesh]\ntype=GeneratedMesh\ndim=2\nnx=5\nny=4\n[]
+    [Variables]\n[u]\n[]\n[]
+    [Kernels]\n[t]\ntype=TimeDerivative\nvariable=u\n[]\n[d]\ntype=MatDiffusionTest\nvariable=u\nprop_name=diffusivity\n[]\n[]
+    [BCs]\n[l]\ntype=DirichletBC\nvariable=u\nboundary=left\nvalue=0\n[]
+    [r]\ntype=MTBC\nvariable=u\nboundary=right\ngrad=1\nprop_name=s\n[]
+    [t]\ntype=MTBC\nvariable=u\nboundary=top\ngrad=0.1\nprop_name=s\n[]\n[]
+    [Materials]\n[k]\ntype=StatefulMaterial\ninitial_diffusivity=0.5\nmultiplier=2\n[]
+    [s]\ntype=ParsedMaterial\nproperty_name=s\nmaterial_property_names='diffusivity p:=Old[diffusivity] q:=Older[diffusivity]'\nexpression='diffusivity+10*p+100*q'\nboundary='right top'\n[]\n[]
+    [Postprocessors]\n[k]\ntype=ElementAverageMaterialProperty\nmat_prop=diffusivity\n[]
+    [s]\ntype=SideIntegralMaterialProperty\nproperty=s\nboundary=right\n[]\n[]
+    [Executioner]\ntype=Transient\nnum_steps=4\ndt=0.1\nsolve_type=NEWTON\n[]";
+
+#[test]
+fn materials_remember_two_steps() {
+    let (mut p, e) = build(MEMORY).expect("valid input");
+    p.run(&e).expect("converges");
+    // 0.5 doubled in each of four steps
+    assert!((pp(&p, "k") - 8.0).abs() < 1e-12);
+    assert!((pp(&p, "s") - (8.0 + 40.0 + 200.0)).abs() < 1e-10);
+}
+
 fn same_on_all_threads(text: &str) {
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new()
@@ -364,9 +387,9 @@ fn faulty_inputs_are_reported_with_their_place() {
             "unused parameter 'Kernels/d/nope'",
         ),
         (
-            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n []\n[]\n[UserObjects]\n [a]\n type = B\n []\n[]",
+            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n []\n[]\n[MultiApps]\n [a]\n type = B\n []\n[]",
             ErrorKind::NotPorted,
-            "UserObjects",
+            "MultiApps",
         ),
         ("", ErrorKind::Input, "u"),
     ] {

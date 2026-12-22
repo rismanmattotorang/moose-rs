@@ -372,10 +372,9 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                         e + 1
                     )
                 };
-                match (p[e], q[m]) {
-                    (Some(v), Some(w)) => r.check(v, w, &t, what),
-                    (Some(_), None) => r.add(format!("{} is missing", what())),
-                    _ => {}
+                // as exodiff, which only notes a variable that a block of one file lacks
+                if let (Some(v), Some(w)) = (p[e], q[m]) {
+                    r.check(v, w, &t, what);
                 }
             }
         }

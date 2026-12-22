@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod graph;
+mod matout;
 mod mesh;
 mod periodic;
 mod run;
@@ -227,12 +228,6 @@ impl<'a> Reader<'a> {
             return Err(Error::not_ported("displaced meshes are not ported yet")
                 .at(p.loc_of("use_displaced_mesh")));
         }
-        if c.base == Base::Material && p.strs("outputs").iter().any(|o| o != "none") {
-            return Err(
-                Error::not_ported("output of material properties is not ported yet")
-                    .at(p.loc_of("outputs")),
-            );
-        }
         self.check_tags(c, &p)?;
         Ok(Item { class: c, p })
     }
@@ -245,7 +240,9 @@ struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 19] = [
+const BLOCKS: [&str; 21] = [
+    "UserObjects",
+    "VectorPostprocessors",
     "ScalarKernels",
     "AuxScalarKernels",
     "GlobalParams",
@@ -284,6 +281,21 @@ pub fn build(
                 s.name()
             ))
             .at(&s.loc));
+        }
+        if s.name() == "Debug" {
+            for f in s.fields() {
+                let value = f.text().unwrap_or_default();
+                if ["", "false", "0"].contains(&value.trim()) {
+                    continue;
+                }
+                let text = format!("parameter 'Debug/{}' is not ported yet", f.name());
+                // very common, and it only prints
+                if f.name() == "show_var_residual_norms" {
+                    println!("Note: {text}; the norms of the variables are not printed.");
+                } else {
+                    return Err(Error::not_ported(text).at(&f.loc));
+                }
+            }
         }
         if s.name() == "NodalNormals" {
             return Err(
@@ -336,8 +348,6 @@ pub fn build(
                     | "Samplers"
                     | "Times"
                     | "Transfers"
-                    | "UserObjects"
-                    | "VectorPostprocessors"
                     | "DeprecatedBlock"
                     | "MoreAuxVariables"
                     | "BadKernels"
@@ -378,7 +388,7 @@ pub fn build(
     // variables, and the objects written inside their blocks
     let mut inline = Vec::new();
     let (solution, fields) = variables(&r, &mesh, "Variables", &mut inline)?;
-    let (aux, aux_fields) = variables(&r, &mesh, "AuxVariables", &mut inline)?;
+    let (mut aux, aux_fields) = variables(&r, &mesh, "AuxVariables", &mut inline)?;
     if let Some(v) = aux
         .iter()
         .find(|v| solution.iter().any(|s| s.name == v.name))
@@ -396,7 +406,18 @@ pub fn build(
     let bcs = r.objects("BCs", &[Base::IntegratedBc, Base::NodalBc])?;
     let materials = r.objects("Materials", &[Base::Material])?;
     let mut aux_kernels = r.objects("AuxKernels", &[Base::AuxKernel])?;
-    let postprocessors = r.objects("Postprocessors", &[Base::Postprocessor])?;
+    let mut postprocessors = r.objects("Postprocessors", &[Base::Postprocessor])?;
+    let mut users = r.objects(
+        "UserObjects",
+        &[
+            Base::UserObject,
+            Base::Postprocessor,
+            Base::VectorPostprocessor,
+        ],
+    )?;
+    // a postprocessor may also be written in [UserObjects]
+    postprocessors.extend(users.extract_if(.., |u| u.class.base == Base::Postprocessor));
+    users.extend(r.objects("VectorPostprocessors", &[Base::VectorPostprocessor])?);
     let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
     for i in inline
         .into_iter()
@@ -422,7 +443,11 @@ pub fn build(
                     .map(|(n, k, v)| (n, (k, v.map(Coupled::Aux).collect()))),
             )
             .collect(),
+        nodal: [&solution, &aux].map(|v| v.iter().map(|v| v.fe.is_nodal()).collect()),
         postprocessors: postprocessors.iter().map(|p| p.p.name.clone()).collect(),
+        users: (users.iter())
+            .map(|u| (u.p.name.clone(), u.class.base == Base::VectorPostprocessor))
+            .collect(),
         dir: r.dir.clone(),
         dim: mesh.dim,
         ..Env::default()
@@ -433,9 +458,28 @@ pub fn build(
         coord,
         ..Physics::default()
     };
-    // property requests: (property, requesting object, blocks)
-    let mut requests: Vec<(String, String, Vec<i32>)> = Vec::new();
+    let mut requests: Vec<Request> = Vec::new();
     let declared = build_materials(&materials, &mesh, &mut env, &mut physics, &mut requests)?;
+    let outputs = run::outputs(&r, file)?;
+    let (everything, print) = run::material_output(&r)?;
+    let added = matout::add(
+        &materials,
+        &outputs,
+        everything.as_deref(),
+        print,
+        &mesh,
+        &mut env,
+        &mut aux,
+    )?;
+
+    postprocessors.extend(users);
+    let (pp_terms, pp_order) = build_postprocessors(
+        &postprocessors,
+        &mesh,
+        (&solution, &aux),
+        &mut env,
+        &mut requests,
+    )?;
 
     for (k, comp) in components(&kernels, &mut env)? {
         let mut b = Build::new(&k.p, &mut env);
@@ -450,11 +494,7 @@ pub fn build(
             return Err(wrong(k));
         };
         let obj = make(&mut b)?;
-        requests.extend(
-            b.used
-                .into_iter()
-                .map(|u| (u, k.p.name.clone(), ids.clone())),
-        );
+        requests.push(Request::new(&b, &ids, None));
         physics.kernels.extend(terms(k, v, obj, b.extra, &ids)?);
     }
     for (k, comp) in components(&scalar_kernels, &mut env)? {
@@ -487,11 +527,7 @@ pub fn build(
                         "This boundary condition is being executed outside the domain of definition of its variable (block {o})"
                     )));
                 }
-                requests.extend(
-                    b.used
-                        .into_iter()
-                        .map(|u| (u, k.p.name.clone(), blocks.clone())),
-                );
+                requests.push(Request::new(&b, &blocks, Some(&ids)));
                 physics.side_bcs.extend(terms(k, v, obj, b.extra, &ids)?);
             }
             Builder::Nodal(make) => {
@@ -513,23 +549,24 @@ pub fn build(
         }
     }
     // scalar variables first, as in MOOSE
-    let mut aux_terms = build_aux(&aux_scalars, &mesh, &aux, &mut env, &mut requests)?;
-    aux_terms.extend(build_aux(
-        &aux_kernels,
-        &mesh,
-        &aux,
-        &mut env,
-        &mut requests,
-    )?);
-    let (pp_terms, pp_order) = build_postprocessors(
-        &postprocessors,
+    let mut aux_terms = build_aux(
+        &aux_scalars,
         &mesh,
         (&solution, &aux),
         &mut env,
         &mut requests,
     )?;
+    aux_terms.extend(build_aux(
+        &aux_kernels,
+        &mesh,
+        (&solution, &aux),
+        &mut env,
+        &mut requests,
+    )?);
+    aux_terms.extend(added.terms);
     let ic_terms = build_ics(&ics, &mesh, &solution, &aux, &pp_terms, &mut env)?;
     physics.n_props = env.props.n;
+    physics.remembered.clone_from(&env.remembered);
     physics.grad_dot = env.grad_dot;
     let check = r
         .root
@@ -538,7 +575,7 @@ pub fn build(
     if check.is_none_or(|c| ["true", "on"].contains(&c.to_ascii_lowercase().as_str())) {
         material_coverage(&physics, &mesh)?;
     }
-    check_properties(&declared, &requests)?;
+    check_properties(&declared, &requests, &mesh)?;
 
     let ties = periodic::read(&r, &mesh, &solution, &env)?;
     let run = run::read(&r, options, &env)?;
@@ -546,14 +583,15 @@ pub fn build(
         coverage(&physics, &solution, &mesh)?;
     }
 
-    // MOOSE's default quadrature is exact to twice the highest order used, plus one
+    // MOOSE's default quadrature is exact to twice the highest order used, plus one; nodal
+    // auxiliary variables do not count
     let order = solution
         .iter()
-        .chain(&aux)
+        .chain(aux.iter().filter(|v| !v.fe.is_nodal()))
         .filter(|v| !v.fe.is_scalar())
         .map(|v| v.fe.default_quadrature_order())
         .max()
-        .unwrap_or(1);
+        .unwrap_or(0);
     let (qo, qs) = run.quadrature;
     let asm = Assembler::new(
         mesh.clone(),
@@ -568,7 +606,9 @@ pub fn build(
     problem.pp_order = pp_order;
     problem.ics = ic_terms;
     problem.options = run.solver;
-    problem.outputs = run::outputs(&r, file)?;
+    problem.check_aux_state = run.check_aux_state;
+    problem.error_on_warning = options.error_on_warning;
+    problem.outputs = outputs;
     // a vector or array variable is shown or hidden with all its components
     let names = |list: &mut Vec<String>| {
         for (n, (_, v)) in &env.fields {
@@ -581,7 +621,51 @@ pub fn build(
             }
         }
     };
+    let exists = |n: &String| {
+        n.contains(['*', '?', '/'])
+            || env.fields.contains_key(n)
+            || env.solution.iter().chain(&env.aux).any(|v| v == n)
+            || problem.pps.iter().any(|p| p.name == *n)
+    };
+    // variables that name the outputs they appear in
+    let mut limited: Vec<(String, Vec<String>)> = Vec::new();
+    for block in ["Variables", "AuxVariables"] {
+        for v in root.find(block).map_or(Ok(vec![]), |b| r.active(b))? {
+            if let Some(o) = v.str("outputs") {
+                let o = o.split_whitespace().map(String::from).collect();
+                limited.push((v.name().to_string(), o));
+            }
+        }
+    }
     for o in &mut problem.outputs {
+        let shown = o.show.iter().flatten();
+        let mut unknown: Vec<&str> = (shown.clone().chain(&o.hide))
+            .filter(|n| !exists(n))
+            .map(|n| &**n)
+            .collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        if !unknown.is_empty() {
+            return Err(Error::input(format!(
+                "Output(s) do not exist (must be variable, scalar, postprocessor, or vector postprocessor): {}",
+                unknown.join(" ")
+            )));
+        }
+        let mut both: Vec<&str> = shown.filter(|n| o.hide.contains(n)).map(|n| &**n).collect();
+        both.sort_unstable();
+        if !both.is_empty() {
+            return Err(Error::input(format!(
+                "Output(s) specified to be both shown and hidden: {}",
+                both.join(" ")
+            )));
+        }
+        o.hide
+            .extend(added.hidden.get(&o.name).cloned().unwrap_or_default());
+        for (v, list) in &limited {
+            if !list.iter().any(|l| *l == o.name || l == "all") {
+                o.hide.push(v.clone());
+            }
+        }
         names(&mut o.hide);
         if let Some(s) = &mut o.show {
             names(s);
@@ -1006,75 +1090,122 @@ fn build_materials(
     mesh: &Mesh,
     env: &mut Env,
     physics: &mut Physics,
-    requests: &mut Vec<(String, String, Vec<i32>)>,
-) -> Result<Vec<(Vec<String>, Vec<i32>)>> {
+    requests: &mut Vec<Request>,
+) -> Result<Vec<Declared>> {
     let mut built = Vec::new();
     for i in items {
-        if i.p.is_set("boundary") {
-            return Err(
-                Error::not_ported("boundary-restricted materials are not ported yet")
-                    .at(i.p.loc_of("boundary")),
-            );
+        let on = boundaries(&i.p, mesh)?;
+        if on.is_some() && i.p.is_set("block") {
+            return Err(i.p.err("boundary", format_args!("Attempted to restrict the object '{}' to a boundary, but the object is already restricted by block(s)", i.p.name)));
         }
-        let blocks = mesh
-            .resolve_blocks(&i.p.strs("block"))
-            .map_err(|e| e.at(i.p.loc_of("block")))?;
+        let blocks = match on {
+            Some(_) => Vec::new(),
+            None => mesh
+                .resolve_blocks(&i.p.strs("block"))
+                .map_err(|e| e.at(i.p.loc_of("block")))?,
+        };
         let Builder::Material(make) = i.class.build else {
             return Err(wrong(i));
         };
         let mut b = Build::new(&i.p, env);
         let obj = make(&mut b)?;
-        requests.extend(
-            b.used
-                .iter()
-                .map(|u| (u.clone(), i.p.name.clone(), blocks.clone())),
-        );
-        built.push((obj, b.used, b.declared, b.offsets, blocks));
+        requests.push(Request::new(&b, &blocks, on.as_deref()));
+        let info = mrs_objects::MaterialInfo {
+            properties: b.declared.clone(),
+            blocks: blocks.clone(),
+            boundary: on.is_some(),
+        };
+        built.push((
+            obj,
+            b.used,
+            b.declared,
+            b.offsets,
+            blocks,
+            on.unwrap_or_default(),
+        ));
+        env.materials.insert(i.p.name.clone(), info);
     }
     let overlap = |a: &[i32], b: &[i32]| a.iter().any(|x| b.contains(x));
     let mut deps = Vec::new();
     for (i, a) in built.iter().enumerate() {
         for b in &built[..i] {
-            if let Some(d) = a.2.iter().find(|d| b.2.contains(d) && overlap(&a.4, &b.4)) {
-                let block =
-                    a.4.iter()
-                        .find(|x| b.4.contains(x))
-                        .copied()
-                        .unwrap_or_default();
-                return Err(items[i].p.obj_err(format_args!(
-                    "The following material properties are declared on block {block} by multiple materials: {d}"
-                )));
-            }
+            let Some(d) = a.2.iter().find(|d| b.2.contains(d)) else {
+                continue;
+            };
+            let common = |a: &[i32], b: &[i32]| a.iter().find(|x| b.contains(x)).copied();
+            let place = match (common(&a.4, &b.4), common(&a.5, &b.5)) {
+                (Some(x), _) => format!("block {x}"),
+                (_, Some(x)) => format!("boundary {x}"),
+                _ => continue,
+            };
+            return Err(items[i].p.obj_err(format_args!(
+                "The following material properties are declared on {place} by multiple materials: {d}"
+            )));
         }
+        let near = |b: &Vec<i32>| b.is_empty() || a.4.is_empty() || overlap(&a.4, b);
         deps.push(
             (0..built.len())
-                .filter(|&j| {
-                    built[j].2.iter().any(|d| a.1.contains(d)) && overlap(&a.4, &built[j].4)
-                })
+                .filter(|&j| built[j].2.iter().any(|d| a.1.contains(d)) && near(&built[j].4))
+                .filter(|&j| a.5.is_empty() || built[j].5.is_empty() || overlap(&a.5, &built[j].5))
+                // a boundary material does not serve those of blocks
+                .filter(|&j| built[j].5.is_empty() || !a.5.is_empty())
                 .collect::<Vec<_>>(),
         );
     }
     let order = graph::order("Materials", &located(items), &deps)?;
-    let declared = built.iter().map(|b| (b.2.clone(), b.4.clone())).collect();
+    let declared = (built.iter())
+        .map(|b| (b.2.clone(), b.4.clone(), b.5.clone()))
+        .collect();
     let mut built: Vec<Option<_>> = built.into_iter().map(Some).collect();
-    for i in order {
-        if let Some((obj, _, _, offsets, blocks)) = built[i].take() {
+    // those of blocks run first on a side
+    let (first, last): (Vec<_>, Vec<_>) =
+        (order.into_iter()).partition(|&i| built[i].as_ref().is_some_and(|b| b.5.is_empty()));
+    for i in first.into_iter().chain(last) {
+        if let Some((obj, _, _, offsets, blocks, boundaries)) = built[i].take() {
             physics.materials.push(MaterialTerm {
                 name: items[i].p.name.clone(),
                 obj,
                 offsets,
                 blocks,
+                boundaries,
             });
         }
     }
     Ok(declared)
 }
 
+/// Properties of one material object, with its blocks or its boundaries.
+type Declared = (Vec<String>, Vec<i32>, Vec<i32>);
+
+/// Properties that an object reads, and where.
+struct Request {
+    props: Vec<String>,
+    /// Those that a material reads only at earlier steps; MOOSE reports them later.
+    past: Vec<String>,
+    by: String,
+    blocks: Vec<i32>,
+    boundaries: Option<Vec<i32>>,
+}
+impl Request {
+    fn new(b: &Build, blocks: &[i32], boundaries: Option<&[i32]>) -> Self {
+        Self {
+            props: b.required(),
+            past: match b.p.declares("constant_on") {
+                true => b.recalled.clone(),
+                false => Vec::new(),
+            },
+            by: b.p.name.clone(),
+            blocks: blocks.to_vec(),
+            boundaries: boundaries.map(<[i32]>::to_vec),
+        }
+    }
+}
+
 /// When a block has a material, every block needs one.
 fn material_coverage(ph: &Physics, mesh: &Mesh) -> Result<()> {
     let has = |b: &i32| ph.materials.iter().any(|m| m.blocks.contains(b));
     let bare: Vec<i32> = mesh.blocks().into_iter().filter(|b| !has(b)).collect();
-    if ph.materials.is_empty() || bare.is_empty() {
+    if ph.materials.iter().all(|m| m.blocks.is_empty()) || bare.is_empty() {
         return Ok(());
     }
     let ids: String = bare.iter().map(|b| format!("{b} ")).collect();
@@ -1088,20 +1219,34 @@ fn material_coverage(ph: &Physics, mesh: &Mesh) -> Result<()> {
 }
 
 /// Every property that is read must be declared on the same block.
-fn check_properties(
-    declared: &[(Vec<String>, Vec<i32>)],
-    requests: &[(String, String, Vec<i32>)],
-) -> Result<()> {
+fn check_properties(declared: &[Declared], requests: &[Request], mesh: &Mesh) -> Result<()> {
     let mut text = Vec::new();
-    for (prop, by, blocks) in requests {
-        for b in blocks {
-            let found = declared
-                .iter()
-                .any(|(names, on)| on.contains(b) && names.contains(prop));
-            if !found {
-                text.push(format!(
-                    "Material property '{prop}', requested by '{by}' is not defined on block {b}"
-                ));
+    for r in requests {
+        for prop in &r.props {
+            let by: Vec<&Declared> = declared.iter().filter(|d| d.0.contains(prop)).collect();
+            let blocks = match &r.boundaries {
+                Some(b) => {
+                    // where no material of the boundary gives it, the blocks behind must
+                    let bare = |b: &&i32| !by.iter().any(|d| d.2.contains(b));
+                    let bare: Vec<i32> = b.iter().filter(bare).copied().collect();
+                    side_blocks(mesh, &bare)
+                }
+                None => r.blocks.clone(),
+            };
+            for b in blocks {
+                if !by.iter().any(|d| d.1.contains(&b)) {
+                    let name = mesh.block_names.get(&b).cloned();
+                    if r.past.contains(prop) {
+                        let b = name.map_or(b.to_string(), |n| format!("{n} ({b})"));
+                        text.push(format!("One or more Material Properties were not supplied on block {b}:\n{prop}"));
+                        continue;
+                    }
+                    let b = name.unwrap_or_else(|| b.to_string());
+                    text.push(format!(
+                        "Material property '{prop}', requested by '{}' is not defined on block {b}",
+                        r.by
+                    ));
+                }
             }
         }
     }
@@ -1125,9 +1270,9 @@ fn exec_flags(p: &InputParameters) -> Result<Exec> {
 fn build_aux(
     items: &[Item],
     mesh: &Mesh,
-    aux: &[VarSpec],
+    (solution, aux): (&[VarSpec], &[VarSpec]),
     env: &mut Env,
-    requests: &mut Vec<(String, String, Vec<i32>)>,
+    requests: &mut Vec<Request>,
 ) -> Result<Vec<AuxTerm>> {
     let mut terms = Vec::new();
     for (i, comp) in components(items, env)? {
@@ -1146,19 +1291,25 @@ fn build_aux(
             return Err(wrong(i));
         };
         let obj = make(&mut b)?;
-        if !b.used.is_empty() && aux[var].fe.is_nodal() {
-            return Err(i
-                .p
-                .obj_err("Nodal AuxKernels cannot use material properties"));
+        if let (Some(u), true) = (b.used.first(), aux[var].fe.is_nodal()) {
+            return Err(i.p.obj_err(format_args!(
+                "Nodal AuxKernel '{}' attempted to reference material property '{u}'\nConsider using an elemental auxiliary variable for '{}'.",
+                i.p.name, aux[var].name
+            )));
         }
-        let at = bnd
-            .as_ref()
-            .map_or(blocks.clone(), |s| side_blocks(mesh, s));
-        requests.extend(
-            b.used
-                .into_iter()
-                .map(|u| (u, i.p.name.clone(), at.clone())),
-        );
+        if aux[var].fe.is_nodal() {
+            let elemental: Vec<String> = (solution.iter().chain(aux))
+                .filter(|v| !v.fe.is_nodal() && !v.fe.is_scalar())
+                .map(|v| v.name.clone())
+                .collect();
+            if !references(&i.p, &elemental, &["variable"]).is_empty() {
+                return Err(i.p.obj_err(format_args!(
+                    "{}: cannot couple elemental variables into nodal objects",
+                    i.p.name
+                )));
+            }
+        }
+        requests.push(Request::new(&b, &blocks, bnd.as_deref()));
         let pps = b.pps;
         terms.push(AuxTerm {
             name: i.p.name.clone(),
@@ -1176,12 +1327,17 @@ fn build_aux(
         .map(|v| v.name.clone())
         .chain(env.fields.keys().cloned())
         .collect();
+    let on: Vec<Exec> = (items.iter())
+        .map(|i| exec_flags(&i.p))
+        .collect::<Result<_>>()?;
     let deps: Vec<Vec<usize>> = items
         .iter()
         .enumerate()
         .map(|(k, i)| {
             let read = references(&i.p, &names, &["variable"]);
             (0..items.len())
+                // kernels that never run together have no order
+                .filter(|&j| on[j].0 & on[k].0 != 0)
                 .filter(|&j| {
                     let own = items[j].p.get("variable").unwrap_or_default();
                     j != k && read.iter().any(|&n| names[n] == own.trim())
@@ -1205,16 +1361,21 @@ fn build_postprocessors(
     mesh: &Mesh,
     (solution, aux): (&[VarSpec], &[VarSpec]),
     env: &mut Env,
-    requests: &mut Vec<(String, String, Vec<i32>)>,
+    requests: &mut Vec<Request>,
 ) -> Result<(Vec<PpTerm>, Vec<usize>)> {
     use mrs_objects::{General, Postprocessor as P};
     let mut terms = Vec::new();
+    let mut spatial = Vec::new();
+    // what should run at least as often as another object: both, and the parameter
+    let mut also: Vec<(usize, &str)> = Vec::new();
     for i in items {
         let mut b = Build::new(&i.p, env);
         let Builder::Postprocessor(make) = i.class.build else {
             return Err(wrong(i));
         };
         let obj = make(&mut b)?;
+        spatial.push(b.gives_spatial);
+        also.extend(b.also_on.map(|p| (terms.len(), p)));
         let bnd = boundaries(&i.p, mesh)?;
         if matches!(obj, P::Nodal(..)) && bnd.is_some() && i.p.is_set("block") {
             return Err(i.p.err("boundary", format_args!("Attempted to restrict the object '{}' to a boundary, but the object is already restricted by block(s)", i.p.name)));
@@ -1229,14 +1390,7 @@ fn build_postprocessors(
         let blocks = mesh
             .resolve_blocks(&i.p.strs("block"))
             .map_err(|e| e.at(i.p.loc_of("block")))?;
-        let at = bnd
-            .as_ref()
-            .map_or(blocks.clone(), |s| side_blocks(mesh, s));
-        requests.extend(
-            b.used
-                .into_iter()
-                .map(|u| (u, i.p.name.clone(), at.clone())),
-        );
+        requests.push(Request::new(&b, &blocks, bnd.as_deref()));
         // as MOOSE's check of the block restriction
         let on = |v: Coupled| match v {
             Coupled::Sol(v) => Some(&solution[v]),
@@ -1267,7 +1421,30 @@ fn build_postprocessors(
             on: exec_flags(&i.p)?,
             pps,
             outputs,
+            group: i.p.int("execution_order_group")?,
+            before_aux: match (i.p.bool("force_preaux")?, i.p.bool("force_postaux")?) {
+                (true, true) => return Err(i.p.err("force_preaux", "A user object may be specified as executing before or after AuxKernels, not both.")),
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
+            vector: i.class.base == Base::VectorPostprocessor,
+            history: i.p.declares("contains_complete_history")
+                && i.p.bool("contains_complete_history")?,
         });
+    }
+    for (slot, e) in &env.spatial_uses {
+        if !spatial[*slot] {
+            return Err(e.clone());
+        }
+    }
+    for (k, param) in also {
+        for &s in &terms[k].pps {
+            let lacks = Exec(terms[k].on.0 & !terms[s].on.0 & !Exec::FINAL.0);
+            if lacks != Exec(0) {
+                env.warnings.push(format!("{}/{param}: Postprocessor '{}' is not executed on {}, which it really should be to serve in the criterion expression for throwing.", items[k].p.path, terms[s].name, lacks.first_name()));
+            }
+        }
     }
     for (t, i) in terms.iter().zip(items) {
         if let P::General(General::Change { initial: true, .. }) = t.obj {

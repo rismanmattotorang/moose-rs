@@ -9,7 +9,7 @@ use crate::solve::System;
 use crate::{Exec, Problem};
 use mrs_assembly::Parts;
 use mrs_core::{Error, Result};
-use mrs_objects::{FunctionRef, General, Postprocessor};
+use mrs_objects::{FunctionRef, General, Held, Postprocessor};
 
 pub enum Executioner {
     Steady(Steady),
@@ -92,6 +92,13 @@ impl Problem {
                 _ => [0.0, -1.0],
             })
             .collect();
+        self.fields.held = (self.pps.iter())
+            .map(|p| match &p.obj {
+                Postprocessor::User(u) => u.start(),
+                _ => Held::default(),
+            })
+            .collect();
+        (self.end_run, self.fail_step) = (false, false);
         self.fields.failures = 0;
         match ex {
             Executioner::Steady(s) => self.steady(s),
@@ -106,9 +113,30 @@ impl Problem {
 
     /// Initial conditions and the objects that run on `INITIAL`.
     fn start(&mut self) -> Result<()> {
+        self.fields.history = self.asm.history(&self.physics);
         self.apply_ics()?;
+        if self.fields.history.is_some() {
+            let set = |f: &mut crate::Fields, on| {
+                if let Some(h) = &mut f.history {
+                    h.starting = on;
+                }
+            };
+            set(&mut self.fields, true);
+            self.remember_materials()?;
+            set(&mut self.fields, false);
+            self.fields.keep_past_properties();
+            self.fields.keep_past_properties();
+        }
         self.execute(Exec::INITIAL)?;
         self.fields.pps_initial = self.fields.pps.clone();
+        Ok(())
+    }
+
+    /// Notes the present values of the remembered properties.
+    fn remember_materials(&mut self) -> Result<()> {
+        if self.fields.history.is_some() {
+            self.fields.remembered = (self.asm).remembered(&self.physics, &self.fields.state())?;
+        }
         Ok(())
     }
 
@@ -143,7 +171,7 @@ impl Problem {
         self.output(Exec::INITIAL)?;
         self.fields.t = s.time;
         self.fields.step = 1;
-        self.fields.keep_pps();
+        self.fields.keep_past();
         self.execute(Exec::TIMESTEP_BEGIN)?;
         let sys = System {
             dot: [0.0; 3],
@@ -155,6 +183,9 @@ impl Problem {
         }
         self.say(" Solve Converged!");
         self.execute(Exec::TIMESTEP_END)?;
+        if self.fail_step {
+            return Err(Error::solve("Aborting as solve did not converge"));
+        }
         self.fields.t = 1.0;
         self.output(Exec::TIMESTEP_END)?;
         self.fields.t = s.time;
@@ -211,7 +242,7 @@ impl Problem {
                 let done = self.fields.step >= x.num_steps
                     || time >= x.end
                     || (time - x.end).abs() <= x.tolerance;
-                if done || steady {
+                if done || steady || self.end_run {
                     break;
                 }
                 self.fields.step += 1;
@@ -220,7 +251,7 @@ impl Problem {
                 f.u_old.clone_from(&f.u);
                 f.aux_older.clone_from(&f.aux_old);
                 f.aux_old.clone_from(&f.aux);
-                f.keep_pps();
+                f.keep_past();
             } else {
                 if x.abort_on_solve_fail {
                     self.say("Aborting as solve did not converge and input selected to abort");
@@ -283,9 +314,10 @@ impl Problem {
                 "\nTime Step {step}, time = {}, dt = {dt}",
                 self.fields.t
             ));
+            self.fail_step = false;
             self.execute(Exec::TIMESTEP_BEGIN)?;
             let sys = self.system(x.scheme, dt, dt_old, &old);
-            converged = self.newton(&sys)?;
+            converged = !self.fail_step && self.newton(&sys)?;
             if !converged {
                 self.fields.failures += 1;
                 self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
@@ -295,6 +327,12 @@ impl Problem {
             self.update_dot(&sys);
             self.update_aux_dot(&sys);
             self.execute(Exec::TIMESTEP_END)?;
+            if self.fail_step {
+                converged = false;
+                self.fields.failures += 1;
+                continue;
+            }
+            self.remember_materials()?;
             time += dt;
             sync.retain(|&s| s > time + x.tolerance);
             if old.is_some() {
@@ -327,6 +365,8 @@ impl Problem {
             }
             self.output(Exec::TIMESTEP_END)?;
         }
+        // upstream advances its counter once more
+        self.fields.step += usize::from(converged);
         self.finish()?;
         if converged {
             Ok(())

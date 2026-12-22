@@ -49,6 +49,19 @@ pub struct MaterialTerm {
     pub obj: Box<dyn MaterialObj>,
     pub offsets: Vec<usize>,
     pub blocks: Vec<i32>,
+    /// Boundaries, for a material that only exists there; `blocks` is empty then.
+    pub boundaries: Vec<i32>,
+}
+
+/// Values that properties had at earlier steps, at every quadrature point.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    /// First entry of an element's volume points, followed by those of its sides on boundaries.
+    start: Vec<usize>,
+    /// Values one step ago, and two steps ago.
+    pub past: [Vec<f64>; 2],
+    /// Materials give their starting values.
+    pub starting: bool,
 }
 
 /// Coordinate system: factor applied to the volume element.
@@ -73,6 +86,8 @@ pub struct Physics {
     pub lumped: Vec<(String, usize, Vec<i32>)>,
     pub materials: Vec<MaterialTerm>,
     pub n_props: usize,
+    /// Offsets of the properties that are remembered over the steps.
+    pub remembered: Vec<usize>,
     pub coord: Coord,
     /// Some object reads the time derivative of a gradient.
     pub grad_dot: bool,
@@ -88,6 +103,8 @@ pub struct State<'a> {
     pub dudot: f64,
     pub aux: &'a [f64],
     pub aux_dot: &'a [f64],
+    /// Present when some property is remembered.
+    pub history: Option<&'a History>,
 }
 
 /// Which terms to assemble.
@@ -349,14 +366,108 @@ impl Assembler {
                 }
             }
         }
-        for m in ph
-            .materials
-            .iter()
-            .filter(|m| m.blocks.contains(&mesh.subdomain[e]))
+        s.batch.n_past = 0;
+        s.batch.past.iter_mut().for_each(Vec::clear);
+        let mut starting = false;
+        if let Some(h) = st.history {
+            let n = ph.remembered.len();
+            let at = self.place(h, e, side, n)?;
+            s.batch.n_past = n;
+            for (to, from) in s.batch.past.iter_mut().zip(&h.past) {
+                to.extend_from_slice(&from[at..at + nq * n]);
+            }
+            starting = h.starting;
+        }
+        let on_side = |m: &MaterialTerm| {
+            side.is_some_and(|k| {
+                let mut ids = self.sides[e].iter().filter(|x| x.0 as usize == k);
+                ids.any(|x| m.boundaries.contains(&x.1))
+            })
+        };
+        for m in
+            (ph.materials.iter()).filter(|m| m.blocks.contains(&mesh.subdomain[e]) || on_side(m))
         {
-            T::material(&*m.obj, &st.ctx, &mut s.batch, &m.offsets);
+            // starting values are plain numbers
+            let plain = (&mut s.batch as &mut dyn std::any::Any).downcast_mut::<QpBatch<f64>>();
+            if let (true, Some(b)) = (starting, plain) {
+                m.obj.start(&st.ctx, b, &m.offsets);
+            } else {
+                T::material(&*m.obj, &st.ctx, &mut s.batch, &m.offsets);
+            }
         }
         Ok(())
+    }
+
+    /// First remembered value of the volume or of one side of element `e`.
+    fn place(&self, h: &History, e: usize, side: Option<usize>, n: usize) -> Result<usize> {
+        let geo = &self.tables[&self.mesh.types[e]].geo;
+        let mut at = h.start[e];
+        let Some(side) = side else { return Ok(at) };
+        at += geo[0].n_qp() * n;
+        for (i, &(k, _)) in self.sides[e].iter().enumerate() {
+            // a side of several boundaries is stored once
+            if self.sides[e][..i].iter().any(|x| x.0 == k) {
+                continue;
+            }
+            if k as usize == side {
+                return Ok(at);
+            }
+            at += geo[k as usize + 1].n_qp() * n;
+        }
+        Err(Error::not_ported(
+            "materials with memory on sides that belong to no boundary are not ported yet",
+        ))
+    }
+
+    /// Values of the remembered properties at the state `st`, element by element.
+    pub fn remembered(&self, ph: &Physics, st: &State) -> Result<Vec<f64>> {
+        let of: Vec<Vec<f64>> = (0..self.mesh.n_elems())
+            .into_par_iter()
+            .with_min_len(16)
+            .map_init(Scratch::<f64>::default, |s, e| {
+                let mut out = Vec::new();
+                let mut sides: Vec<u8> = Vec::new();
+                for &(k, _) in &self.sides[e] {
+                    if !sides.contains(&k) {
+                        sides.push(k);
+                    }
+                }
+                let sides = sides.into_iter().map(|k| Some(k as usize));
+                for side in std::iter::once(None).chain(sides) {
+                    self.reinit(ph, st, e, side, s)?;
+                    for q in 0..s.batch.len() {
+                        let p = &s.batch.props[q * ph.n_props..];
+                        out.extend(ph.remembered.iter().map(|&o| p[o]));
+                    }
+                }
+                Ok(out)
+            })
+            .collect::<Result<_>>()?;
+        Ok(of.concat())
+    }
+
+    /// An empty memory for the remembered properties; `None` if there are none.
+    pub fn history(&self, ph: &Physics) -> Option<History> {
+        let n = ph.remembered.len();
+        if n == 0 {
+            return None;
+        }
+        let (mut start, mut at) = (Vec::with_capacity(self.mesh.n_elems()), 0);
+        for (t, sides) in self.mesh.types.iter().zip(&self.sides) {
+            let geo = &self.tables[t].geo;
+            start.push(at);
+            at += geo[0].n_qp() * n;
+            for (i, &(k, _)) in sides.iter().enumerate() {
+                if !sides[..i].iter().any(|x| x.0 == k) {
+                    at += geo[k as usize + 1].n_qp() * n;
+                }
+            }
+        }
+        Some(History {
+            start,
+            past: [vec![0.0; at], vec![0.0; at]],
+            starting: false,
+        })
     }
 
     /// Element vector and matrix of all terms on element `e`, in `s.dofs`, `s.re` and `s.ke`.
@@ -746,6 +857,7 @@ impl Assembler {
                         aux: &aux,
                         props: &[],
                         grad_dots: &[],
+                        past: [&[]; 2],
                     };
                     let v = Datum::nodal(&*bc.obj, &st.ctx, &q);
                     r[row] = v.val();

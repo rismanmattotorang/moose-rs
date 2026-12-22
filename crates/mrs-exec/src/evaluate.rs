@@ -69,16 +69,68 @@ impl Problem {
                 stack.extend(&self.pps[i].pps);
             }
         }
+        for (e, p) in early.iter_mut().zip(&self.pps) {
+            *e = p.before_aux.unwrap_or(*e);
+        }
+        let mut order = self.pp_order.clone();
+        order.sort_by_key(|&i| self.pps[i].group);
         for before in [true, false] {
-            for i in self.pp_order.clone() {
+            for &i in &order {
                 if early[i] == before && self.pps[i].on.has(flag) {
-                    self.remember(i);
-                    self.fields.pps[i] = self.postprocessor(i)?;
+                    self.run_object(i, flag)?;
                 }
             }
             if before {
                 self.compute_aux(flag)?;
             }
+        }
+        if self.check_aux_state {
+            self.check_state(flag)?;
+        }
+        Ok(())
+    }
+
+    /// Runs the objects of `flag` a second time and refuses results that change.
+    fn check_state(&mut self, flag: Exec) -> Result<()> {
+        let kept = self.fields.clone();
+        self.check_aux_state = false;
+        let again = self.execute(flag);
+        self.check_aux_state = true;
+        let new = std::mem::replace(&mut self.fields, kept);
+        again?;
+        for (what, a, b) in [
+            ("aux variables", &self.fields.aux, &new.aux),
+            ("real reporter values", &self.fields.pps, &new.pps),
+        ] {
+            let d: Vec<f64> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+            if mrs_linalg::norm(&d) > 1e-8 * mrs_linalg::norm(a) {
+                return Err(Error::solve(format!(
+                    "Aux kernels, user objects appear to have states for {what} on {}.",
+                    flag.first_name()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs a postprocessor or user object and keeps its result.
+    pub(crate) fn run_object(&mut self, i: usize, flag: Exec) -> Result<()> {
+        if !matches!(self.pps[i].obj, Postprocessor::User(_)) {
+            self.remember(i);
+            self.fields.pps[i] = self.postprocessor(i)?;
+            return Ok(());
+        }
+        let mut held = std::mem::take(&mut self.fields.held[i]);
+        let result = self.user_object(i, flag, &mut held);
+        let stop = held.stop.take();
+        self.fields.held[i] = held;
+        result?;
+        if let Some(s) = stop {
+            if !s.text.is_empty() {
+                self.say(&s.text);
+            }
+            self.end_run |= s.hard == Some(true);
+            self.fail_step |= s.hard == Some(false);
         }
         Ok(())
     }
@@ -163,8 +215,15 @@ impl Problem {
                     aux: &w,
                     props: &[],
                     grad_dots: &[],
+                    past: [&[]; 2],
                 };
-                let value = a.obj.value(&self.ctx_with(aux), &q);
+                let value = a.obj.value(
+                    &mrs_objects::Ctx {
+                        place: q.p,
+                        ..self.ctx_with(aux)
+                    },
+                    &q,
+                );
                 aux[d] = value;
             }
             return Ok(());
@@ -193,7 +252,10 @@ impl Problem {
                 ..self.fields.state()
             };
             self.asm.reinit(&self.physics, &st, e, side, s)?;
-            let ctx = self.ctx_with(aux);
+            let ctx = mrs_objects::Ctx {
+                place: mesh.centroid(e),
+                ..self.ctx_with(aux)
+            };
             let mut acc = Acc::new(Reduce::Average);
             for q in 0..s.batch.len() {
                 acc.add(a.obj.value(&ctx, &s.batch.at(q)), s.geom.jxw[q]);
@@ -215,12 +277,25 @@ impl Problem {
         n
     }
 
+    /// Nodes of the boundaries or blocks an object is restricted to, ascending.
+    pub(crate) fn term_nodes(&self, p: &crate::PpTerm) -> Vec<u32> {
+        if p.boundaries.is_empty() {
+            return self.block_nodes(&p.blocks);
+        }
+        let sets = &self.asm.mesh().node_sets;
+        let of = p.boundaries.iter().filter_map(|b| sets.get(b)).flatten();
+        let mut n: Vec<u32> = of.copied().collect();
+        n.sort_unstable();
+        n.dedup();
+        n
+    }
+
     fn integrate(
         &self,
         f: &dyn Sampler,
         how: Reduce,
         places: impl Iterator<Item = (usize, Option<usize>)>,
-    ) -> Result<f64> {
+    ) -> Result<Acc> {
         let (ctx, st) = (self.fields.ctx(), self.fields.state());
         let mut s = Scratch::<f64>::default();
         let mut acc = Acc::new(how);
@@ -231,7 +306,7 @@ impl Problem {
                 acc.add_keyed(f.key(&ctx, &at), f.at(&ctx, &at), s.geom.jxw[q]);
             }
         }
-        Ok(acc.finish())
+        Ok(acc)
     }
 
     /// Current value of a postprocessor.
@@ -242,7 +317,9 @@ impl Problem {
         match &p.obj {
             Postprocessor::Volume(f, how) => {
                 let elems = (0..mesh.n_elems()).filter(|&e| p.blocks.contains(&mesh.subdomain[e]));
-                self.integrate(&**f, *how, elems.map(|e| (e, None)))
+                Ok(self
+                    .integrate(&**f, *how, elems.map(|e| (e, None)))?
+                    .finish())
             }
             Postprocessor::Side(f, how) => {
                 let sides = p
@@ -250,27 +327,22 @@ impl Problem {
                     .iter()
                     .filter_map(|b| mesh.side_sets.get(b))
                     .flatten();
-                self.integrate(
+                let acc = self.integrate(
                     &**f,
                     *how,
                     sides.map(|&(e, s)| (e as usize, Some(s as usize))),
-                )
+                )?;
+                if *how == Reduce::Average && acc.measure.abs() <= 1e-12 {
+                    let mut text = "The total area of the boundary is zero.".to_string();
+                    if matches!(self.physics.coord, mrs_assembly::Coord::Rz(_)) {
+                        text += " This could be due to using a boundary on the centerline of an axisymmetric model.";
+                    }
+                    return Err(Error::solve(text));
+                }
+                Ok(acc.finish())
             }
             Postprocessor::Nodal(f, how, var) => {
-                let nodes: Vec<u32> = if p.boundaries.is_empty() {
-                    self.block_nodes(&p.blocks)
-                } else {
-                    let mut n: Vec<u32> = p
-                        .boundaries
-                        .iter()
-                        .filter_map(|b| mesh.node_sets.get(b))
-                        .flatten()
-                        .copied()
-                        .collect();
-                    n.sort_unstable();
-                    n.dedup();
-                    n
-                };
+                let nodes = self.term_nodes(p);
                 let st = self.fields.state();
                 let (mut v, mut w) = (Vec::new(), Vec::new());
                 let mut acc = Acc::new(*how);
@@ -286,16 +358,18 @@ impl Problem {
                         aux: &w,
                         props: &[],
                         grad_dots: &[],
+                        past: [&[]; 2],
                     };
                     acc.add_keyed(f.key(&ctx, &q), f.at(&ctx, &q), 1.0);
                 }
                 Ok(acc.finish())
             }
             Postprocessor::General(g) => self.general(g, i),
+            Postprocessor::User(_) => Ok(0.0),
         }
     }
 
-    fn nodal_dof(&self, v: Coupled, node: u32) -> Option<usize> {
+    pub(crate) fn nodal_dof(&self, v: Coupled, node: u32) -> Option<usize> {
         let (m, i) = match v {
             Coupled::Sol(i) => (self.asm.dofs(), i),
             Coupled::Aux(i) => (self.asm.aux(), i),
@@ -379,7 +453,7 @@ impl Problem {
                 n as f64
             }
             General::Receiver { .. } => ctx.pps[i],
-            General::Of(f) => f(&ctx),
+            General::Of(f) => f(&ctx)?,
             General::TimeExtreme { time, .. } => self.fields.memory[i][usize::from(*time)],
             General::Failures { current } => {
                 let before = if *current {
@@ -471,23 +545,7 @@ impl Problem {
         };
         let mesh = self.asm.mesh();
         for e in 0..mesh.n_elems() {
-            let c: Vec<Point> = mesh
-                .elem(e)
-                .iter()
-                .map(|&n| mesh.nodes[n as usize])
-                .collect();
-            // cheap rejection by the bounding box, widened for curved elements
-            let h = hmax(mesh, e);
-            let near = (0..3).all(|k| {
-                let (lo, hi) = c
-                    .iter()
-                    .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
-                at[k] >= lo - 0.1 * h && at[k] <= hi + 0.1 * h
-            });
-            if !near {
-                continue;
-            }
-            let Some(r) = inverse_map(mesh.types[e], &c, at, 1e-8) else {
+            let Some((c, r)) = self.locate(e, at) else {
                 continue;
             };
             let mut d = Vec::new();
@@ -501,6 +559,26 @@ impl Problem {
             ));
         }
         Ok(None)
+    }
+
+    /// Nodes of an element and the reference coordinates of a point in it, if it is there.
+    pub(crate) fn locate(&self, e: usize, at: Point) -> Option<(Vec<Point>, [f64; 3])> {
+        let mesh = self.asm.mesh();
+        let c: Vec<Point> = (mesh.elem(e).iter())
+            .map(|&n| mesh.nodes[n as usize])
+            .collect();
+        // cheap rejection by the bounding box, widened for curved elements
+        let h = hmax(mesh, e);
+        let near = (0..3).all(|k| {
+            let (lo, hi) = c
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+            at[k] >= lo - 0.1 * h && at[k] <= hi + 0.1 * h
+        });
+        if !near {
+            return None;
+        }
+        inverse_map(mesh.types[e], &c, at, 1e-8).map(|r| (c, r))
     }
 }
 

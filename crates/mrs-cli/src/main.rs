@@ -20,6 +20,7 @@ usage:
   moose-rs --json                                         print classes and their parameters
 
 options of a run:
+  --repeat-assembly N  assemble the first system N times more, to measure time
   --check-input            build the problem and stop
   -w, --allow-unused       accept unused parameters
   --dump-system FILE       write the first residual and Jacobian with their rounding scales
@@ -74,7 +75,7 @@ fn main() -> ExitCode {
 fn solve(args: &[String]) -> Result<()> {
     let (mut files, mut overrides) = (Vec::new(), Vec::new());
     let mut options = Options::default();
-    let (mut check, mut dump) = (false, None);
+    let (mut check, mut dump, mut repeat) = (false, None, 0);
     let mut it = args.iter().peekable();
     let number = |s: &str| s.parse::<f64>().is_ok();
     while let Some(a) = it.next() {
@@ -91,6 +92,12 @@ fn solve(args: &[String]) -> Result<()> {
             }
             "--check-input" => check = true,
             "--dump-system" => dump = Some(PathBuf::from(value(&mut it)?)),
+            "--repeat-assembly" => {
+                let v = value(&mut it)?;
+                repeat = v
+                    .parse()
+                    .map_err(|_| Error::input(format!("invalid count '{v}'")))?;
+            }
             "-w" | "--allow-unused" => options.allow_unused = true,
             "--error" => options.error_on_warning = true,
             "--error-deprecated" => options.error_on_deprecated = true,
@@ -140,8 +147,9 @@ fn solve(args: &[String]) -> Result<()> {
     let used = mrs_hit::expand(&mut root)?.used;
     let (mut problem, executioner) = mrs_actions::build(&root, &last, &options, &used)?;
     problem.options.dump_system = dump;
+    problem.options.repeat_assembly = repeat;
     println!(
-        "moose-rs {}\n  Elements: {}\n  Nodes:    {}\n  DOFs:     {} nonlinear, {} auxiliary\n",
+        "Framework Information:\n  moose-rs {}\n  Elements: {}\n  Nodes:    {}\n  DOFs:     {} nonlinear, {} auxiliary\n",
         env!("CARGO_PKG_VERSION"),
         problem.asm.mesh().n_elems(),
         problem.asm.mesh().n_nodes(),

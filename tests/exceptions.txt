@@ -8,6 +8,6 @@ postprocessors/num_iterations.time_integrators/bdf2 | compares iteration counts 
 postprocessors/num_iterations.time_integrators/crank_nicolson | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 misc/check_error.steady_no_converge | expects the solver to fail on a badly scaled system; the direct solver used here solves it
 misc/check_error.checked_pointer_param_test | the error gives a position here, not a range of columns
-misc/check_error.double_restrict_uo_test | the input has two errors, and the other one is reported first
 misc/check_error.missing_req_par_action_obj_test | the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
 mesh/node_list_from_side_list.test | the unknown name is reported without the number of the set
+outputs/residuals_output.no_nonlinear_residuals | expects the history of the linear solver; the direct solver used here has none

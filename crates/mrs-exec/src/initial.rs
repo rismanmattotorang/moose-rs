@@ -25,11 +25,12 @@ impl Problem {
         }
         for i in self.pp_order.clone() {
             if first.contains(&i) {
-                self.fields.pps[i] = self.postprocessor(i)?;
+                self.run_object(i, crate::Exec::INITIAL)?;
             }
         }
         for &i in self.ics.iter().flat_map(|i| &i.pps) {
-            if self.fields.pps[i].abs() < 1e-6 {
+            let user = matches!(self.pps[i].obj, mrs_objects::Postprocessor::User(_));
+            if !user && self.fields.pps[i].abs() < 1e-6 {
                 let name = &self.pps[i].name;
                 return Err(Error::input(format!(
                     "The integral of '{name}' cannot be zero!"

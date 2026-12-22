@@ -318,7 +318,15 @@ impl InputParameters {
     }
     /// Error about a parameter, located where the user wrote it.
     pub fn err(&self, name: &str, msg: impl std::fmt::Display) -> Error {
-        Error::input(format!("({}/{name}): {msg}", self.path)).at(self.loc_of(name))
+        let loc = self.loc_of(name);
+        let path = &self.path;
+        // upstream names no place for what the command line gives
+        let text = if &*loc.file == "CLI_ARGS" {
+            format!("{path}/{name}: {msg}")
+        } else {
+            format!("({path}/{name}): {msg}")
+        };
+        Error::input(text).at(loc)
     }
     /// Error about the object as a whole.
     pub fn obj_err(&self, msg: impl std::fmt::Display) -> Error {

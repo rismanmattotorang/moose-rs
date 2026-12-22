@@ -161,6 +161,8 @@ fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u3
             dt: 0.0,
             step: 0,
             pps: &[],
+            held: &[],
+            place: [0.0; 3],
             pps_old: &[],
             pps_older: &[],
             pps_initial: &[],

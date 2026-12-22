@@ -499,18 +499,23 @@ fn p_test_pp() -> InputParameters {
 fn test_pp(b: &mut Build) -> Result<Postprocessor> {
     let own = b.env.postprocessors.iter().position(|n| *n == b.p.name);
     let own = own.map_or(PpRef::Const(0.0), PpRef::Slot);
-    let of: Box<dyn Fn(&Ctx) -> f64 + Send + Sync> = match b.p.option("test_type")?.as_str() {
-        "GROW" => Box::new(move |c| match c.step {
-            0 => 1.0,
-            _ => own.of(c.pps_old) + 1.0,
+    let of: Box<dyn Fn(&Ctx) -> Result<f64> + Send + Sync> = match b.p.option("test_type")?.as_str()
+    {
+        "GROW" => Box::new(move |c| {
+            Ok(match c.step {
+                0 => 1.0,
+                _ => own.of(c.pps_old) + 1.0,
+            })
         }),
-        "USE_OLDER_VALUE" => Box::new(move |c| match c.step {
-            0 => 1.0,
-            _ => own.of(c.pps_old) + own.of(c.pps_older),
+        "USE_OLDER_VALUE" => Box::new(move |c| {
+            Ok(match c.step {
+                0 => 1.0,
+                _ => own.of(c.pps_old) + own.of(c.pps_older),
+            })
         }),
         "REPORT_OLD" => {
             let p = b.pp("report_name")?;
-            Box::new(move |c| p.of(c.pps_old))
+            Box::new(move |c| Ok(p.of(c.pps_old)))
         }
         _ => {
             return Err(mrs_core::Error::not_ported(

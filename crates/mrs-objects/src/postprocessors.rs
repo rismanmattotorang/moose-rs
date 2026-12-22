@@ -135,7 +135,7 @@ pub enum General {
         old: bool,
     },
     /// A formula of time and postprocessor values.
-    Of(Box<dyn Fn(&Ctx) -> f64 + Send + Sync>),
+    Of(Box<dyn Fn(&Ctx) -> Result<f64> + Send + Sync>),
     TimeExtreme {
         of: PpRef,
         how: Extreme,
@@ -210,6 +210,8 @@ pub enum Postprocessor {
     /// Over the nodes that carry the variable.
     Nodal(Box<dyn Sampler>, Reduce, Coupled),
     General(General),
+    /// A user object or vector postprocessor.
+    User(Box<dyn crate::user::UserObject>),
 }
 type R = Result<Postprocessor>;
 
@@ -225,7 +227,7 @@ fn p_var() -> InputParameters {
 }
 
 /// Integrand of the variable: value, absolute value, or square.
-struct Value(Coupled, fn(f64) -> f64);
+pub(crate) struct Value(pub Coupled, pub fn(f64) -> f64);
 impl Sampler for Value {
     fn at(&self, _: &Ctx, q: &Qp<f64>) -> f64 {
         (self.1)(q.val(self.0))
@@ -276,13 +278,13 @@ impl Sampler for ByProxy {
         if self.2 { v.abs() } else { v }
     }
 }
-struct FunctionValue(FunctionRef);
+pub(crate) struct FunctionValue(pub FunctionRef);
 impl Sampler for FunctionValue {
     fn at(&self, c: &Ctx, q: &Qp<f64>) -> f64 {
         self.0.value(c, &q.p)
     }
 }
-struct MaterialValue(Prop);
+pub(crate) struct MaterialValue(pub Prop);
 impl Sampler for MaterialValue {
     fn at(&self, _: &Ctx, q: &Qp<f64>) -> f64 {
         q.prop(self.0)
@@ -295,7 +297,7 @@ impl Sampler for One {
     }
 }
 /// -D grad u . n
-struct NormalFlux(Coupled, Prop);
+pub(crate) struct NormalFlux(pub Coupled, pub Prop);
 impl Sampler for NormalFlux {
     fn at(&self, _: &Ctx, q: &Qp<f64>) -> f64 {
         let g = q.grad(self.0);
@@ -765,7 +767,7 @@ fn receiver(b: &mut Build) -> R {
     })
 }
 fn empty(_: &mut Build) -> R {
-    general(General::Of(Box::new(|_| 0.0)))
+    general(General::Of(Box::new(|_| Ok(0.0))))
 }
 fn p_linear() -> InputParameters {
     none()
@@ -790,7 +792,7 @@ fn linear(b: &mut Build) -> R {
     }
     let start = b.p.real("b")?;
     general(General::Of(Box::new(move |c| {
-        terms.iter().fold(start, |s, (k, p)| s + k * p.get(c))
+        Ok(terms.iter().fold(start, |s, (k, p)| s + k * p.get(c)))
     })))
 }
 fn p_change() -> InputParameters {
@@ -952,6 +954,16 @@ pub(crate) const CLASSES: &[Class] = &[
     ),
     p(
         "ElementAverageMaterialProperty",
+        p_material,
+        material_average,
+    ),
+    p(
+        "ADElementIntegralMaterialProperty",
+        p_material,
+        material_integral,
+    ),
+    p(
+        "ADElementAverageMaterialProperty",
         p_material,
         material_average,
     ),

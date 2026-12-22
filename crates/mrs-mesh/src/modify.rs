@@ -260,6 +260,8 @@ mod tests {
             (3, Hex8, 64, 27, 9),
             (3, Hex20, 208, 27, 9),
             (3, Hex27, 343, 27, 9),
+            (3, Tet4, 199, 648, 36),
+            (3, Tet10, 1153, 648, 36),
         ] {
             let m = unit(d, 3, t);
             assert_eq!((m.n_nodes(), m.n_elems()), (nodes, elems), "{t:?}");
