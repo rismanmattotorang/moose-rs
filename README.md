@@ -44,7 +44,7 @@ engineers and AI agents can extend safely.
 
 ## Run it in two minutes
 
-You need [Rust](https://rustup.rs). Nothing else: no MPI, no PETSc, no C++ compiler.
+You need [Rust](https://rustup.rs). No MPI, no PETSc and no C++ libraries.
 
 ```bash
 git clone https://github.com/rismanmattotorang/moose-rs && cd moose-rs

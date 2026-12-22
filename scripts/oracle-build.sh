@@ -26,6 +26,7 @@ stage_sources() {
   git -C "$SRC" submodule sync --quiet
   git -C "$SRC" submodule update --init --depth 1 petsc libmesh framework/contrib/wasp
   git -C "$SRC/libmesh" submodule update --init --recursive --depth 1
+  git -C "$SRC/framework/contrib/wasp" submodule update --init --recursive --depth 1
 }
 stage_petsc() {   # reduced package set: hypre only, no Fortran packages
   cd "$PETSC_DIR"
