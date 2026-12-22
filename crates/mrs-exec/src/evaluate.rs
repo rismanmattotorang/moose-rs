@@ -96,7 +96,7 @@ impl Problem {
         if self.check_aux_state {
             self.check_state(flag)?;
         }
-        Ok(())
+        self.check_functions()
     }
 
     /// Runs the objects of `flag` a second time and refuses results that change.
@@ -242,17 +242,20 @@ impl Problem {
         }
         // constant monomial: average over the element or over its sides on the boundaries
         // the last side of an element stays, so their order matters
-        let places: Vec<(u32, Option<usize>)> = match &a.boundaries {
+        let places: Vec<(u32, Option<usize>, i32)> = match &a.boundaries {
             Some(b) => {
-                let sets = b.iter().filter_map(|b| mesh.side_sets.get(b));
-                let mut sides: Vec<(u32, u8)> = sets.flatten().copied().collect();
+                let set = |&b: &i32| {
+                    let sides = mesh.side_sets.get(&b).into_iter().flatten();
+                    sides.map(move |&(e, s)| (e, Some(s.into()), b))
+                };
+                let mut sides: Vec<_> = b.iter().flat_map(set).collect();
                 sides.sort_unstable();
-                sides.iter().map(|&(e, s)| (e, Some(s.into()))).collect()
+                sides
             }
-            None => (0..mesh.n_elems() as u32).map(|e| (e, None)).collect(),
+            None => (0..mesh.n_elems() as u32).map(|e| (e, None, 0)).collect(),
         };
         let mut dof = Vec::new();
-        for (e, side) in places {
+        for (e, side, boundary) in places {
             let e = e as usize;
             if side.is_none() && !a.blocks.contains(&mesh.subdomain[e]) {
                 continue;
@@ -265,13 +268,14 @@ impl Problem {
                 ..self.fields.state()
             };
             self.asm.reinit(&self.physics, &st, e, side, s)?;
+            s.batch.site.boundary = boundary;
             let ctx = mrs_objects::Ctx {
                 place: mesh.centroid(e),
                 ..self.ctx_with(aux)
             };
             let mut acc = Acc::new(Reduce::Average);
             for q in 0..s.batch.len() {
-                acc.add(a.obj.value(&ctx, &s.batch.at(q)), s.geom.jxw[q]);
+                acc.add(a.obj.value_at(&ctx, &s.batch, q), s.geom.jxw[q]);
             }
             aux[d as usize] = acc.finish();
         }
@@ -315,6 +319,9 @@ impl Problem {
         for (e, side) in places {
             self.asm.reinit(&self.physics, &st, e, side, &mut s)?;
             for q in 0..s.batch.len() {
+                if !f.counts(&ctx, s.batch.site, q) {
+                    continue;
+                }
                 let at = s.batch.at(q);
                 acc.add_keyed(f.key(&ctx, &at), f.at(&ctx, &at), s.geom.jxw[q]);
             }

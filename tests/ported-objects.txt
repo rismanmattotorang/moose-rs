@@ -172,6 +172,7 @@ ConstantPostprocessor
 ConstantReporter
 ConstantScalarAux
 ConstantVectorPostprocessor
+ConstantViewFactorSurfaceRadiation
 ConsumerInterfaceMaterial
 ControlOutput
 ConvectiveFluxBC
@@ -242,6 +243,7 @@ ExplicitEuler
 ExplicitMidpoint
 ExplicitSSPRungeKutta
 ExplicitTVDRK2
+ExposedSideAverageValue
 ExtraNodesetGenerator
 FDP
 FEProblem
@@ -288,6 +290,9 @@ GenericFunctionMaterial
 GenericFunctionRankTwoTensor
 GenericFunctionVectorMaterial
 GenericValueTest
+GrayLambertNeumannBC
+GrayLambertRadiationHeatFluxAux
+GrayLambertSurfaceRadiationPP
 HeatCapacityConductionTimeDerivative
 HeatConduction
 HeatConductionBC
@@ -405,6 +410,7 @@ ParsedVectorFunction
 ParsedVectorRealReductionReporter
 ParsedVectorReporter
 ParsedVectorVectorRealReductionReporter
+PatchSidesetGenerator
 PatternedMeshGenerator
 PenaltyDirichletBC
 PenaltyInterfaceDiffusion
@@ -412,6 +418,7 @@ PenaltyInterfaceDiffusionDot
 PenetrationAux
 PeriodicFunction
 PiecewiseConstant
+PiecewiseConstantFromCSV
 PiecewiseLinear
 PiecewiseLinearFromVectorPostprocessor
 PiecewiseLinearInterpolationMaterial
@@ -424,6 +431,7 @@ PostprocessorDirichletBC
 PostprocessorFunction
 PostprocessorNeumannBC
 PostprocessorSinkScalarKernel
+PropertyReadFile
 QuotientAux
 QuotientScalarAux
 Ralston
@@ -435,6 +443,7 @@ RealVectorFunctionControl
 Receiver
 RenameBlockGenerator
 RenameBoundaryGenerator
+ReporterPointSource
 ReportingConstantSource
 RobinBC
 SMP
@@ -444,9 +453,11 @@ ScalarCoupledPostprocessor
 ScalarL2Error
 ScalarLMKernel
 ScalarLagrangeMultiplier
+ScalarSolutionIC
 ScalarVarBC
 ScalarVariable
 ScalePostprocessor
+SelfShadowSideUserObject
 SemiconductorLinearConductivity
 SideAverageMaterialProperty
 SideAverageValue
@@ -467,10 +478,16 @@ SideValueSampler
 SidesetInfoVectorPostprocessor
 SinDirichletBC
 SinNeumannBC
+SolutionAux
+SolutionFunction
+SolutionIC
+SolutionScalarAux
+SolutionUserObject
 SpatialStatefulMaterial
 SpatialUserObjectAux
 SpatialUserObjectVectorPostprocessor
 SpecificHeatConductionTimeDerivative
+SpecifiedViewFactor
 SphericalAverage
 StackGenerator
 Stateful
@@ -482,6 +499,7 @@ StitchMeshGenerator
 SubdomainBoundingBoxGenerator
 SubdomainIDGenerator
 SubdomainPerElementGenerator
+SurfaceRadiationVectorPostprocessor
 TemplateStateful
 Terminator
 TestControl
@@ -503,6 +521,7 @@ Transient
 TrussHeatConduction
 TrussHeatConductionTimeDerivative
 TypesMaterial
+UnobstructedPlanarViewFactor
 VacuumBC
 ValueTest
 VarCouplingMaterial
@@ -533,6 +552,9 @@ VectorPostprocessorReductionValue
 VectorTimeDerivative
 VectorVariableComponentAux
 VectorVariableMagnitudeAux
+ViewFactorObjectSurfaceRadiation
+ViewFactorPP
+ViewFactorVectorPostprocessor
 VolumeHistogram
 VolumePostprocessor
 WeakGradientBC

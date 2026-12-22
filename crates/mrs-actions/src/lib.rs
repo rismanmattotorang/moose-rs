@@ -20,6 +20,7 @@ mod matout;
 mod mesh;
 mod objects;
 mod periodic;
+mod radiation;
 mod run;
 mod schema;
 mod steppers;
@@ -283,7 +284,8 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 27] = [
+const BLOCKS: [&str; 28] = [
+    "GrayDiffuseRadiation",
     "ThermalContact",
     "Controls",
     "Reporters",
@@ -463,12 +465,20 @@ pub fn build(
 ) -> Result<(Problem, Executioner)> {
     sections(root)?;
     let given = Reader::new(root, file, options);
+    let radiation = radiation::read(&given)?;
     let expanded = contact::expand(&given)?;
     let root = expanded.as_ref().unwrap_or(root);
-    let r = Reader {
+    let mut r = Reader {
         unused: given.unused,
+        warnings: given.warnings,
         ..Reader::new(root, file, options)
     };
+    let divided = match radiation.is_empty() {
+        true => None,
+        false => Some(radiation::patches(&r, &radiation)?),
+    };
+    r.root = divided.as_ref().unwrap_or(root);
+    let root = r.root;
     if let Some(b) = root.find("Application").or(root
         .find("Problem")
         .filter(|b| b.sections().next().is_some()))
@@ -479,6 +489,12 @@ pub fn build(
     }
     let (mesh, coord) = mesh::build(&r)?;
     warn(&r.warnings.borrow(), options.error_on_warning)?;
+    let radiating = match radiation.is_empty() {
+        true => None,
+        false => Some(radiation::objects(root, &mesh, &radiation)?),
+    };
+    r.root = radiating.as_ref().unwrap_or(root);
+    let root = r.root;
     let mesh = Arc::new(mesh);
 
     // variables, and the objects written inside their blocks
@@ -577,6 +593,15 @@ pub fn build(
         dim: mesh.dim,
         ..Env::default()
     };
+    env.blocks = (mesh.subdomain.iter())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
+        .collect();
+    env.mesh = Some(mesh.clone());
+    for i in &objects.postprocessors {
+        mrs_objects::prepare(i.class, &i.p, &mut env)?;
+    }
     let outputs = run::outputs(&r, file, options)?;
     let origin = run::origin(&r, file, options, &outputs)?;
     let recover = origin.as_ref().is_some_and(|o| o.recover);
@@ -713,6 +738,7 @@ pub fn build(
     problem.error_on_warning = options.error_on_warning;
     problem.outputs = outputs;
     problem.origin = origin;
+    problem.failure = env.failure.clone();
     problem.given = given.into_iter().map(|g| (g.var, g.values)).collect();
     problem.remembered = (env.remembered.iter())
         .map(|&o| {
@@ -900,8 +926,13 @@ fn terms(
 }
 
 /// A source at points. Points at the same place count once, or with their number.
-fn point_term(i: &Item, term: Term, points: &[[f64; 3]]) -> Result<PointTerm> {
-    let once = i.p.bool("drop_duplicate_points")?;
+fn point_term(
+    i: &Item,
+    term: Term,
+    points: &[[f64; 3]],
+    moving: Option<mrs_objects::Moving>,
+) -> Result<PointTerm> {
+    let once = i.p.bool("drop_duplicate_points").unwrap_or(false);
     let mut at: Vec<([f64; 3], f64)> = Vec::new();
     for p in points {
         let same = |q: &[f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>() < 1e-12;
@@ -916,7 +947,12 @@ fn point_term(i: &Item, term: Term, points: &[[f64; 3]]) -> Result<PointTerm> {
         "WARNING" => Missing::Warn,
         _ => Missing::Ignore,
     };
-    Ok(PointTerm { term, at, missing })
+    Ok(PointTerm {
+        term,
+        at,
+        missing,
+        moving,
+    })
 }
 
 /// The objects, once per component of the variable they act on.

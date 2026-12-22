@@ -3,18 +3,21 @@
 // Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
 
 //! Objects of the heat transfer module, ported from `modules/heat_transfer`: conduction, storage,
-//! convection, radiation to a body, gaps, Joule heating, and interfaces.
+//! convection, radiation to a body and in enclosures, gaps, Joule heating, and
+//! interfaces.
 //!
-//! Not ported: gaps on moving meshes and with mortar elements, radiation in enclosures, finite volumes, the
-//! physics and action syntax, and functor materials.
+//! Not ported: gaps on moving meshes and with mortar elements, view factors by ray tracing, finite volumes,
+//! the physics syntax, and functor materials.
 #![forbid(unsafe_code)]
 
 mod bcs;
+mod cavity;
 mod gaps;
 mod interfaces;
 mod kernels;
 mod materials;
 mod postprocessors;
+mod shadow;
 
 pub use gaps::p_gap_action;
 use mrs_ad::Scalar;
@@ -29,6 +32,8 @@ pub const CLASSES: &[&[Class]] = &[
     interfaces::CLASSES,
     materials::CLASSES,
     postprocessors::CLASSES,
+    cavity::CLASSES,
+    shadow::CLASSES,
 ];
 
 fn none() -> InputParameters {

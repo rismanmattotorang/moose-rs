@@ -13,6 +13,7 @@
 mod aux;
 mod bcs;
 mod build;
+mod csv;
 mod faces;
 mod fields;
 mod functions;
@@ -26,6 +27,7 @@ mod points;
 mod postprocessors;
 mod reporters;
 mod scalars;
+mod solution;
 mod testapp;
 mod trace;
 mod user;
@@ -33,8 +35,8 @@ mod vectors;
 
 pub use aux::property_aux;
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Field, Functor, GapRequest, Kind, MaterialInfo, Props,
-    common_params, registry,
+    Base, Build, Builder, Class, EXEC, Env, Field, Files, Functor, GapRequest, Kind, MaterialInfo,
+    Props, common_params, prepare, registry,
 };
 pub use functions::{Constant, Function, FunctionRef, inline_function};
 pub use gap::p_search;
@@ -42,7 +44,7 @@ pub use ics::Ic;
 pub use kernels::{body_force, p_body_force};
 pub use materials::derivative_name;
 pub use matlib::tensor_entries;
-pub use points::Points;
+pub use points::{Moving, Points};
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use reporters::{Reported, ReporterRef};
 pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
@@ -246,6 +248,21 @@ impl<T: Scalar> Flux<T> {
 /// A kernel or integrated boundary condition, written generically.
 pub trait Weak: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T>;
+    /// The term at point `q` of a batch, for objects that depend on the element or side.
+    #[inline(always)]
+    fn eval_at<T: Scalar>(&self, c: &Ctx, b: &QpBatch<T>, q: usize) -> Flux<T> {
+        self.eval(c, &b.at(q))
+    }
+}
+
+/// Where a batch of quadrature points lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    pub elem: u32,
+    /// Meaningful on sides only.
+    pub side: u8,
+    /// The boundary for which a condition on a side is evaluated.
+    pub boundary: i32,
 }
 
 /// A term on a face between two elements: its contributions to the rows of the two sides.
@@ -279,6 +296,10 @@ pub trait Nodal: Send + Sync {
 /// An auxiliary kernel.
 pub trait Aux: Send + Sync {
     fn value(&self, c: &Ctx, q: &Qp<f64>) -> f64;
+    /// The value at point `q` of an element or side, see [`Weak::eval_at`].
+    fn value_at(&self, c: &Ctx, b: &QpBatch<f64>, q: usize) -> f64 {
+        self.value(c, &b.at(q))
+    }
 }
 
 /// All quadrature points of an element for one scalar type, stored contiguously.
@@ -296,6 +317,7 @@ pub struct QpBatch<T> {
     pub n_past: usize,
     pub past: [Vec<f64>; 2],
     pub size: f64,
+    pub site: Site,
     /// Results of the searches across gaps, point by point; empty away from gaps.
     pub gaps: Vec<Option<Across>>,
 }
@@ -355,7 +377,7 @@ macro_rules! object_safe {
         impl<K: Weak> WeakObj for K {
             $(fn $m(&self, c: &Ctx, b: &QpBatch<$t>, out: &mut [Flux<$t>]) {
                 for (q, o) in out.iter_mut().enumerate() {
-                    o.add(self.eval(c, &b.at(q)));
+                    o.add(self.eval_at(c, b, q));
                 }
             })*
         }

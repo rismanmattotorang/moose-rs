@@ -313,34 +313,6 @@ fn cylinder(b: &mut Build) -> Obj {
     }))
 }
 
-/// `DirectionalFluxBC`: a flux along a direction, on sides that face it.
-struct Directional {
-    direction: [f64; 3],
-    f: FunctionRef,
-}
-impl Weak for Directional {
-    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
-        let along: f64 = (0..3).map(|k| -self.direction[k] * q.normal[k]).sum();
-        Flux::source(T::cst(-self.f.value(c, &q.p) * along.max(0.0)))
-    }
-}
-fn p_directional() -> InputParameters {
-    none()
-        .def("function", Ty::Str, 1, "The function.")
-        .req(
-            "illumination_flux",
-            Ty::Point,
-            "Radiation direction and magnitude vector",
-        )
-        .unported(&["self_shadow_uo"])
-}
-fn directional(b: &mut Build) -> Obj {
-    Ok(Box::new(Directional {
-        direction: b.p.point("illumination_flux")?,
-        f: b.function("function")?,
-    }))
-}
-
 /// `GaussianEnergyFluxBC`: heat of a beam, (test, -2 P / (pi R^2) exp(-2 r^2 / R^2)).
 struct Beam {
     power: f64,
@@ -428,7 +400,6 @@ pub(crate) const CLASSES: &[Class] = &[
     ),
     c("InfiniteCylinderRadiativeBC", p_cylinder, cylinder),
     c("ADInfiniteCylinderRadiativeBC", p_cylinder, cylinder),
-    c("DirectionalFluxBC", p_directional, directional),
     c("GaussianEnergyFluxBC", p_beam, beam),
     c("HeatConductionBC", none, through),
 ];

@@ -56,6 +56,10 @@ pub trait Sampler: Send + Sync {
     fn key(&self, c: &Ctx, q: &Qp<f64>) -> f64 {
         self.at(c, q)
     }
+    /// Whether point `q` of an element or side belongs to the integral and to the measure.
+    fn counts(&self, _c: &Ctx, _site: crate::Site, _q: usize) -> bool {
+        true
+    }
 }
 
 /// Extreme over time.

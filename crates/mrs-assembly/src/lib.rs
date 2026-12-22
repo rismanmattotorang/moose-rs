@@ -20,13 +20,14 @@ use mrs_ad::Dual;
 use mrs_core::{Error, Result};
 use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
 use mrs_fe::{FeType, QpGeom, Table};
+pub use mrs_fe::{hmax, locate};
 use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
 pub use mrs_objects::Coord;
 use mrs_objects::{
     Ctx, Datum, FaceMaterialObj, FaceObj, Flux, MaterialObj, NodalObj, QpBatch, VarQp, WeakObj,
 };
-pub use points::{Missing, PointTerm, hmax, locate};
+pub use points::{Missing, PointTerm};
 use rayon::prelude::*;
 use scatter::{Shared, Wide};
 use std::collections::BTreeMap;
@@ -137,6 +138,8 @@ pub struct Physics {
     pub face_materials: Vec<FaceMaterialTerm>,
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
+    /// Some term reads a user object that depends on all unknowns, which the matrix lacks.
+    pub nonlocal: bool,
     pub sources: Vec<GapSource>,
     /// Sources concentrated at points; [`Assembler::locate_points`] finds their elements.
     pub points: Vec<PointTerm>,
@@ -205,6 +208,8 @@ struct Place<'a> {
     k: usize,
     /// Weights of concentrated sources, which are not integrated.
     weights: Option<&'a [f64]>,
+    /// The boundary whose conditions are evaluated on a side.
+    boundary: i32,
 }
 
 /// Mesh, numbering and precomputed tables.
@@ -536,6 +541,7 @@ impl Assembler {
             tables: &self.tables[&self.mesh.types[e]],
             k: side.map_or(0, |s| s + 1),
             weights: None,
+            boundary: 0,
         }
     }
 
@@ -576,6 +582,11 @@ impl Assembler {
         s.batch
             .resize(nq, self.dofs.vars.len(), self.aux.vars.len(), ph.n_props);
         s.batch.p.copy_from_slice(&s.geom.xyz);
+        s.batch.site = mrs_objects::Site {
+            elem: e as u32,
+            side: side.unwrap_or(0) as u8,
+            boundary: at.boundary,
+        };
         s.batch.size = volume / s.geom.jxw.iter().sum::<f64>();
         s.batch.grad_dots.clear();
         if ph.grad_dot {
@@ -822,7 +833,8 @@ impl Assembler {
         self.terms::<T, ABS>(ph, st, parts, self.place(e, None), &start, s, &kernels)?;
         for &(side, id) in &self.sides[e] {
             let bcs: Vec<&Term> = ph.side_bcs.iter().filter(|b| b.ids.contains(&id)).collect();
-            let at = self.place(e, Some(side as usize));
+            let mut at = self.place(e, Some(side as usize));
+            at.boundary = id;
             self.terms::<T, ABS>(ph, st, parts, at, &start, s, &bcs)?;
         }
         if !self.spots.is_empty() {

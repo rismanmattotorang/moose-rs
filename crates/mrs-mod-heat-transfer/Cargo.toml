@@ -17,3 +17,5 @@ mrs-core.workspace = true
 mrs-ad.workspace = true
 mrs-params.workspace = true
 mrs-objects.workspace = true
+mrs-mesh.workspace = true
+mrs-fe.workspace = true

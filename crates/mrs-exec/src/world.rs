@@ -152,10 +152,17 @@ impl World for View<'_> {
         inverse_map(mesh.types[e].side_type(), &c, p, 1e-6).is_some()
     }
     fn warn(&self, text: &str) -> Result<()> {
-        if self.p.error_on_warning {
+        self.p.warn(text)
+    }
+}
+
+impl Problem {
+    /// Prints a warning, or returns it as an error if the user asked for that.
+    pub(crate) fn warn(&self, text: &str) -> Result<()> {
+        if self.error_on_warning {
             return Err(Error::input(text));
         }
-        self.p.say(format_args!("*** Warning ***\n{text}\n"));
+        self.say(format_args!("*** Warning ***\n{text}\n"));
         Ok(())
     }
 }

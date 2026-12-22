@@ -7,8 +7,8 @@
 
 use super::{Assembler, Place, Term, TypeTables};
 use mrs_core::{Error, Result};
-use mrs_fe::{Table, inverse_map};
-use mrs_mesh::{Mesh, Point};
+use mrs_fe::{Table, locate};
+use mrs_mesh::Point;
 use std::collections::BTreeMap;
 
 /// What to do about a point outside the blocks of its source.
@@ -25,6 +25,8 @@ pub struct PointTerm {
     pub term: Term,
     pub at: Vec<(Point, f64)>,
     pub missing: Missing,
+    /// Gives the points anew before each residual.
+    pub moving: Option<mrs_objects::Moving>,
 }
 
 /// The points of one source in one element.
@@ -41,6 +43,7 @@ impl Spot {
             tables: &self.tables,
             k: 0,
             weights: Some(&self.weights),
+            boundary: 0,
         }
     }
 }
@@ -94,35 +97,4 @@ impl Assembler {
         }
         Ok(warnings)
     }
-}
-
-/// Nodes of element `e` and the reference coordinates of a point in it, if it is there.
-pub fn locate(mesh: &Mesh, e: usize, at: Point) -> Option<(Vec<Point>, [f64; 3])> {
-    let c: Vec<Point> = (mesh.elem(e).iter())
-        .map(|&n| mesh.nodes[n as usize])
-        .collect();
-    // cheap rejection by the bounding box, widened for curved elements
-    let h = hmax(mesh, e);
-    let near = (0..3).all(|k| {
-        let (lo, hi) =
-            (c.iter()).fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
-        at[k] >= lo - 0.1 * h && at[k] <= hi + 0.1 * h
-    });
-    if !near {
-        return None;
-    }
-    inverse_map(mesh.types[e], &c, at, 1e-8).map(|r| (c, r))
-}
-
-/// Largest distance between two vertices of an element.
-pub fn hmax(mesh: &Mesh, e: usize) -> f64 {
-    let v = &mesh.elem(e)[..mesh.types[e].n_vertices()];
-    let mut h = 0.0f64;
-    for (i, &a) in v.iter().enumerate() {
-        for &b in &v[..i] {
-            let (p, q) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
-            h = h.max((0..3).map(|k| (p[k] - q[k]).powi(2)).sum());
-        }
-    }
-    h.sqrt()
 }

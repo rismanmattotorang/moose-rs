@@ -809,9 +809,9 @@ struct Formula {
     time: bool,
 }
 /// A reporter value that an expression uses, and the error that names it.
-struct Input(ReporterRef, Error);
+pub(crate) struct Input(ReporterRef, Error);
 impl Input {
-    fn new(b: &mut Build, param: &str, name: &str) -> Result<Self> {
+    pub(crate) fn new(b: &mut Build, param: &str, name: &str) -> Result<Self> {
         let of = b.reporter_named(param, name)?;
         let lack =
             format_args!("Reporter {name} does not exist or is not of the type that is needed.");
@@ -821,8 +821,12 @@ impl Input {
         let v = self.0.get(c).and_then(|(_, v)| as_type(&v));
         v.ok_or_else(|| self.1.clone())
     }
-    fn vector(&self, c: &Ctx) -> Result<Vec<f64>> {
+    pub(crate) fn vector(&self, c: &Ctx) -> Result<Vec<f64>> {
         self.read(c, reals)
+    }
+    pub(crate) fn points(&self, c: &Ctx) -> Result<Vec<[f64; 3]>> {
+        let at = |v: &Value| Some([v["x"].as_f64()?, v["y"].as_f64()?, v["z"].as_f64()?]);
+        self.read(c, |v| v.as_array()?.iter().map(at).collect())
     }
 }
 fn reals(v: &Value) -> Option<Vec<f64>> {

@@ -7,7 +7,7 @@
 use crate::generators::{
     self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
 };
-use crate::{Reader, extruding, graph, joining};
+use crate::{Reader, extruding, graph, joining, radiation};
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
 use mrs_hit::Node;
@@ -377,7 +377,8 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             ),
         _ => generators::schema(class)
             .or_else(|| joining::schema(class))
-            .or_else(|| extruding::schema(class))?,
+            .or_else(|| extruding::schema(class))
+            .or_else(|| radiation::schema(class))?,
     };
     p.class = class.to_string();
     Some(p)
@@ -772,6 +773,7 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
             let sides = f.sides(&m, &m.neighbors());
             assign(p, &mut m, sides, &names)?;
         }
+        radiation::PATCHES => radiation::divide(p, &mut m)?,
         "BreakBoundaryOnSubdomainGenerator" => {
             let mut ids = Vec::new();
             for n in p.strs("boundaries") {

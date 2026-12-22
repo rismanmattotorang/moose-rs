@@ -8,6 +8,7 @@
 
 use crate::build::{Base, Build, Builder, Class, Field};
 use crate::functions::FunctionRef;
+use crate::reporters::Input;
 use crate::{Coupled, Ctx, Flux, Prop, Qp, Weak, WeakObj};
 use mrs_ad::Scalar;
 use mrs_core::Result;
@@ -19,7 +20,10 @@ type Point = [f64; 3];
 pub struct Points {
     pub obj: Box<dyn WeakObj>,
     pub at: Vec<Point>,
+    pub moving: Option<Moving>,
 }
+/// Points and factors that are read again before each residual.
+pub type Moving = Box<dyn Fn(&Ctx) -> Result<Vec<(Point, f64)>> + Send + Sync>;
 
 /// Strength of a source.
 enum Strength {
@@ -42,7 +46,11 @@ impl Weak for Strength {
 
 fn source(s: Strength, at: Vec<Point>) -> Result<Points> {
     let obj = Box::new(s);
-    Ok(Points { obj, at })
+    Ok(Points {
+        obj,
+        at,
+        moving: None,
+    })
 }
 
 /// A point given by one to three coordinates.
@@ -191,6 +199,70 @@ fn numbered(_: &mut Build) -> Result<Points> {
     Ok(Points {
         obj: Box::new(Numbered(at)),
         at: at.to_vec(),
+        moving: None,
+    })
+}
+
+fn p_reporter() -> InputParameters {
+    InputParameters::new()
+        .req("value_name", Ty::Str, "reporter value name.  This uses the reporter syntax <reporter>/<name>.")
+        .opt("x_coord_name", Ty::Str, "reporter x-coordinate name.  This uses the reporter syntax <reporter>/<name>.")
+        .opt("y_coord_name", Ty::Str, "reporter y-coordinate name.  This uses the reporter syntax <reporter>/<name>.")
+        .opt("z_coord_name", Ty::Str, "reporter z-coordinate name.  This uses the reporter syntax <reporter>/<name>.")
+        .opt("point_name", Ty::Str, "reporter point name.  This uses the reporter syntax <reporter>/<name>.")
+        .opt("weight_name", Ty::Str, "Name of vector-postprocessor or reporter vector containing weights to scale value, default is assumed to be all 1s.")
+}
+/// `ReporterPointSource`.
+fn reporter(b: &mut Build) -> Result<Points> {
+    const AXES: [&str; 3] = ["x_coord_name", "y_coord_name", "z_coord_name"];
+    if b.p.is_set("point_name") == AXES.iter().all(|a| b.p.is_set(a)) {
+        return Err(b
+            .p
+            .obj_err("Either supply x,y, and z reporters or a point reporter."));
+    }
+    let mut given = |name| match b.p.is_set(name) {
+        true => Input::new(b, name, &b.p.str(name)?).map(Some),
+        false => Ok(None),
+    };
+    let axes = [given(AXES[0])?, given(AXES[1])?, given(AXES[2])?];
+    let (points, weights) = (given("point_name")?, given("weight_name")?);
+    let values = Input::new(b, "value_name", &b.p.str("value_name")?)?;
+    let p = b.p.clone();
+    let moving = move |c: &Ctx| {
+        let v = values.vector(c)?;
+        let n = v.len();
+        if n == 0 {
+            return Err(p.err("value_name", "Value vector must not be empty."));
+        }
+        let same = |name: &str, m: usize| {
+            (m == n).then_some(()).ok_or_else(|| p.err(name, format_args!("Number of {name} entries ({m}) does not match number of entries read for value_name ({n}).")))
+        };
+        let read = |of: &Option<Input>, name: &str, or: f64| {
+            let v = match of {
+                Some(r) => r.vector(c)?,
+                None => vec![or; n],
+            };
+            same(name, v.len()).map(|()| v)
+        };
+        let x = [
+            read(&axes[0], AXES[0], 0.0)?,
+            read(&axes[1], AXES[1], 0.0)?,
+            read(&axes[2], AXES[2], 0.0)?,
+        ];
+        let w = read(&weights, "weight_name", 1.0)?;
+        let at = match &points {
+            Some(r) => r.points(c)?,
+            None => (0..n).map(|i| [x[0][i], x[1][i], x[2][i]]).collect(),
+        };
+        same("point_name", at.len())?;
+        Ok((at.into_iter().zip(v.iter().zip(&w)))
+            .map(|(x, (v, w))| (x, v * w))
+            .collect())
+    };
+    Ok(Points {
+        obj: Box::new(Strength::Const(1.0)),
+        at: Vec::new(),
+        moving: Some(Box::new(moving)),
     })
 }
 
@@ -214,5 +286,6 @@ pub(crate) const CLASSES: &[Class] = &[
     ),
     dirac("NonlinearSource", p_nonlinear, nonlinear),
     dirac("ReportingConstantSource", p_reporting, reporting),
+    dirac("ReporterPointSource", p_reporter, reporter),
     dirac("CachingPointSource", InputParameters::new, numbered),
 ];

@@ -179,6 +179,7 @@ impl Problem {
     ) -> Result<()> {
         self.update_dot(sys);
         self.execute(Exec::LINEAR)?;
+        self.move_points()?;
         self.update_aux_dot(sys);
         let st = self.fields.state();
         let lump = self.options.lump;
@@ -224,7 +225,7 @@ impl Problem {
                 self.asm.nodal_bcs(&self.physics, &st, r, None);
             }
         }
-        Ok(())
+        self.check_functions()
     }
 
     /// Adds the lumped time derivatives, or the absolute values of the summands.
@@ -304,7 +305,7 @@ impl Problem {
         let perm = jac.rcm(dofs.n_dofs - dofs.n_local);
         let nonlinear = self.aux.iter().any(|a| a.on.has(Exec::NONLINEAR))
             || self.pps.iter().any(|p| p.on.has(Exec::NONLINEAR));
-        let across = self.asm.couples_across(&self.physics);
+        let across = self.physics.nonlocal || self.asm.couples_across(&self.physics);
         // residual evaluations, and the length of the last update
         let (mut evaluations, mut step) = (1, f64::INFINITY);
         loop {
@@ -509,9 +510,10 @@ impl Problem {
     }
 
     /// Replaces `b` by the solution of `(a + c) x = b`, where `c` are the derivatives of the
-    /// residual with respect to what lies across gaps. Only the action of `c` is computed, by
-    /// differences of the terms that `a` lacks; upstream takes differences of the whole
-    /// residual there. `a` is the preconditioner.
+    /// residual with respect to what `a` lacks: values across gaps, and user objects that depend
+    /// on all unknowns. Only the action of `c` is computed, by differences of the terms that `a`
+    /// lacks or, with such user objects, of the whole residual as upstream. `a` is the
+    /// preconditioner.
     fn solve_across(&mut self, sys: &System, a: &Csr, perm: &[u32], b: &mut [f64]) -> Result<()> {
         let direct = self.options.linear != Linear::Gmres && a.profile_cost(perm) <= DIRECT_LIMIT;
         let (lu, ilu) = if direct {
@@ -522,7 +524,12 @@ impl Problem {
         let n = b.len();
         let (base, aux) = (self.fields.u.clone(), self.fields.aux.clone());
         let mut from = vec![0.0; n];
-        self.across(&base, &mut from)?;
+        let whole = self.physics.nonlocal;
+        if whole {
+            self.evaluate(sys, &mut from, None)?;
+        } else {
+            self.across(&base, &mut from)?;
+        }
         // rows of nodal conditions do not contain the terms
         let mut free = vec![1.0; n];
         let st = self.fields.state();
@@ -536,17 +543,26 @@ impl Problem {
         let tol = ACROSS_TOL.min(self.options.l_tol);
         let mut x = vec![0.0; n];
         let action = |v: &[f64], y: &mut [f64]| {
-            a.mul(v, y);
+            if !whole {
+                a.mul(v, y);
+            }
             let longest = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
             if longest == 0.0 || failure.is_some() {
+                y.fill(0.0);
                 return;
             }
             let h = 1e-6 * size / longest;
             for i in 0..n {
                 self.fields.u[i] = base[i] + h * v[i];
             }
-            if let Err(e) = self.across(&base, &mut to) {
-                failure = Some(e);
+            let done = match whole {
+                true => self.evaluate(sys, &mut to, None),
+                false => self.across(&base, &mut to),
+            };
+            failure = done.err();
+            if whole {
+                (0..n).for_each(|i| y[i] = (to[i] - from[i]) / h);
+                return;
             }
             for i in 0..n {
                 y[i] += sys.weight * free[i] * (to[i] - from[i]) / h;

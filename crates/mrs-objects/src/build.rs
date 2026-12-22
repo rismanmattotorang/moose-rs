@@ -155,6 +155,13 @@ impl Props {
     }
 }
 
+/// Contents of files that belong to user objects, by the name of the object.
+#[derive(Clone, Default)]
+pub struct Files {
+    pub(crate) imported: BTreeMap<String, Arc<crate::solution::Imported>>,
+    pub(crate) tables: BTreeMap<String, Arc<crate::csv::Table>>,
+}
+
 /// Names that objects may refer to.
 #[derive(Clone, Default)]
 pub struct Env {
@@ -172,6 +179,8 @@ pub struct Env {
     pub gaps: Vec<GapRequest>,
     /// Some object reads the size of the element behind a side.
     pub sizes: bool,
+    /// Some term reads a user object that depends on all unknowns, which the matrix lacks.
+    pub nonlocal: bool,
     /// Vector and array variables: their kind and components, in order.
     pub fields: BTreeMap<String, (Field, Vec<Coupled>)>,
     /// Some object reads the time derivative of a gradient.
@@ -198,6 +207,13 @@ pub struct Env {
     pub dim: usize,
     /// Values of the real parameters of all objects, by path, if some object asks for them.
     pub numbers: BTreeMap<String, f64>,
+    /// Identifiers and names of the blocks.
+    pub blocks: Vec<(i32, String)>,
+    /// What [`prepare`] read.
+    pub files: Files,
+    /// The first value that a function could not give. It has no other way to report this.
+    pub failure: Arc<std::sync::OnceLock<String>>,
+    pub mesh: Option<Arc<mrs_mesh::Mesh>>,
     /// Directory of the input file, for relative data files.
     pub dir: std::path::PathBuf,
 }
@@ -678,7 +694,8 @@ impl<'a> Build<'a> {
             )
         })
     }
-    pub(crate) fn user_slot(&mut self, name: &str) -> Option<(usize, bool)> {
+    /// Slot of a user object, and whether it is a vector postprocessor.
+    pub fn user_slot(&mut self, name: &str) -> Option<(usize, bool)> {
         let i = self.env.users.iter().position(|u| u.0 == name)?;
         let slot = self.env.postprocessors.len() + i;
         self.pps.push(slot);
@@ -733,6 +750,20 @@ impl<'a> Build<'a> {
     pub fn pp(&mut self, param: &str) -> Result<PpRef> {
         self.pp_named(param, &self.p.str(param)?)
     }
+}
+
+/// Reads the files of a user object that others need while they are built.
+pub fn prepare(class: &Class, p: &InputParameters, env: &mut Env) -> Result<()> {
+    if class.name == crate::solution::SOLUTION {
+        let solution = crate::solution::import(p, env)?;
+        env.files
+            .imported
+            .insert(p.name.clone(), Arc::new(solution));
+    }
+    if let (crate::csv::TABLE, Some(mesh)) = (class.name, env.mesh.clone()) {
+        crate::csv::prepare(p, env, &mesh)?;
+    }
+    Ok(())
 }
 
 type Make<T> = fn(&mut Build) -> Result<T>;
@@ -1018,6 +1049,8 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::gap::CLASSES,
         crate::points::CLASSES,
         crate::scalars::CLASSES,
+        crate::solution::CLASSES,
+        crate::csv::CLASSES,
         crate::layered::CLASSES,
         crate::vectors::CLASSES,
         crate::reporters::CLASSES,

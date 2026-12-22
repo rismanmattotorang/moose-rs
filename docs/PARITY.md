@@ -7,29 +7,29 @@ MPI, optional libraries, or a test that did not pass.
 
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
-| auxkernels | 32 | 0 | 121 | 16 | 169 |
+| auxkernels | 45 | 0 | 109 | 15 | 169 |
 | bcs | 75 | 0 | 33 | 10 | 118 |
 | controls | 44 | 0 | 26 | 36 | 106 |
 | dgkernels | 9 | 0 | 15 | 5 | 29 |
-| dirackernels | 15 | 0 | 18 | 2 | 35 |
-| functions | 37 | 0 | 43 | 26 | 106 |
-| ics | 32 | 0 | 23 | 6 | 61 |
+| dirackernels | 24 | 0 | 9 | 2 | 35 |
+| functions | 59 | 0 | 21 | 26 | 106 |
+| ics | 36 | 0 | 19 | 6 | 61 |
 | interfacekernels | 31 | 0 | 17 | 6 | 54 |
 | kernels | 154 | 1 | 89 | 18 | 262 |
 | materials | 112 | 0 | 135 | 19 | 266 |
 | mesh | 33 | 0 | 76 | 33 | 142 |
 | meshgenerators | 303 | 0 | 500 | 78 | 881 |
 | misc | 114 | 3 | 143 | 70 | 330 |
-| modules/heat_transfer | 101 | 3 | 159 | 48 | 311 |
+| modules/heat_transfer | 136 | 3 | 124 | 48 | 311 |
 | outputs | 100 | 2 | 140 | 52 | 294 |
 | postprocessors | 101 | 14 | 116 | 10 | 241 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
 | restart | 23 | 0 | 14 | 26 | 63 |
 | time_integrators | 71 | 1 | 23 | 5 | 100 |
 | time_steppers | 45 | 2 | 20 | 5 | 72 |
-| userobjects | 66 | 0 | 134 | 21 | 221 |
+| userobjects | 73 | 0 | 129 | 19 | 221 |
 | vectorpostprocessors | 65 | 0 | 36 | 13 | 114 |
-| **Total** | **1589** | **26** | **1904** | **516** | **4035** |
+| **Total** | **1679** | **26** | **1817** | **513** | **4035** |
 
 ## Known failures
 

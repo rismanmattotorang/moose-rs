@@ -406,7 +406,9 @@ impl Objects {
                     let made = make(&mut b)?;
                     requests.push(Request::new(&b, &ids, None));
                     let term = terms(i, var, made.obj, vec![], &ids)?.swap_remove(0);
-                    physics.points.push(point_term(i, term, &made.at)?);
+                    physics
+                        .points
+                        .push(point_term(i, term, &made.at, made.moving)?);
                 }
                 _ => return Err(wrong(i)),
             }
@@ -434,6 +436,7 @@ impl Objects {
         physics.remembered.clone_from(&env.remembered);
         physics.grad_dot = env.grad_dot;
         physics.sizes = env.sizes;
+        physics.nonlocal = env.nonlocal;
         Ok(Made {
             physics,
             aux: aux_terms,

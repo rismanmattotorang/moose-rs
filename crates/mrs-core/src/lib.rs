@@ -4,6 +4,9 @@
 //! Shared foundation types: source locations and the workspace error type.
 #![forbid(unsafe_code)]
 
+mod random;
+pub use random::Random;
+
 use std::fmt;
 use std::sync::Arc;
 

@@ -90,7 +90,7 @@ impl Made {
     }
 }
 
-fn section(name: &str, loc: &Loc, children: Vec<Node>) -> Node {
+pub(crate) fn section(name: &str, loc: &Loc, children: Vec<Node>) -> Node {
     Node {
         data: Data::Section {
             name: name.to_string(),

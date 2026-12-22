@@ -60,7 +60,7 @@ impl Problem {
         self.fields.u_older.clone_from(&self.fields.u);
         self.fields.aux_old.clone_from(&self.fields.aux);
         self.fields.aux_older.clone_from(&self.fields.aux);
-        result
+        result.and_then(|()| self.check_functions())
     }
 
     fn apply(&self, ic: &IcTerm, x: &mut [f64]) -> Result<()> {

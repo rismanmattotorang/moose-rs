@@ -388,6 +388,8 @@ version = "0.1.0"
 dependencies = [
  "mrs-ad",
  "mrs-core",
+ "mrs-fe",
+ "mrs-mesh",
  "mrs-objects",
  "mrs-params",
 ]
@@ -399,6 +401,8 @@ dependencies = [
  "mrs-ad",
  "mrs-core",
  "mrs-expr",
+ "mrs-fe",
+ "mrs-io",
  "mrs-mesh",
  "mrs-params",
  "serde_json",

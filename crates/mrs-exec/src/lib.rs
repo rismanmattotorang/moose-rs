@@ -197,6 +197,8 @@ pub struct Problem {
     pub origin: Option<Origin>,
     /// Values with which variables start, by node or by element.
     pub given: Vec<(Coupled, Vec<f64>)>,
+    /// The first value that a function could not give.
+    pub failure: std::sync::Arc<std::sync::OnceLock<String>>,
     /// Names of the remembered material properties.
     pub remembered: Vec<String>,
     pub(crate) clock: checkpoint::Clock,
@@ -272,6 +274,7 @@ impl Problem {
             steer: None,
             origin: None,
             given: Vec::new(),
+            failure: Default::default(),
             remembered: Vec::new(),
             clock: checkpoint::Clock::default(),
             #[cfg(feature = "petsc")]
@@ -285,6 +288,32 @@ impl Problem {
             row_scale,
             lumped,
         }
+    }
+
+    /// Reports a value that a function could not give since the start.
+    pub(crate) fn check_functions(&self) -> mrs_core::Result<()> {
+        match self.failure.get() {
+            Some(text) => Err(mrs_core::Error::input(text)),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads the places of the sources that follow a reporter, and finds their elements.
+    pub(crate) fn move_points(&mut self) -> mrs_core::Result<()> {
+        let mut changed = false;
+        for p in &mut self.physics.points {
+            if let Some(moving) = &p.moving {
+                let at = moving(&self.fields.ctx())?;
+                changed |= at != p.at;
+                p.at = at;
+            }
+        }
+        if changed {
+            for text in self.asm.locate_points(&self.physics.points)? {
+                self.warn(&text)?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the terms. The postprocessors keep their places.

@@ -187,9 +187,10 @@ impl InputParameters {
     /// Adapts the parameters that a base class declares for all its classes to what MOOSE has
     /// for this one: some do not exist, and `boundary` is required for some.
     pub fn as_upstream(mut self) -> Self {
-        const SHARED: [&str; 5] = [
+        const SHARED: [&str; 6] = [
             "block",
             "boundary",
+            "drop_duplicate_points",
             "implicit",
             "seed",
             "use_displaced_mesh",
