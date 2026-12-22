@@ -26,7 +26,7 @@ use mrs_fe::{Family, FeType};
 use mrs_hit::Node;
 use mrs_mesh::Mesh;
 use mrs_objects::WeakObj;
-use mrs_objects::{Base, Build, Builder, Coupled, Env, Field, find_class};
+use mrs_objects::{Base, Build, Builder, Coupled, Env, Field};
 use mrs_params::{InputParameters, unknown_object};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,15 @@ pub(crate) struct Reader<'a> {
     pub allow_unused: bool,
     /// Unused parameters. They are reported last, so that other errors come first, as in MOOSE.
     pub unused: RefCell<Vec<Error>>,
+}
+
+/// Every ported class of the framework and of the modules.
+pub(crate) fn registry() -> impl Iterator<Item = &'static mrs_objects::Class> {
+    let modules = mrs_mod_heat_transfer::CLASSES.iter().copied().flatten();
+    mrs_objects::registry().chain(modules)
+}
+pub(crate) fn find_class(name: &str) -> Option<&'static mrs_objects::Class> {
+    registry().find(|c| c.name == name)
 }
 
 impl<'a> Reader<'a> {
@@ -222,13 +231,6 @@ impl<'a> Reader<'a> {
         }
         let mut p = c.params();
         self.read(&mut p, b, path)?;
-        if p.declares("use_displaced_mesh")
-            && p.is_set("use_displaced_mesh")
-            && p.bool("use_displaced_mesh")?
-        {
-            return Err(Error::not_ported("displaced meshes are not ported yet")
-                .at(p.loc_of("use_displaced_mesh")));
-        }
         self.check_tags(c, &p)?;
         Ok(Item { class: c, p })
     }
@@ -356,6 +358,12 @@ pub fn build(
                     | "ConvectionDiffusion"
                     | "ProjectedStatefulMaterialStorage"
                     | "TimeSteppers"
+                    | "FlowChannels"
+                    | "GrayDiffuseRadiation"
+                    | "MortarGapHeatTransfer"
+                    | "RayBCs"
+                    | "RayKernels"
+                    | "ThermalContact"
             );
             let e = if known {
                 Error::not_ported(format!("the [{}] system is not ported yet", s.name()))

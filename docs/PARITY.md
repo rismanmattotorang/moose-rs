@@ -5,7 +5,7 @@ those of the pinned MOOSE tree and are used unchanged. *Not ported* means that m
 stopped with a `NOT PORTED` error that names the missing feature. *Skipped* tests need
 MPI, optional libraries, or a test that did not pass.
 
-| Directory of `test/tests` | Passed | Failed | Not ported | Skipped | Total |
+| Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | auxkernels | 29 | 0 | 124 | 16 | 169 |
 | bcs | 74 | 0 | 34 | 10 | 118 |
@@ -15,13 +15,14 @@ MPI, optional libraries, or a test that did not pass.
 | materials | 107 | 0 | 139 | 20 | 266 |
 | mesh | 17 | 1 | 91 | 33 | 142 |
 | misc | 100 | 3 | 152 | 75 | 330 |
+| modules/heat_transfer | 38 | 1 | 220 | 52 | 311 |
 | outputs | 43 | 1 | 181 | 69 | 294 |
 | postprocessors | 93 | 14 | 124 | 10 | 241 |
 | time_integrators | 70 | 1 | 24 | 5 | 100 |
 | time_steppers | 34 | 1 | 26 | 11 | 72 |
 | userobjects | 64 | 0 | 136 | 21 | 221 |
 | vectorpostprocessors | 62 | 0 | 39 | 13 | 114 |
-| **Total** | **910** | **22** | **1229** | **335** | **2496** |
+| **Total** | **948** | **23** | **1449** | **387** | **2807** |
 
 ## Known failures
 
@@ -30,6 +31,7 @@ MPI, optional libraries, or a test that did not pass.
 * `misc/check_error.checked_pointer_param_test`: the error gives a position here, not a range of columns
 * `misc/check_error.missing_req_par_action_obj_test`: the input has several errors; the expected one belongs to the ConvectionDiffusion action, which is not ported
 * `misc/check_error.steady_no_converge`: expects the solver to fail on a badly scaled system; the direct solver used here solves it
+* `modules/heat_transfer/joule_heating.ad_joule_heating_jacobian`: the absolute tolerance is for a matrix that MOOSE scales first; the relative difference here is 2.1e-11 against a limit of 3.2e-6
 * `outputs/residuals_output.no_nonlinear_residuals`: expects the history of the linear solver; the direct solver used here has none
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one

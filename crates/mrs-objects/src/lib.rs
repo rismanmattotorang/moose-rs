@@ -29,11 +29,14 @@ mod vectors;
 
 pub use aux::property_aux;
 pub use build::{
-    Base, Build, Builder, Class, EXEC, Env, Field, Kind, MaterialInfo, Props, common_params,
-    find_class, registry,
+    Base, Build, Builder, Class, EXEC, Env, Field, Functor, Kind, MaterialInfo, Props,
+    common_params, registry,
 };
 pub use functions::{Constant, Function, FunctionRef, inline_function};
 pub use ics::Ic;
+pub use kernels::{body_force, p_body_force};
+pub use materials::derivative_name;
+pub use matlib::tensor_entries;
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
 

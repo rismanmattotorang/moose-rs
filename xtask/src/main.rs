@@ -32,7 +32,9 @@ fn main() -> ExitCode {
         ["corpus", "roundtrip"] => corpus::roundtrip(),
         ["corpus", "compare-hit", hit] => corpus::compare_with_upstream(hit),
         ["registry", "scan"] => registry::scan(),
-        ["parity", "schema", upstream, ours] => parity::schema(upstream, ours),
+        ["parity", "schema", upstream @ .., ours] if !upstream.is_empty() => {
+            parity::schema(upstream, ours)
+        }
         ["parity", "system", dirs @ ..] => system::compare(dirs),
         ["parity", reports @ ..] => parity::track(reports),
         ["plan", rest @ ..] => plan::plan(rest),
@@ -48,7 +50,7 @@ fn main() -> ExitCode {
                  corpus compare-hit BIN  compare rendering with upstream's `hit format`\n\
                  registry scan           regenerate the table of upstream object names\n\
                  parity REPORT..         write docs/PARITY.md from runner reports; fail on new failures\n\
-                 parity schema UP OURS   compare `moose_test-opt --json` with `moose-rs --json`\n\
+                 parity schema UP... OURS  compare `moose_test-opt --json` with `moose-rs --json`\n\
                  parity system DIR..     compare residuals and Jacobians with the reference build\n\
                  plan [--top N]          rank the next port bundles\n\
                  bench [RUNS]            time the assembly and whole runs against the reference build\n\

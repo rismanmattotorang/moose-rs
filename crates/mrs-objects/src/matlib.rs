@@ -422,7 +422,7 @@ fn converter(b: &mut Build) -> R {
 
 /// Components, row by row, of a tensor given by 1, 3, 6 or 9 entries
 /// (`RankTwoTensor::fillFromInputVector`).
-fn tensor<V: Clone>(b: &Build, v: &[V], zero: V) -> Result<Vec<V>> {
+pub fn tensor_entries<V: Clone>(b: &Build, v: &[V], zero: V) -> Result<Vec<V>> {
     let at: [usize; 9] = match v.len() {
         1 => [0, 9, 9, 9, 0, 9, 9, 9, 0],
         3 => [0, 9, 9, 9, 1, 9, 9, 9, 2],
@@ -444,7 +444,7 @@ fn p_constant_tensor() -> InputParameters {
     p_tensor("tensor_values", Ty::Reals, doc).only(&[("constant_on", "SUBDOMAIN")])
 }
 fn constant_tensor(b: &mut Build) -> R {
-    let v = tensor(b, &b.p.reals("tensor_values")?, 0.0)?;
+    let v = tensor_entries(b, &b.p.reals("tensor_values")?, 0.0)?;
     b.declare_as(&b.p.str("tensor_name")?, Kind::Tensor, 9)?;
     Ok(Box::new(Constants(v)))
 }
@@ -470,7 +470,7 @@ fn function_list(b: &Build, param: &str) -> Result<Vec<FunctionRef>> {
 }
 fn function_tensor(b: &mut Build) -> R {
     let f = function_list(b, "tensor_functions")?;
-    let f = tensor(b, &f, b.function_named("tensor_functions", "0")?)?;
+    let f = tensor_entries(b, &f, b.function_named("tensor_functions", "0")?)?;
     b.declare_as(&b.p.str("tensor_name")?, Kind::Tensor, 9)?;
     Ok(Box::new(Functions(f)))
 }

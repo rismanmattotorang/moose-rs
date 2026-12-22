@@ -25,7 +25,7 @@ SPECS.md  CLAUDE.md  PROMPT.md
 paper/        LaTeX report: moose-rs.tex, sections/*.tex, refs.bib  →  moose-rs.pdf
 vendors/      read-only upstream clones (MOOSE, libMesh, PETSc, FEniCSx, openCFS, preCICE, Smiley, Rust references)
 docs/         archived draft
-crates/       16 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
+crates/       17 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
 xtask/        corpus index, bundle planner, parity tracker, schema comparison
 tests/        exceptions.txt, ported-objects.txt, upstream-specs/summary.json (generated index)
 fuzz/         fuzz targets of the parsers (nightly)
@@ -45,7 +45,7 @@ cargo run --release -p mrs-cli -- --json # declared parameters of the ported cla
 cargo xtask corpus index                 # count specs, cases and testers
 cargo xtask corpus roundtrip             # parse and write back every upstream input
 cargo xtask plan --top 10                # next port units from the dependency graph
-cargo xtask parity schema UP OURS        # compare two --json dumps
+cargo xtask parity schema UP... OURS     # compare --json dumps of MOOSE and its modules with ours
 cargo xtask parity system kernels bcs    # first residual and Jacobian against MOOSE, after a sweep
 cargo xtask bench 3                      # speed against ./oracle, macOS; about an hour
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours

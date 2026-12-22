@@ -40,7 +40,9 @@ pub fn track(reports: &[&str]) -> Res<()> {
     let mut new = Vec::new();
     let mut listed = Vec::new();
     for (name, (status, reason)) in &results {
-        let group = name.split(['/', '.']).next().unwrap_or(name);
+        let parts = if name.starts_with("modules/") { 2 } else { 1 };
+        let end = name.match_indices(['/', '.']).nth(parts - 1);
+        let group = end.map_or(&name[..], |(i, _)| &name[..i]);
         let k = match status.as_str() {
             "passed" => 0,
             "failed" => 1,
@@ -63,7 +65,7 @@ pub fn track(reports: &[&str]) -> Res<()> {
          those of the pinned MOOSE tree and are used unchanged. *Not ported* means that moose-rs\n\
          stopped with a `NOT PORTED` error that names the missing feature. *Skipped* tests need\n\
          MPI, optional libraries, or a test that did not pass.\n\n\
-         | Directory of `test/tests` | Passed | Failed | Not ported | Skipped | Total |\n\
+         | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |\n\
          |---|---:|---:|---:|---:|---:|\n",
     );
     let mut sum = [0; 4];
@@ -127,17 +129,19 @@ fn upstream_classes(v: &Value, out: &mut HashMap<String, Value>) {
 }
 
 /// Compares names, required flags and defaults of parameters.
-pub fn schema(upstream: &str, ours: &str) -> Res<()> {
-    let text = std::fs::read_to_string(upstream)?;
-    // the dump is framed by marker lines
-    let body = text
-        .split_once("**START JSON DATA**")
-        .map_or(&text[..], |(_, b)| b);
-    let body = body
-        .split_once("**END JSON DATA**")
-        .map_or(body, |(b, _)| b);
+pub fn schema(upstream: &[&str], ours: &str) -> Res<()> {
     let mut theirs = HashMap::new();
-    upstream_classes(&serde_json::from_str(body.trim())?, &mut theirs);
+    for file in upstream {
+        let text = std::fs::read_to_string(file)?;
+        // the dump is framed by marker lines
+        let body = text
+            .split_once("**START JSON DATA**")
+            .map_or(&text[..], |(_, b)| b);
+        let body = body
+            .split_once("**END JSON DATA**")
+            .map_or(body, |(b, _)| b);
+        upstream_classes(&serde_json::from_str(body.trim())?, &mut theirs);
+    }
     let ours: Value = serde_json::from_str(&std::fs::read_to_string(ours)?)?;
     // MOOSE prints booleans as 0 and 1
     let same = |a: &str, b: &str, boolean: bool| {
@@ -179,7 +183,10 @@ pub fn schema(upstream: &str, ours: &str) -> Res<()> {
             params += 1;
             let need = u["required"].as_bool().unwrap_or(false);
             match (need, d["required"].as_bool().unwrap_or(false)) {
-                (true, false) if d["ported"] == true => {
+                // a derived class may set a value for a required parameter
+                (true, false)
+                    if d["ported"] == true && u["default"].as_str().unwrap_or("").is_empty() =>
+                {
                     problems.insert(format!("{class}/{name}: required in MOOSE"));
                 }
                 (false, true) => {

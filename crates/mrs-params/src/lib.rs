@@ -64,6 +64,8 @@ pub struct InputParameters {
     pub path: String,
     pub loc: Loc,
     decls: Vec<Param>,
+    /// Old names of parameters, and their present names.
+    renamed: Vec<(&'static str, &'static str)>,
     values: BTreeMap<String, (String, Loc)>,
 }
 
@@ -150,6 +152,15 @@ impl InputParameters {
         }
         self
     }
+    /// An old name under which a parameter is still accepted.
+    pub fn renamed(mut self, old: &'static str, new: &'static str) -> Self {
+        self.renamed.push((old, new));
+        self
+    }
+    fn present_name<'b>(&self, name: &'b str) -> &'b str {
+        let found = self.renamed.iter().find(|r| r.0 == name);
+        found.map_or(name, |r| r.1)
+    }
     /// Restricts the value of a parameter declared before.
     pub fn range(mut self, name: &str, condition: &'static str) -> Self {
         if let Some(d) = self.decls.iter_mut().find(|d| d.name == name) {
@@ -170,6 +181,7 @@ impl InputParameters {
         for d in other.decls {
             self = self.push(d);
         }
+        self.renamed.extend(other.renamed);
         self
     }
     /// Adapts the parameters that a base class declares for all its classes to what MOOSE has
@@ -197,6 +209,7 @@ impl InputParameters {
         &self.decls
     }
     pub fn declares(&self, name: &str) -> bool {
+        let name = self.present_name(name);
         self.decls.iter().any(|d| d.name == name)
     }
 
@@ -204,6 +217,7 @@ impl InputParameters {
 
     /// Assigns and checks one value.
     pub fn set(&mut self, name: &str, value: &str, loc: &Loc) -> Result<()> {
+        let name = self.present_name(name);
         let Some(d) = self.decls.iter().find(|d| d.name == name) else {
             return Err(self.unused(name, loc));
         };
@@ -270,7 +284,8 @@ impl InputParameters {
             self.set(n, &f.text().unwrap_or_default(), &f.loc)?;
         }
         for f in globals.iter().flat_map(|g| g.fields()) {
-            if self.declares(f.name()) && !self.values.contains_key(f.name()) {
+            let n = self.present_name(f.name());
+            if self.declares(n) && !self.values.contains_key(n) {
                 self.set(f.name(), &f.text().unwrap_or_default(), &f.loc)?;
             }
         }
@@ -357,7 +372,7 @@ impl InputParameters {
         self.parse(name, |s| s.trim().parse().ok())
     }
     pub fn uint(&self, name: &str) -> Result<usize> {
-        self.parse(name, |s| s.trim().parse().ok())
+        self.parse(name, |s| to_uint(s).map(|v| v as usize))
     }
     pub fn bool(&self, name: &str) -> Result<bool> {
         self.parse(name, |s| mrs_hit::to_bool(s.trim()))
@@ -398,6 +413,15 @@ fn to_real(s: &str) -> Option<f64> {
     s.parse().ok()
 }
 
+/// A count; MOOSE also takes a real number with a whole value.
+fn to_uint(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let whole = |v: &f64| v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(v);
+    s.parse()
+        .ok()
+        .or_else(|| to_real(s).filter(whole).map(|v| v as u32))
+}
+
 fn to_point(s: &str) -> Option<[f64; 3]> {
     let v: Vec<f64> = s.split_whitespace().map(to_real).collect::<Option<_>>()?;
     v.try_into().ok()
@@ -423,7 +447,7 @@ fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     let ok = match d.ty {
         Ty::Real => to_real(v).is_some(),
         Ty::Int => v.trim().parse::<i64>().is_ok(),
-        Ty::Uint => v.trim().parse::<u32>().is_ok(),
+        Ty::Uint => to_uint(v).is_some(),
         Ty::Bool => mrs_hit::to_bool(v.trim()).is_some(),
         Ty::Str | Ty::Strs => true,
         Ty::Reals => all(&|w| to_real(w).is_some()),

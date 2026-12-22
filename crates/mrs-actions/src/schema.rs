@@ -119,7 +119,7 @@ pub(crate) fn variable() -> InputParameters {
 
 /// Declared parameters of a ported class; `None` if it is not ported.
 pub fn schema(class: &str) -> Option<InputParameters> {
-    mrs_objects::find_class(class)
+    crate::find_class(class)
         .map(|c| c.params())
         .or_else(|| mesh::schema(class))
         .or_else(|| crate::run::schema(class))
@@ -127,7 +127,7 @@ pub fn schema(class: &str) -> Option<InputParameters> {
 
 /// Names of all ported classes, sorted.
 pub fn ported_classes() -> Vec<&'static str> {
-    let mut v: Vec<&str> = mrs_objects::registry()
+    let mut v: Vec<&str> = crate::registry()
         .map(|c| c.name)
         .chain(mesh::CLASSES)
         .collect();

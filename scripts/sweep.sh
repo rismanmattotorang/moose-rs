@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="${MOOSE_DIR:-vendors/moose}"
 [ $# -gt 0 ] || set -- kernels bcs ics functions postprocessors materials mesh misc \
-  userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers
+  userobjects vectorpostprocessors auxkernels outputs time_integrators time_steppers modules/heat_transfer
 cargo build --release -p mrs-cli
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/moose-rs-specs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -13,8 +13,10 @@ mkdir -p target/reports
 reports=()
 for d in "$@"; do
   # failures are judged by `xtask parity`, which knows the listed exceptions
-  "${CARGO_TARGET_DIR:-target}/release/moose-rs" test --root "$ROOT" --spec "test/tests/$d" --work "$WORK/$d" \
-    -j "${JOBS:-2}" --report "target/reports/$d.json" | tail -1 | sed "s|^|$d: |" || true
-  reports+=("target/reports/$d.json")
+  case "$d" in modules/*) spec="$d/test/tests" ;; *) spec="test/tests/$d" ;; esac
+  report="target/reports/${d#modules/}.json"
+  "${CARGO_TARGET_DIR:-target}/release/moose-rs" test --root "$ROOT" --spec "$spec" --work "$WORK/$d" \
+    -j "${JOBS:-2}" --report "$report" | tail -1 | sed "s|^|$d: |" || true
+  reports+=("$report")
 done
 cargo xtask parity "${reports[@]}"

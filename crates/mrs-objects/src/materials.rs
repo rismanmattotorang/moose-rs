@@ -141,7 +141,7 @@ impl Material for ParsedMaterial {
     }
 }
 /// `DerivativeMaterialPropertyNameInterface::derivativePropertyName`.
-pub(crate) fn derivative_name(base: &str, by: &[String]) -> String {
+pub fn derivative_name(base: &str, by: &[String]) -> String {
     let mut by = by.to_vec();
     by.sort();
     let power = |n: usize| {

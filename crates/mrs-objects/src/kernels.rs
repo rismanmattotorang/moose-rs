@@ -315,7 +315,8 @@ fn mat_reaction(b: &mut Build) -> Obj {
     }))
 }
 
-fn p_body_force() -> InputParameters {
+/// Parameters of `BodyForce`.
+pub fn p_body_force() -> InputParameters {
     none()
         .def(
             "value",
@@ -344,7 +345,8 @@ fn force(b: &mut Build) -> Result<BodyForce> {
         pp,
     })
 }
-fn body_force(b: &mut Build) -> Obj {
+/// Builder of `BodyForce`.
+pub fn body_force(b: &mut Build) -> Obj {
     Ok(Box::new(force(b)?))
 }
 fn p_mat_body_force() -> InputParameters {

@@ -38,7 +38,8 @@ jobs:
           git init -q vendors/moose && cd vendors/moose
           git remote add origin https://github.com/idaholab/moose
           git config core.sparseCheckout true
-          git sparse-checkout set test/tests framework/src framework/include test/src modules/heat_transfer/test
+          git sparse-checkout set --no-cone /test/tests /test/src /test/testroot /framework/src /framework/include \
+            /modules/heat_transfer/test /modules/heat_transfer/src /modules/heat_transfer/include /modules/heat_transfer/testroot
           git fetch -q --depth 1 --filter=blob:none origin "$pin"
           git checkout -q FETCH_HEAD
       - run: JOBS=4 scripts/sweep.sh

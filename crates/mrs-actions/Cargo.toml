@@ -22,6 +22,7 @@ mrs-fe.workspace = true
 mrs-dof.workspace = true
 mrs-io.workspace = true
 mrs-objects.workspace = true
+mrs-mod-heat-transfer.workspace = true
 mrs-assembly.workspace = true
 mrs-exec.workspace = true
 

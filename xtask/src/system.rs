@@ -114,14 +114,17 @@ fn norms(text: &str) -> Vec<f64> {
 
 /// Runs the passing tests of some directories (reports in `target/reports`) with both programs.
 pub fn compare(dirs: &[&str]) -> Res<()> {
-    let ours_bin = root().join("target/release/moose-rs");
-    let moose_bin = root().join("oracle/moose/test/moose_test-opt");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root().join("target"), PathBuf::from);
+    let ours_bin = target.join("release/moose-rs");
     let work = root().join("target/system");
     let (mut same, mut history, mut seen) = (0, 0, Vec::new());
     let (mut differ, mut skipped, mut other) = (Vec::new(), Vec::new(), Vec::new());
     let mut top = 0.0f64;
     for dir in dirs {
-        let text = std::fs::read_to_string(root().join(format!("target/reports/{dir}.json")))?;
+        let text = std::fs::read_to_string(root().join(format!(
+            "target/reports/{}.json",
+            dir.trim_start_matches("modules/")
+        )))?;
         let report: Vec<serde_json::Value> = serde_json::from_str(&text)?;
         for r in &report {
             let name = r["name"].as_str().unwrap_or_default();
@@ -130,7 +133,7 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
                 continue;
             }
             let (place, case) = name.split_once('.').ok_or("bad test name")?;
-            let from = moose().join("test/tests").join(place);
+            let (from, moose_bin) = located(place);
             let spec = mrs_hit::parse_file(&from.join("tests"))?;
             let list = mrs_test::cases(&spec);
             let c = list.iter().find(|c| c.name == case).ok_or("no such case")?;
@@ -193,6 +196,24 @@ pub fn compare(dirs: &[&str]) -> Res<()> {
     Ok(())
 }
 
+/// Directory of a spec by its name in the reports, and the MOOSE program that can run it.
+fn located(place: &str) -> (PathBuf, PathBuf) {
+    let built = root().join("oracle/moose");
+    match place
+        .strip_prefix("modules/")
+        .and_then(|p| p.split_once('/'))
+    {
+        Some((module, rest)) => (
+            moose().join(format!("modules/{module}/test/tests/{rest}")),
+            built.join(format!("modules/{module}/{module}-opt")),
+        ),
+        None => (
+            moose().join("test/tests").join(place),
+            built.join("test/moose_test-opt"),
+        ),
+    }
+}
+
 enum Outcome {
     Compared {
         r: (f64, String),
@@ -204,11 +225,18 @@ enum Outcome {
 }
 
 fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> Res<Outcome> {
-    let file: PathBuf = dir.join(input);
-    let tree = mrs_hit::parse_file(&file)?;
-    let mut common: Vec<String> = vec!["-i".into(), input.into()];
+    let inputs = mrs_test::shell_words(input);
+    let mut kind = None;
+    let mut preconditioned = false;
+    for f in &inputs {
+        let tree = mrs_hit::parse_file(&dir.join(f))?;
+        kind = tree.str("Executioner/type").or(kind);
+        preconditioned |= tree.find("Preconditioning").is_some();
+    }
+    let mut common = vec!["-i".to_string()];
+    common.extend(inputs);
     common.extend(args.iter().cloned());
-    if tree.str("Executioner/type").as_deref() == Some("Transient") {
+    if kind.as_deref() == Some("Transient") {
         common.push("Executioner/num_steps=1".into());
     }
     let files = ["ours.txt", "J.bin", "r.bin"].map(|f| dir.join(f));
@@ -235,7 +263,7 @@ fn one(dir: &Path, input: &str, args: &[String], ours: &Path, moose: &Path) -> R
         "-ksp_rtol",
         "1e-10",
     ]);
-    if tree.find("Preconditioning").is_none() {
+    if !preconditioned {
         m.args([
             "Preconditioning/cmp/type=SMP",
             "Preconditioning/cmp/full=true",

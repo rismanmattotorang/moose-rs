@@ -618,7 +618,7 @@ pub struct Class {
 }
 
 impl Class {
-    pub(crate) const fn new(
+    pub const fn new(
         name: &'static str,
         base: Base,
         params: fn() -> InputParameters,
@@ -633,11 +633,11 @@ impl Class {
             build,
         }
     }
-    pub(crate) const fn timed(mut self) -> Self {
+    pub const fn timed(mut self) -> Self {
         self.time = true;
         self
     }
-    pub(crate) const fn on(mut self, field: Field) -> Self {
+    pub const fn on(mut self, field: Field) -> Self {
         self.field = field;
         self
     }
@@ -839,8 +839,4 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
     ]
     .into_iter()
     .flatten()
-}
-
-pub fn find_class(name: &str) -> Option<&'static Class> {
-    registry().find(|c| c.name == name)
 }
