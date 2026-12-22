@@ -166,11 +166,13 @@ fn cross(a: Point, b: Point) -> Point {
 
 /// Measure and inverse of the map of an element of dimension `d`. An element that does not lie in
 /// the leading coordinates, such as a line in a plane, has the pseudo-inverse and the square root
-/// of the metric determinant.
+/// of the metric determinant. As in libMesh, the measure of lines and surfaces is positive for
+/// either orientation.
 fn inverse(m: &[[f64; 3]; 3], d: usize) -> (f64, [[f64; 3]; 3]) {
     let outside = (d..3).any(|j| m[j][..d].iter().any(|&x| x != 0.0));
-    if d == 3 || !(outside || d == 1 && m[0][0] < 0.0) {
-        return invert(m, d);
+    if d == 3 || !outside {
+        let (det, inv) = invert(m, d);
+        return (if d == 3 { det } else { det.abs() }, inv);
     }
     let mut metric = [[0.0; 3]; 3];
     for a in 0..d {

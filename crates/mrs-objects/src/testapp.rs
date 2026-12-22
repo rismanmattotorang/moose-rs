@@ -689,7 +689,72 @@ const fn side(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) 
     Class::new(name, Base::IntegratedBc, p, Builder::Weak(b))
 }
 
+/// `VecRangeCheckMaterial`: only checks its parameters.
+struct Nothing;
+impl Material for Nothing {
+    fn eval<T: Scalar>(&self, _: &Ctx, _: &Qp<T>, _: &mut [T]) {}
+}
+fn p_ranges() -> InputParameters {
+    [
+        ("rv3", Ty::Reals, "rv3_size = 3", "Real vector of length 3"),
+        ("iv3", Ty::Ints, "iv3_size = 3", "Int vector of length 3"),
+        (
+            "rvp",
+            Ty::Reals,
+            "rvp > 0",
+            "Real vector of all positive values",
+        ),
+        (
+            "uvg",
+            Ty::Ints,
+            "uvg_0 > uvg_1",
+            "Unsigned int vector where component 0 is bigger than component 1",
+        ),
+        (
+            "lvg",
+            Ty::Ints,
+            "lvg_0 > lvg_1",
+            "Long vector where component 0 is bigger than component 1",
+        ),
+        (
+            "ivg",
+            Ty::Ints,
+            "ivg_0 > ivg_1",
+            "Int vector where component 0 is bigger than component 1",
+        ),
+        (
+            "rvg",
+            Ty::Reals,
+            "rvg_0 > rvg_1",
+            "Real vector where component 0 is bigger than component 1",
+        ),
+        (
+            "rvl",
+            Ty::Reals,
+            "rvl_10 > 0",
+            "Testing if component 10 is positive (usually we should have a size check here as well)",
+        ),
+        (
+            "rve",
+            Ty::Reals,
+            "rve_size = 0 | rve_size = 3",
+            "Vector with either 0 or 3 components",
+        ),
+    ]
+    .into_iter()
+    .fold(none(), |p, (n, ty, range, doc)| p.req(n, ty, doc).range(n, range))
+}
+fn ranges(_: &mut Build) -> Result<Box<dyn MaterialObj>> {
+    Ok(Box::new(Nothing))
+}
+
 pub(crate) const CLASSES: &[Class] = &[
+    Class::new(
+        "VecRangeCheckMaterial",
+        Base::Material,
+        p_ranges,
+        Builder::Material(ranges),
+    ),
     kernel("GaussContForcing", p_gauss, gauss),
     kernel("PReaction", p_power_reaction, power_reaction),
     kernel("MassMatrix", p_mass, mass),

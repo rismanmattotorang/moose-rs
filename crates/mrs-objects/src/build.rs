@@ -1061,6 +1061,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::tags::CLASSES,
         crate::nodal::CLASSES,
         crate::functors::CLASSES,
+        crate::further::CLASSES,
         crate::ids::CLASSES,
         crate::csv::CLASSES,
         crate::layered::CLASSES,

@@ -20,6 +20,7 @@ mod faces;
 mod fields;
 mod functions;
 mod functors;
+mod further;
 mod gap;
 mod ics;
 mod ids;
@@ -48,6 +49,7 @@ pub use constraints::{Law, Tie};
 pub use dampers::{Damper, Rule};
 pub use functions::{Constant, Function, FunctionRef, chain_function, inline_function};
 pub use functors::{Defined, Functor, combine};
+pub use further::ProjectionOf;
 pub use gap::p_search;
 pub use ics::{At, Ic};
 pub use kernels::{body_force, p_body_force};
@@ -337,6 +339,10 @@ pub trait Aux: Send + Sync {
     }
     /// The kernel copies entries of a tagged vector instead of computing values.
     fn copies(&self) -> Option<TagCopy> {
+        None
+    }
+    /// The kernel projects a variable, which at nodes needs the elements around them.
+    fn projects(&self) -> Option<ProjectionOf> {
         None
     }
 }

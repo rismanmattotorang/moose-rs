@@ -4,7 +4,58 @@
 
 //! Mesh modifiers used by the core mesh generators.
 
-use crate::{Mesh, Point};
+use crate::{ElemType, Mesh, Point};
+
+/// Turns the orientation of an element over (libMesh's `Elem::flip`) and returns the new numbers
+/// of its sides.
+pub fn flip(m: &mut Mesh, e: usize) -> Vec<usize> {
+    use ElemType::*;
+    let t = m.types[e];
+    let (nodes, sides): (&[[usize; 2]], Option<[usize; 2]>) = match t {
+        Point => (&[], None),
+        Edge2 | Edge3 => (&[[0, 1]], Some([0, 1])),
+        Tri3 | Tri6 => (&[[0, 1], [4, 5]], Some([1, 2])),
+        Quad4 | Quad8 | Quad9 => (&[[0, 1], [2, 3], [5, 7]], Some([1, 3])),
+        Tet4 | Tet10 => (&[[0, 2], [4, 5], [7, 9]], Some([1, 2])),
+        Hex8 | Hex20 | Hex27 => (
+            &[
+                [0, 1],
+                [2, 3],
+                [4, 5],
+                [6, 7],
+                [9, 11],
+                [12, 13],
+                [14, 15],
+                [17, 19],
+                [22, 24],
+            ],
+            Some([2, 4]),
+        ),
+        Prism6 | Prism15 | Prism18 => (
+            &[[0, 1], [3, 4], [7, 8], [9, 10], [13, 14], [16, 17]],
+            Some([2, 3]),
+        ),
+        Pyramid5 | Pyramid13 | Pyramid14 => {
+            (&[[0, 1], [2, 3], [6, 8], [9, 10], [11, 12]], Some([1, 3]))
+        }
+    };
+    let conn = &mut m.conn[m.offsets[e] as usize..m.offsets[e + 1] as usize];
+    // elements of low order have the first pairs only
+    let n = conn.len();
+    for &[a, b] in nodes.iter().filter(|p| p[1] < n) {
+        conn.swap(a, b);
+    }
+    let mut to: Vec<usize> = (0..t.n_sides()).collect();
+    if let Some([a, b]) = sides {
+        to.swap(a, b);
+        for set in m.side_sets.values_mut() {
+            for (_, s) in set.iter_mut().filter(|(of, _)| *of as usize == e) {
+                *s = to[*s as usize] as u8;
+            }
+        }
+    }
+    to
+}
 
 /// Gives the elements whose centroid lies inside (or outside) a box the block `id`.
 pub fn subdomain_box(

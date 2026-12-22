@@ -43,3 +43,10 @@ path = "fuzz_targets/checkpoint.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stl"
+path = "fuzz_targets/stl.rs"
+test = false
+doc = false
+bench = false

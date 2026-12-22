@@ -83,6 +83,63 @@ fn integer(b: &mut Build) -> Result<Box<dyn Aux>> {
     Ok(Box::new(Number(b.ids("integer_names")?, NO_ID as f64)))
 }
 
+/// `ElementNormalAux`: a component of the normals of the elements.
+struct Normal(Vec<f64>);
+impl Aux for Normal {
+    fn value(&self, _: &Ctx, q: &Qp<f64>) -> f64 {
+        self.0[q.elem as usize]
+    }
+}
+fn p_normal() -> InputParameters {
+    none()
+        .req("component", Ty::Enum("x=0 y=1 z=2"), "The component to compute")
+        .def("3D_default", Ty::Point, "0 0 1", "The value that will be produced for 3D elements, since such elements do not have a 'normal direction'")
+        .def("1D_perp", Ty::Point, "0 0 1", "The normal for all 1D elements will be perpendicular to this vector")
+}
+fn normal(b: &mut Build) -> Result<Box<dyn Aux>> {
+    if b.is_nodal(b.variable()?) {
+        let text = "The variable must be an elemental variable";
+        return Err(b.p.err("variable", text));
+    }
+    let given = |param: &str| match b.p.point(param)? {
+        [0.0, 0.0, 0.0] => Err(b.p.err(param, "Must not be the zero vector")),
+        v => Ok(v),
+    };
+    let (line, solid) = (given("1D_perp")?, given("3D_default")?);
+    let k = match b.p.option("component")?.as_str() {
+        "X" | "0" => 0,
+        "Y" | "1" => 1,
+        _ => 2,
+    };
+    let Some(m) = b.env.mesh.clone() else {
+        return Err(b.p.obj_err("there is no mesh"));
+    };
+    let value = |e: usize| {
+        let x = |i: usize| m.nodes[m.elem(e)[i] as usize];
+        let step = |i: usize| [0, 1, 2].map(|k| x(i + 1)[k] - x(i)[k]);
+        // of the nodes in their order, those in the middle of sides included
+        let parts: Vec<[f64; 3]> = match m.types[e].dim() {
+            1 => (0..m.elem(e).len() - 1)
+                .map(|i| cross(step(i), line))
+                .collect(),
+            2 => (0..m.elem(e).len() - 2)
+                .map(|i| cross(step(i), step(i + 1)))
+                .collect(),
+            _ => vec![solid],
+        };
+        let n = [0, 1, 2].map(|k| parts.iter().map(|p| p[k]).sum::<f64>());
+        n[k] / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+    };
+    Ok(Box::new(Normal((0..m.n_elems()).map(value).collect())))
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 /// `ConstantIDMaterial` of the test application: a value for each number.
 struct ByNumber(Ids, Vec<f64>);
 impl Material for ByNumber {
@@ -278,6 +335,12 @@ pub(crate) const CLASSES: &[Class] = &[
         Base::AuxKernel,
         p_integer,
         Builder::Aux(integer),
+    ),
+    Class::new(
+        "ElementNormalAux",
+        Base::AuxKernel,
+        p_normal,
+        Builder::Aux(normal),
     ),
     Class::new(
         "ConstantIDMaterial",

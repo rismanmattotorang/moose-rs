@@ -301,6 +301,7 @@ impl Objects {
                 return Err(wrong(k));
             };
             let obj = make(&mut b)?;
+            check_coupled(&b, &ids, solution, aux)?;
             requests.push(Request::new(&b, &ids, None));
             let own = saves.tags(k, &mut b, v, None, (solution, aux))?;
             let mut new = terms(k, v, obj, b.extra, &ids)?;

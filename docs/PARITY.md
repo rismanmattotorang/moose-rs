@@ -8,40 +8,40 @@ MPI, optional libraries, or a test that did not pass.
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | actions | 11 | 0 | 11 | 0 | 22 |
-| auxkernels | 70 | 0 | 85 | 14 | 169 |
+| auxkernels | 85 | 0 | 72 | 12 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
 | bcs | 77 | 0 | 31 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
 | constraints | 38 | 0 | 10 | 1 | 49 |
 | controls | 54 | 1 | 15 | 36 | 106 |
-| convergence | 42 | 2 | 19 | 1 | 64 |
+| convergence | 45 | 2 | 16 | 1 | 64 |
 | coord_type | 4 | 0 | 1 | 0 | 5 |
 | dampers | 13 | 0 | 0 | 2 | 15 |
-| dgkernels | 9 | 0 | 15 | 5 | 29 |
+| dgkernels | 11 | 0 | 13 | 5 | 29 |
 | dirackernels | 25 | 0 | 8 | 2 | 35 |
-| executioners | 16 | 1 | 30 | 5 | 52 |
+| executioners | 17 | 1 | 29 | 5 | 52 |
 | fixedbugs | 1 | 0 | 0 | 0 | 1 |
-| functions | 59 | 0 | 21 | 26 | 106 |
+| functions | 63 | 0 | 17 | 26 | 106 |
 | geomsearch | 11 | 1 | 64 | 4 | 80 |
 | globalparams | 1 | 0 | 2 | 0 | 3 |
-| ics | 43 | 0 | 13 | 5 | 61 |
+| ics | 47 | 0 | 11 | 3 | 61 |
 | interfacekernels | 35 | 0 | 13 | 6 | 54 |
 | interfaces | 1 | 0 | 51 | 7 | 59 |
 | kernels | 158 | 1 | 85 | 18 | 262 |
-| materials | 133 | 0 | 116 | 17 | 266 |
+| materials | 140 | 0 | 109 | 17 | 266 |
 | mesh | 55 | 0 | 54 | 33 | 142 |
-| meshgenerators | 533 | 0 | 270 | 78 | 881 |
-| misc | 123 | 3 | 134 | 70 | 330 |
+| meshgenerators | 589 | 0 | 214 | 78 | 881 |
+| misc | 135 | 3 | 122 | 70 | 330 |
 | modules/heat_transfer | 158 | 2 | 105 | 46 | 311 |
 | nodalkernels | 17 | 0 | 13 | 1 | 31 |
-| outputs | 103 | 2 | 137 | 52 | 294 |
-| parser | 18 | 0 | 20 | 4 | 42 |
-| postprocessors | 102 | 14 | 115 | 10 | 241 |
+| outputs | 112 | 2 | 129 | 51 | 294 |
+| parser | 27 | 0 | 11 | 4 | 42 |
+| postprocessors | 103 | 14 | 114 | 10 | 241 |
 | preconditioners | 5 | 0 | 24 | 9 | 38 |
 | problems | 23 | 2 | 23 | 61 | 109 |
 | quadrature | 1 | 0 | 9 | 0 | 10 |
 | reporters | 26 | 0 | 23 | 11 | 60 |
-| restart | 23 | 0 | 14 | 26 | 63 |
+| restart | 24 | 0 | 15 | 24 | 63 |
 | restrictable | 1 | 0 | 18 | 0 | 19 |
 | scalar_kernels | 8 | 0 | 2 | 0 | 10 |
 | scaling | 11 | 0 | 8 | 0 | 19 |
@@ -50,10 +50,10 @@ MPI, optional libraries, or a test that did not pass.
 | time_steppers | 45 | 2 | 20 | 5 | 72 |
 | usability | 5 | 0 | 0 | 2 | 7 |
 | userobjects | 74 | 0 | 128 | 19 | 221 |
-| utils | 1 | 1 | 20 | 20 | 42 |
-| variables | 14 | 0 | 52 | 3 | 69 |
+| utils | 6 | 1 | 16 | 19 | 42 |
+| variables | 19 | 0 | 47 | 3 | 69 |
 | vectorpostprocessors | 77 | 0 | 24 | 13 | 114 |
-| **Total** | **2341** | **33** | **1836** | **628** | **4838** |
+| **Total** | **2475** | **33** | **1710** | **620** | **4838** |
 
 ## Known failures
 

@@ -12,8 +12,10 @@ pub fn order(kind: &str, names: &[(String, Loc)], deps: &[Vec<usize>]) -> Result
     visit(0..deps.len(), deps).map_err(|cycle| {
         let list: Vec<&str> = cycle.iter().map(|&i| names[i].0.as_str()).collect();
         let text = list.join(" <- ");
-        Error::input(format!("Cyclic dependency detected in {kind}:\n  {text}"))
-            .at(&names[cycle[0]].1)
+        Error::input(format!(
+            "Cyclic dependency detected in object ordering:\n {kind}:  {text}"
+        ))
+        .at(&names[cycle[0]].1)
     })
 }
 

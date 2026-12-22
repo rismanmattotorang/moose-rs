@@ -245,7 +245,7 @@ fn add_block_names(m: &mut Mesh, names: &BTreeMap<i32, String>) {
 }
 
 /// Gives all boundaries of the same name the first of their numbers.
-fn merge_names(m: &mut Mesh) {
+pub(crate) fn merge_names(m: &mut Mesh) {
     let mut first: BTreeMap<String, i32> = BTreeMap::new();
     for (id, n) in m.boundary_names.clone() {
         if n.is_empty() {

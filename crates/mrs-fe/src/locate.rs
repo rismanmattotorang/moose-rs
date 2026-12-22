@@ -51,6 +51,31 @@ pub fn hmax(mesh: &Mesh, e: usize) -> f64 {
     h.sqrt()
 }
 
+/// Smallest distance between two vertices of an element.
+pub fn hmin(mesh: &Mesh, e: usize) -> f64 {
+    let v = &mesh.elem(e)[..mesh.types[e].n_vertices()];
+    let mut h = f64::MAX;
+    for (i, &a) in v.iter().enumerate() {
+        for &b in &v[..i] {
+            let (p, q) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
+            h = h.min((0..3).map(|k| (p[k] - q[k]).powi(2)).sum());
+        }
+    }
+    h.sqrt()
+}
+
+/// Volume, area or length of an element.
+pub fn volume(mesh: &Mesh, e: usize) -> f64 {
+    let x: Vec<Point> = (mesh.elem(e).iter())
+        .map(|&n| mesh.nodes[n as usize])
+        .collect();
+    let t = mesh.types[e];
+    let mut g = crate::QpGeom::default();
+    // enough for the determinant of a map of second order
+    crate::Table::volume(t, if t.is_linear() { 3 } else { 7 }).reinit(&x, &mut g);
+    g.jxw.iter().sum()
+}
+
 /// Elements sorted into the cells of a regular grid, for many searches in one mesh.
 #[derive(Clone, Debug)]
 pub struct ElemLocator {

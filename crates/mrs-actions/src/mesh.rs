@@ -6,8 +6,8 @@
 
 use crate::generators::{self, assign, by_normal, choosing, external, filter, on_boundaries};
 use crate::{
-    Reader, diagnostics, extruding, graph, joining, metadata, numbering, quadrilateral, radiation,
-    reshaping, spline, splitting,
+    Reader, curved, diagnostics, extruding, graph, joining, metadata, numbering, quadrilateral,
+    radiation, reshaping, spline, splitting, surfaces,
 };
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
@@ -155,7 +155,7 @@ fn file() -> InputParameters {
 
 pub(crate) fn input() -> InputParameters {
     InputParameters::new()
-        .ignored(&["show_info", "save_with_name"])
+        .def("show_info", Ty::Bool, false, "Whether or not to show mesh info after generating the mesh (bounding box, element types, sidesets, nodesets, subdomains, etc)").ignored(&["save_with_name"])
         .unported(&["output", "nemesis"])
         .req("input", Ty::Str, "The mesh we want to modify")
 }
@@ -205,7 +205,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 0,
                 "This offset is added to the generated boundary IDs",
             )
-            .ignored(&["show_info", "save_with_name"])
+            .def("show_info", Ty::Bool, false, "Whether or not to show mesh info after generating the mesh (bounding box, element types, sidesets, nodesets, subdomains, etc)").ignored(&["save_with_name"])
             .opt("extra_element_integers", Ty::Strs, "Names of extra element integers")
             .unported(&["output", "boundary_names"]),
         "FileMeshGenerator" => file()
@@ -215,7 +215,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 false,
                 "True to indicate that the mesh file this generator is reading can be used for restarting variables",
             )
-            .ignored(&["show_info"]).unported(&[
+            .def("show_info", Ty::Bool, false, "Whether or not to show mesh info after generating the mesh (bounding box, element types, sidesets, nodesets, subdomains, etc)").unported(&[
             "output",
             "discontinuous_spline_extraction",
             "constraint_matrix",
@@ -245,7 +245,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 "Number of grids in all intervals in the Z direction (default to all one)",
             )
             .opt("subdomain_id", Ty::Ints, "Block IDs (default to all zero)")
-            .ignored(&["show_info"])
+            .def("show_info", Ty::Bool, false, "Whether or not to show mesh info after generating the mesh (bounding box, element types, sidesets, nodesets, subdomains, etc)")
             .unported(&[
                 "max_sizes_in_x",
                 "max_sizes_in_y",
@@ -366,12 +366,16 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             "The names of the boundaries to create",
         ),
         "RenameBlockGenerator" => input()
-            .req(
+            .opt(
                 "old_block",
                 Ty::Strs,
                 "The names/IDs of the blocks to rename",
             )
-            .req("new_block", Ty::Strs, "The new names/IDs of the blocks"),
+            .opt("new_block", Ty::Strs, "The new names/IDs of the blocks")
+            .opt("old_block_id", Ty::Ints, "Deprecated: use 'old_block'.")
+            .opt("old_block_name", Ty::Strs, "Deprecated: use 'old_block'.")
+            .opt("new_block_id", Ty::Ints, "Deprecated: use 'new_block'.")
+            .opt("new_block_name", Ty::Strs, "Deprecated: use 'new_block'."),
         "RenameBoundaryGenerator" => input()
             .req(
                 "old_boundary",
@@ -391,6 +395,8 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .or_else(|| quadrilateral::schema(class))
             .or_else(|| numbering::schema(class))
             .or_else(|| splitting::schema(class))
+            .or_else(|| surfaces::schema(class))
+            .or_else(|| curved::schema(class))
             .or_else(|| (class == diagnostics::CLASS).then(diagnostics::schema))
             .or_else(|| (class == spline::CLASS).then(spline::schema))
             .or_else(|| metadata::schema(class))?,
@@ -580,7 +586,7 @@ fn box_mesh(p: &InputParameters) -> Result<Mesh> {
     mrs_mesh::generate(&b, t).map_err(|e| e.at(&p.loc))
 }
 
-fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
+pub(crate) fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
     let name = p.str("file")?;
     let path = r.dir.join(&name);
     if name.ends_with("-mesh.cpa.gz") || path.file_name().is_some_and(|n| n == "LATEST") {
@@ -589,9 +595,15 @@ fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
             .and_then(|b| mrs_exec::read_mesh(&b))
             .map_err(|e| e.at(p.loc_of("file")));
     }
+    if name.ends_with(".stl") {
+        return std::fs::read(&path)
+            .map_err(|e| Error::io(format!("cannot read '{}': {e}", path.display())))
+            .and_then(|b| mrs_io::stl::read(&b))
+            .map_err(|e| e.at(p.loc_of("file")));
+    }
     if !name.ends_with(".e") && !name.ends_with(".exo") && !name.contains(".e-s") {
         return Err(Error::not_ported(format!(
-            "mesh files other than Exodus ('{name}') are not ported yet"
+            "mesh files other than Exodus and STL ('{name}') are not ported yet"
         ))
         .at(p.loc_of("file")));
     }
@@ -637,6 +649,8 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
             "end_mesh",
             "input_mesh_1",
             "input_mesh_2",
+            "proximity_mesh",
+            "manifold",
         ]
         .into_iter()
         .filter(|n| p.declares(n))
@@ -678,7 +692,11 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
     let mut done: Vec<Option<Mesh>> = vec![None; ps.len()];
     for i in order {
         let inputs = deps[i].iter().filter_map(|&d| done[d].clone()).collect();
-        done[i] = Some(run(r, &ps[i], inputs)?);
+        let made = run(r, &ps[i], inputs)?;
+        if ps[i].declares("show_info") && ps[i].bool("show_info")? {
+            describe(&names[i].0, &made);
+        }
+        done[i] = Some(made);
     }
     done[end]
         .take()
@@ -689,6 +707,89 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
 pub(crate) fn boundary_id(m: &Mesh, name: &str) -> i32 {
     m.boundary_id(name)
         .unwrap_or_else(|| modify::next_boundary_id(m).max(1))
+}
+
+/// Prints what a mesh generator made, in the words of libMesh.
+fn describe(name: &str, m: &Mesh) {
+    let kinds = |of: &mut dyn Iterator<Item = ElemType>| {
+        let all: std::collections::BTreeSet<ElemType> = of.collect();
+        let names: Vec<String> = (all.iter().map(|t| format!("{t:?}").to_uppercase())).collect();
+        names.join(", ")
+    };
+    let called = |names: &BTreeMap<i32, String>, id: i32| match names.get(&id) {
+        Some(n) if !n.is_empty() => format!("{id} ({n})"),
+        _ => id.to_string(),
+    };
+    println!("Mesh Generator '{name}'\n Mesh Information:");
+    println!("  n_nodes()={}\n  n_elem()={}", m.n_nodes(), m.n_elems());
+    println!("  n_subdomains()={}", m.blocks().len());
+    let over = |start: f64, with: fn(f64, f64) -> f64| {
+        [0, 1, 2].map(|k| m.nodes.iter().map(|x| x[k]).fold(start, with))
+    };
+    let (lo, hi) = (
+        over(f64::INFINITY, f64::min),
+        over(f64::NEG_INFINITY, f64::max),
+    );
+    println!("\n Mesh Bounding Box:\n  Minimum: {lo:?}\n  Maximum: {hi:?}");
+    println!(
+        "\n Mesh Element Type(s):\n  {}",
+        kinds(&mut m.types.iter().copied())
+    );
+    println!("\n Mesh Nodesets:");
+    for (&id, nodes) in &m.node_sets {
+        println!(
+            "  Nodeset {}, {} nodes",
+            called(&m.boundary_names, id),
+            nodes.len()
+        );
+    }
+    println!("\n Mesh Sidesets:");
+    for (&id, sides) in &m.side_sets {
+        let of = kinds(
+            &mut sides
+                .iter()
+                .map(|&(e, s)| m.types[e as usize].side_type(s as usize)),
+        );
+        println!(
+            "  Sideset {}, {} sides ({of})",
+            called(&m.boundary_names, id),
+            sides.len()
+        );
+    }
+    println!("\n Mesh Subdomains:");
+    for b in m.blocks() {
+        let of = || (0..m.n_elems()).filter(|&e| m.subdomain[e] == b);
+        let kinds = kinds(&mut of().map(|e| m.types[e]));
+        println!(
+            "  Subdomain {}: {} elems ({kinds})",
+            called(&m.block_names, b),
+            of().count()
+        );
+    }
+}
+
+/// The parameter that holds the old or the new blocks of `RenameBlockGenerator`, which has
+/// deprecated names for them.
+fn names_of(r: &Reader, p: &InputParameters, which: &str) -> Result<&'static str> {
+    let [block, id, name] = match which {
+        "old" => ["old_block", "old_block_id", "old_block_name"],
+        _ => ["new_block", "new_block_id", "new_block_name"],
+    };
+    if p.is_set(id) && p.is_set(name) {
+        return Err(p.err(id, format_args!("Cannot use in combination with '{name}'. Please use '{block}' instead; '{id}' and '{name}' are deprecated.")));
+    }
+    let Some(old) = [id, name].into_iter().find(|n| p.is_set(n)) else {
+        return Ok(block);
+    };
+    if p.is_set(block) {
+        return Err(p.err(
+            old,
+            format_args!("Cannot use with '{block}'. Use only '{block}'; '{old}' is deprecated."),
+        ));
+    }
+    let text = format!("The parameter '{old}' is deprecated.\nUse '{block}' instead of '{old}'.");
+    r.deprecated.borrow_mut().push(text);
+    Ok(old)
 }
 
 /// The numbers that blocks or boundaries get from `RenameBlockGenerator` or
@@ -744,6 +845,12 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     }
     if reshaping::CLASSES.contains(&p.class.as_str()) {
         return reshaping::run(r, p, inputs);
+    }
+    if surfaces::CLASSES.contains(&p.class.as_str()) {
+        return surfaces::run(r, p, inputs);
+    }
+    if curved::CLASSES.contains(&p.class.as_str()) {
+        return curved::run(p, inputs);
     }
     if quadrilateral::CLASSES.contains(&p.class.as_str()) {
         return quadrilateral::run(p);
@@ -944,14 +1051,15 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
             modify::add_node_set(&mut m, nodes, id, &n);
         }
         "RenameBlockGenerator" => {
-            let (old, new) = (p.strs("old_block"), p.strs("new_block"));
+            let [from, to] = [names_of(r, p, "old")?, names_of(r, p, "new")?];
+            let (old, new) = (p.strs(from), p.strs(to));
             if old.len() != new.len() {
                 let text = format_args!(
-                    "Length ({}) must be the same length as 'old_block' ({})",
+                    "Length ({}) must be the same length as '{from}' ({})",
                     new.len(),
                     old.len()
                 );
-                return Err(p.err("new_block", text));
+                return Err(p.err(to, text));
             }
             let known = m.blocks();
             let missing: Vec<&str> = (old.iter().map(String::as_str))
@@ -959,16 +1067,14 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
                 .collect();
             if !missing.is_empty() {
                 return Err(p.err(
-                    "old_block",
+                    from,
                     format_args!(
                         "The following blocks were requested to be renamed, but do not exist: {}",
                         missing.join(" ")
                     ),
                 ));
             }
-            let ids = m
-                .resolve_blocks(&old)
-                .map_err(|e| e.at(p.loc_of("old_block")))?;
+            let ids = m.resolve_blocks(&old).map_err(|e| e.at(p.loc_of(from)))?;
             let (targets, names) = renamed(&old, &new, &ids, &m.block_names, false);
             let mut to = BTreeMap::new();
             for (&i, target) in ids.iter().zip(targets) {

@@ -8,9 +8,10 @@ use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
     Coupling, Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, PetscOptions,
-    Rule, Scheme, SolverOptions, Steady, Stepper, Transient, latest, resolve,
+    Rule, Sample, Scheme, SolverOptions, Steady, Stepper, Transient, latest, resolve,
 };
 use mrs_hit::Node;
+use mrs_mesh::Mesh;
 use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
@@ -272,6 +273,14 @@ impl Scales {
     }
 }
 
+/// Class of a [Problem] block and its parameters.
+pub(crate) fn problem_type(b: &Node) -> Result<(String, InputParameters)> {
+    let class = b.str("type").unwrap_or_else(|| "FEProblem".into());
+    let p = (class.ends_with("Problem").then(|| schema(&class)).flatten())
+        .ok_or_else(|| unknown_object(&class, "Problem", &b.loc))?;
+    Ok((class, p))
+}
+
 /// Blocks on which a check applies (`CoverageCheckMode`).
 #[derive(Default)]
 pub(crate) enum Cover {
@@ -399,7 +408,6 @@ fn problem() -> InputParameters {
             "ignore_zeros_in_jacobian",
             "material_dependency_check",
             "fv_bcs_integrity_check",
-            "verbose_setup",
             "verbose_multiapps",
             "verbose_restore",
             "immediately_print_invalid_solution",
@@ -413,6 +421,7 @@ fn problem() -> InputParameters {
             "not_zeroed_tag_vectors",
             "coord_type",
             "rz_coord_axis",
+            "verbose_setup",
             "block",
             "nl_sys_names",
             "linear_sys_names",
@@ -773,9 +782,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
     let mut side_properties = true;
     let mut check_aux_state = false;
     if let Some(b) = r.root.find("Problem") {
-        let class = b.str("type").unwrap_or_else(|| "FEProblem".into());
-        let p = (class.ends_with("Problem").then(|| schema(&class)).flatten())
-            .ok_or_else(|| unknown_object(&class, "Problem", &b.loc))?;
+        let (class, p) = problem_type(b)?;
         let p = r.block_of(&class, p, b, "Problem")?;
         if class == "TagTestProblem" {
             (solver.no_residual, solver.matrix) = tested(&p, &r.tags)?;
@@ -1374,10 +1381,7 @@ fn object_params(class: &str) -> InputParameters {
             "file_base_suffix",
             "append_date",
             "output_if_base_contains",
-            "refinements",
-            "file",
             "use_displaced",
-            "elemental_as_nodal",
             "scalar_as_nodal",
             "output_linear",
             "output_nonlinear",
@@ -1385,8 +1389,6 @@ fn object_params(class: &str) -> InputParameters {
             "sync_times_object",
             "execute_vector_postprocessors_on",
             "minimum_time_interval",
-            "sampling_blocks",
-            "serialize_sampling",
         ]);
     match class {
         "CSV" => p
@@ -1412,9 +1414,17 @@ fn object_params(class: &str) -> InputParameters {
             .def("discontinuous", Ty::Bool, false, "Enables discontinuous output format for Exodus files.")
             .def("overwrite", Ty::Bool, false, "When true the latest timestep will overwrite the existing file, so only a single timestep exists.")
             .def("position", Ty::Point, "0 0 0", "Set a positional offset, this vector will get added to the nodal coordinates to move the domain.")
+            .def("refinements", Ty::Uint, 0, "Number of uniform refinements for oversampling (refinement levels beyond any level of refinements already applied on the regular mesh)")
+            .def("output_dimension", Ty::Enum("default 1 2 3 problem_dimension"), "default", "The dimension of the output file")
+            .def("elemental_as_nodal", Ty::Bool, false, "Output elemental nonlinear variables as nodal")
+            .opt("execute_nodal_on", Ty::Strs, "Control the output of nodal variables")
+            .opt("execute_elemental_on", Ty::Strs, "Control the output of elemental variables")
+            .opt("file", Ty::Str, "The name of the mesh file to read, for oversampling")
+            .opt("sampling_blocks", Ty::Strs, "The list of blocks to restrict the mesh sampling to")
             .ignored(&[
             "write_hdf5",
-            "output_dimension",
+            // there is one process
+            "serialize_sampling",
             "sequence",
         ]),
         "JSON" => p
@@ -1662,8 +1672,56 @@ pub(crate) fn reports_controls(root: &Node, options: &Options) -> bool {
             .is_some_and(|b| b.str("controls").is_some_and(yes) || b.sections().any(own))
 }
 
+/// The mesh that an Exodus output takes its values on, if it is another than that of the problem.
+fn sample(r: &Reader, p: &InputParameters, of: &Mesh) -> Result<Option<Sample>> {
+    let (levels, blocks) = (p.uint("refinements")?, p.strs("sampling_blocks"));
+    let foreign = p.is_set("file");
+    if !foreign && levels == 0 && blocks.is_empty() {
+        return Ok(None);
+    }
+    if p.bool("discontinuous")? {
+        return Err(
+            Error::not_ported("discontinuous output on another mesh is not ported yet")
+                .at(p.loc_of("discontinuous")),
+        );
+    }
+    let mut m = match foreign {
+        true => crate::mesh::read_file(r, p)?,
+        false => of.clone(),
+    };
+    m.node_sets_from_side_sets();
+    if !blocks.is_empty() {
+        let keep = m
+            .resolve_blocks(&blocks)
+            .map_err(|e| e.at(p.loc_of("sampling_blocks")))?;
+        let gone: Vec<bool> = m.subdomain.iter().map(|b| !keep.contains(b)).collect();
+        if !gone.contains(&false) {
+            return Err(p.err("sampling_blocks", "there are no elements in these blocks"));
+        }
+        m = mrs_mesh::delete_elements(&m, &gone, None);
+    }
+    for _ in 0..levels {
+        m = mrs_mesh::refine(&m, |t, i, x| mrs_fe::geometric(t, i, x).0)
+            .map_err(|e| e.at(p.loc_of("refinements")))?;
+    }
+    let s = Sample::new(m, of, foreign);
+    if !s.is_inside() {
+        let text = format!(
+            "The output '{}' samples outside of the problem mesh",
+            p.name
+        );
+        r.warnings.borrow_mut().push(text);
+    }
+    Ok(Some(s))
+}
+
 /// Output objects of the input file at `file`.
-pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<Output>> {
+pub(crate) fn outputs(
+    r: &Reader,
+    file: &Path,
+    options: &Options,
+    mesh: Option<&Mesh>,
+) -> Result<Vec<Output>> {
     let common = match outputs_block(r)? {
         Some(p) => p,
         None => outputs_params(),
@@ -1829,6 +1887,26 @@ pub(crate) fn outputs(r: &Reader, file: &Path, options: &Options) -> Result<Vec<
                 o.overwrite = p.bool("overwrite")?;
                 o.discontinuous = p.bool("discontinuous")?;
                 o.position = p.point("position")?;
+                o.dimension = match p.option("output_dimension")?.as_str() {
+                    "PROBLEM_DIMENSION" => mesh.map(|m| m.dim),
+                    d => d.parse().ok(),
+                };
+                o.elemental_as_nodal = p.bool("elemental_as_nodal")?;
+                for (k, name) in ["execute_nodal_on", "execute_elemental_on"]
+                    .iter()
+                    .enumerate()
+                {
+                    let none = p.is_set(name) && exec_flags_of(&p, name)? == Exec(0);
+                    if p.is_set(name) && !none {
+                        let text = format!("'{name}' other than 'none' is not ported yet");
+                        return Err(Error::not_ported(text).at(p.loc_of(name)));
+                    }
+                    o.without[k] = none;
+                }
+                if o.discontinuous && p.is_set("elemental_as_nodal") && !o.elemental_as_nodal {
+                    return Err(p.obj_err(format_args!("{}: Invalid parameters. 'elemental_as_nodal' set to false while 'discontinuous' set to true.", p.name)));
+                }
+                o.sample = mesh.map(|m| sample(r, &p, m)).transpose()?.flatten();
             }
             if format == Format::Json {
                 o.reporters = p.is_set("reporters").then(|| p.strs("reporters"));

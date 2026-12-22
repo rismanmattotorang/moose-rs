@@ -51,7 +51,7 @@ cargo xtask parity schema UP... OURS     # compare --json dumps of MOOSE and its
 cargo xtask parity system kernels bcs    # first residual and Jacobian against MOOSE, after a sweep
 cargo xtask bench 3                      # speed against ./oracle, macOS; about an hour
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours
-cargo +nightly fuzz run hit              # also: expr, exodus, checkpoint
+cargo +nightly fuzz run hit              # also: expr, exodus, checkpoint, stl
 ```
 
 Not written yet: Miri runs in CI, `cargo vet`.

@@ -15,7 +15,7 @@ use mrs_params::{InputParameters, Ty};
 /// Parameters of every generator, except its inputs.
 pub(crate) fn source() -> InputParameters {
     InputParameters::new()
-        .ignored(&["show_info", "save_with_name"])
+        .def("show_info", Ty::Bool, false, "Whether or not to show mesh info after generating the mesh (bounding box, element types, sidesets, nodesets, subdomains, etc)").ignored(&["save_with_name"])
         .unported(&["output", "nemesis"])
 }
 

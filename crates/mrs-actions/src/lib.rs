@@ -13,6 +13,7 @@ mod chain;
 mod contact;
 mod control;
 mod convergence;
+mod curved;
 mod diagnostics;
 mod extruding;
 mod generators;
@@ -35,6 +36,7 @@ mod schema;
 mod spline;
 mod splitting;
 mod steppers;
+mod surfaces;
 mod tags;
 
 pub use schema::{ported_classes, schema};
@@ -94,6 +96,8 @@ pub(crate) struct Reader<'a> {
     pub unused: RefCell<Vec<Error>>,
     /// Warnings of the mesh generators.
     pub warnings: RefCell<Vec<String>>,
+    /// Uses of deprecated parameters of the mesh generators.
+    pub deprecated: RefCell<Vec<String>>,
     pub tags: mrs_objects::TagNames,
 }
 
@@ -119,6 +123,7 @@ impl<'a> Reader<'a> {
                 || run::reports_controls(root, options),
             unused: RefCell::default(),
             warnings: RefCell::default(),
+            deprecated: RefCell::default(),
             tags: Default::default(),
         }
     }
@@ -420,6 +425,7 @@ pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) 
     warn(&r.warnings.borrow(), options.error_on_warning)?;
     let old_names = current.as_ref().map(|c| &c.1[..]).unwrap_or_default();
     warn(old_names, options.error_on_deprecated)?;
+    warn(&r.deprecated.borrow(), options.error_on_deprecated)?;
     let path = match to {
         Some(t) => r.dir.join(t),
         None => {
@@ -470,6 +476,7 @@ pub fn build(
     let mut r = Reader {
         unused: given.unused,
         warnings: given.warnings,
+        deprecated: given.deprecated,
         ..Reader::new(root, file, options)
     };
     let divided = match radiation.is_empty() {
@@ -487,7 +494,7 @@ pub fn build(
         );
     }
     let (mesh, coord) = mesh::build(&r)?;
-    warn(&r.warnings.borrow(), options.error_on_warning)?;
+    warn(&r.warnings.take(), options.error_on_warning)?;
     let radiating = match radiation.is_empty() {
         true => None,
         false => Some(radiation::objects(root, &mesh, &radiation)?),
@@ -658,11 +665,16 @@ pub fn build(
         .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
         .collect();
     env.mesh = Some(mesh.clone());
+    if let Some(b) = r.root.find("Problem") {
+        run::problem_type(b)?;
+    }
     env.deprecated.extend_from_slice(old_names);
+    env.deprecated.append(&mut r.deprecated.borrow_mut());
     for i in &objects.postprocessors {
         mrs_objects::prepare(i.class, &i.p, &mut env)?;
     }
-    let outputs = run::outputs(&r, file, options)?;
+    let outputs = run::outputs(&r, file, options, env.mesh.as_deref())?;
+    env.warnings.append(&mut r.warnings.borrow_mut());
     let origin = run::origin(&r, file, options, &outputs)?;
     let recover = origin.as_ref().is_some_and(|o| o.recover);
     let given = match recover {
@@ -1205,6 +1217,21 @@ fn object_blocks(p: &InputParameters, mesh: &Mesh, var: &VarSpec) -> Result<Vec<
     Ok(ids)
 }
 
+/// Checks that the variables an object reads exist wherever it acts.
+fn check_coupled(b: &Build, ids: &[i32], solution: &[VarSpec], aux: &[VarSpec]) -> Result<()> {
+    for (_, name, v) in b.read.borrow().iter() {
+        let on = match v {
+            Coupled::Sol(v) => &solution[*v],
+            Coupled::Aux(v) => &aux[*v],
+            Coupled::Const(_) => continue,
+        };
+        if !on.fe.is_scalar() && ids.iter().any(|&i| !on.on_block(i)) {
+            return Err(b.p.obj_err(format_args!("The 'block' parameter of the object '{}' must be a subset of the 'block' parameter of the variable '{name}'", b.p.name)));
+        }
+    }
+    Ok(())
+}
+
 fn boundaries(p: &InputParameters, mesh: &Mesh) -> Result<Option<Vec<i32>>> {
     if !p.is_set("boundary") {
         return Ok(None);
@@ -1385,6 +1412,8 @@ fn variables(
                 "CONSTANT" => 0,
                 "FIRST" => 1,
                 "SECOND" => 2,
+                "THIRD" if family == "MONOMIAL" => 3,
+                "FOURTH" if family == "MONOMIAL" => 4,
                 _ => return Err(not_yet("order")),
             };
             let vector = family.strip_suffix("_VEC");
@@ -1989,7 +2018,7 @@ fn build_aux(
                 i.p.name, aux[var].name
             )));
         }
-        if aux[var].fe.is_nodal() {
+        if aux[var].fe.is_nodal() && obj.projects().is_none() {
             let elemental: Vec<String> = (solution.iter().chain(aux))
                 .filter(|v| !v.fe.is_nodal() && !v.fe.is_scalar())
                 .map(|v| v.name.clone())

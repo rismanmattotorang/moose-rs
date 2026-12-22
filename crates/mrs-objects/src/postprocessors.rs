@@ -162,6 +162,17 @@ pub enum General {
     },
     OnLine(OnLine),
     NumElements,
+    /// Unknowns of a variable, perhaps on one block, above or below a value.
+    Count {
+        v: Coupled,
+        block: Option<i32>,
+        value: f64,
+        greater: bool,
+    },
+    /// The largest number of unknowns that one variable has on one element.
+    MostDofs,
+    /// Quadrature points of all elements.
+    Points,
     /// A scalar variable, or its distance from a function of time.
     Scalar(Coupled, Option<FunctionRef>),
     NumNodes,

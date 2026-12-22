@@ -48,6 +48,14 @@ pub struct Output {
     /// Exodus: every element has its own nodes, and all variables are written at nodes.
     pub discontinuous: bool,
     pub position: [f64; 3],
+    /// Exodus: number of coordinates to write, if not chosen by the mesh.
+    pub dimension: Option<usize>,
+    /// Exodus: writes what is constant in the elements at the nodes too.
+    pub elemental_as_nodal: bool,
+    /// Exodus: leaves out the variables at nodes, and those in elements.
+    pub without: [bool; 2],
+    /// Exodus: values on another mesh.
+    pub sample: Option<crate::Sample>,
     /// Variables and postprocessors to write (`None` for all) and to leave out.
     pub show: Option<Vec<String>>,
     pub hide: Vec<String>,
@@ -124,6 +132,10 @@ impl Output {
             overwrite: false,
             discontinuous: false,
             position: [0.0; 3],
+            dimension: None,
+            elemental_as_nodal: false,
+            without: [false; 2],
+            sample: None,
             show: None,
             hide: Vec::new(),
             reporters: None,
@@ -796,6 +808,9 @@ impl Problem {
             .iter()
             .map(|&(aux, v)| {
                 let (m, x) = maps[usize::from(aux)];
+                if let Some(s) = &o.sample {
+                    return s.at_nodes((m, x), v, mesh);
+                }
                 let mut out = vec![0.0; mesh.n_nodes()];
                 let mut d = Vec::new();
                 if o.discontinuous {
@@ -835,9 +850,15 @@ impl Problem {
                         .for_each(|(o, c)| *o /= f64::max(*c, 1.0));
                     return out;
                 }
+                // at a node without a dof MOOSE averages over all elements, with zero where the
+                // variable does not exist
+                let mut count = vec![[0.0; 2]; mesh.n_nodes()];
                 for e in 0..mesh.n_elems() {
                     d.clear();
                     m.elem_dofs(mesh, v, e, &mut d);
+                    for &n in mesh.elem(e).iter().skip(d.len()) {
+                        count[n as usize][usize::from(d.is_empty())] += 1.0;
+                    }
                     if d.is_empty() {
                         continue;
                     }
@@ -855,6 +876,11 @@ impl Problem {
                         };
                     }
                 }
+                for (o, [with, without]) in out.iter_mut().zip(count) {
+                    if with > 0.0 && without > 0.0 {
+                        *o *= with / (with + without);
+                    }
+                }
                 out
             })
             .collect();
@@ -870,6 +896,9 @@ impl Problem {
                     elems
                         .iter()
                         .map(|&e| {
+                            if let Some(s) = &o.sample {
+                                return s.in_elem((m, x), v, mesh, e);
+                            }
                             d.clear();
                             m.elem_dofs(mesh, v, e as usize, &mut d);
                             x[d[0] as usize]
@@ -887,25 +916,34 @@ impl Problem {
     }
 
     fn create_exodus(&self, o: &Output, globals: Vec<String>) -> Result<ExodusFile> {
-        let mesh = self.asm.mesh();
-        let (mut x, order) = if o.discontinuous {
-            Exodus::from_mesh(&mesh.torn())
-        } else {
-            Exodus::from_mesh(mesh)
-        };
+        let mesh = o.sample.as_ref().map_or(self.asm.mesh(), |s| &s.mesh);
+        let torn = o.discontinuous.then(|| mesh.torn());
+        let written = torn.as_ref().unwrap_or(mesh);
+        let (mut x, order) = Exodus::from_mesh(written);
+        if let Some(d) = o.dimension {
+            x.dim = d;
+            for (k, c) in x.coords.iter_mut().enumerate().take(d) {
+                *c = written.nodes.iter().map(|p| p[k]).collect();
+            }
+        }
         for (c, d) in x.coords.iter_mut().zip(o.position) {
             c.iter_mut().for_each(|c| *c += d);
         }
         let (mut nodal, mut elem) = (Vec::new(), Vec::new());
         for (aux, (m, _)) in self.maps().into_iter().enumerate() {
             for (v, s) in m.vars.iter().enumerate().filter(|(_, s)| o.shows(&s.name)) {
-                if s.fe.is_scalar() {
+                let kept = |b: &mrs_io::Block| s.on_block(b.id as i32);
+                let lost = |m: &crate::Sample| m.same_blocks && !x.blocks.iter().any(kept);
+                if s.fe.is_scalar() || o.sample.as_ref().is_some_and(lost) {
                     continue;
                 }
-                if o.discontinuous || s.fe.is_nodal() || s.fe.order > 0 {
+                let higher = s.fe.order > 0 && o.sample.is_none();
+                let at_nodes = o.discontinuous || s.fe.is_nodal() || higher;
+                if (at_nodes || o.elemental_as_nodal) && !o.without[0] {
                     nodal.push((aux == 1, v));
                     x.results.nodal_names.push(s.name.clone());
-                } else {
+                }
+                if !at_nodes && !o.without[1] {
                     elem.push((aux == 1, v));
                     x.results.elem_names.push(s.name.clone());
                 }
@@ -929,7 +967,10 @@ impl Problem {
             .map(|&(aux, v)| {
                 x.blocks
                     .iter()
-                    .map(|b| maps[usize::from(aux)].0.vars[v].on_block(b.id as i32))
+                    .map(|b| {
+                        o.sample.as_ref().is_some_and(|s| !s.same_blocks)
+                            || maps[usize::from(aux)].0.vars[v].on_block(b.id as i32)
+                    })
                     .collect()
             })
             .collect();

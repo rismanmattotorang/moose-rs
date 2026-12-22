@@ -254,9 +254,9 @@ impl InputParameters {
             .at(loc));
         }
         check(d, value).map_err(|m| {
-            let text = match m.strip_prefix(RANGE) {
-                Some(rest) => format!("{RANGE} for parameter {}/{name}{rest}", self.path),
-                None => format!("invalid value for '{}/{name}': {m}", self.path),
+            let text = match m.contains(PATH) {
+                true => m.replacen(PATH, &format!("parameter {}/{name}", self.path), 1),
+                false => format!("invalid value for '{}/{name}': {m}", self.path),
             };
             Error::input(text).at(loc)
         })?;
@@ -443,7 +443,66 @@ fn to_point(s: &str) -> Option<[f64; 3]> {
     v.try_into().ok()
 }
 
-const RANGE: &str = "Range check failed";
+/// Stands for the parameter in the messages of [`in_range`].
+const PATH: &str = "{path}";
+
+/// Checks the condition on a value or on every component of a vector `v`, whose components and
+/// size the condition may name as `v_0` and `v_size`.
+fn in_range(d: &Param, cond: &str, v: &str) -> std::result::Result<(), String> {
+    // upstream checks numbers only, not lists of names, which may be numbers too
+    if matches!(d.ty, Ty::Str | Ty::Strs) {
+        return Ok(());
+    }
+    let numbers: Option<Vec<f64>> = v.split_whitespace().map(to_real).collect();
+    let Some(x) = numbers else { return Ok(()) };
+    let bad = |e: mrs_expr::ExprError| e.to_string();
+    if !matches!(d.ty, Ty::Reals | Ty::Ints) {
+        let e = mrs_expr::Expr::parse(cond, &[d.name]).map_err(bad)?;
+        return match x[..] {
+            [x] if e.exact().eval(&[x]) == 0.0 => Err(format!(
+                "Range check failed for {PATH}; expression = '{cond}', value = {x}"
+            )),
+            _ => Ok(()),
+        };
+    }
+    let e = mrs_expr::Expr::parse_deduce(cond, &[])
+        .map_err(bad)?
+        .exact();
+    let each = e.vars().iter().any(|n| n == d.name);
+    if each && x.is_empty() {
+        return Err(format!(
+            "Range checking empty vector {PATH}; expression = '{cond}'"
+        ));
+    }
+    for i in 0..if each { x.len() } else { 1 } {
+        let mut at = Vec::new();
+        for n in e.vars() {
+            let part = n.strip_prefix(d.name).unwrap_or_default();
+            at.push(match part.strip_prefix('_') {
+                None => x[i],
+                Some("size") => x.len() as f64,
+                Some(k) => {
+                    let known = k.parse().ok().and_then(|k: usize| x.get(k));
+                    *known.ok_or_else(|| {
+                        format!(
+                            "Error parsing expression '{cond}' for {PATH}; out of range variable '{n}'"
+                        )
+                    })?
+                }
+            });
+        }
+        if e.eval(&at) == 0.0 {
+            let which = match each {
+                true => format!(", component {i}"),
+                false => String::new(),
+            };
+            return Err(format!(
+                "Range check failed for {PATH}; expression = '{cond}'{which}"
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     let all = |f: &dyn Fn(&str) -> bool| v.split_whitespace().all(f);
@@ -486,13 +545,7 @@ fn check(d: &Param, v: &str) -> std::result::Result<(), String> {
     if !ok {
         return Err(format!("'{v}' is not a valid {:?}", d.ty));
     }
-    if let (Some(cond), Some(x)) = (d.range, to_real(v)) {
-        let e = mrs_expr::Expr::parse(cond, &[d.name]).map_err(|e| e.to_string())?;
-        if e.exact().eval(&[x]) == 0.0 {
-            return Err(format!("{RANGE}; expression = '{cond}', value = {x}"));
-        }
-    }
-    Ok(())
+    d.range.map_or(Ok(()), |cond| in_range(d, cond, v))
 }
 
 /// Equal as words, booleans or numbers.
@@ -620,6 +673,27 @@ mod tests {
             e("[K]\nvariable = u\nsave_in = r\n[]").kind,
             ErrorKind::NotPorted
         );
+    }
+
+    #[test]
+    fn ranges_of_vectors() {
+        let names = InputParameters::new()
+            .opt("v", Ty::Strs, "")
+            .range("v", "v_size>0 && v_size<=3");
+        assert!(super::check(&names.decls[0], "1 1 0").is_ok());
+        let check = |cond, v: &str| {
+            let p = InputParameters::new()
+                .opt("v", Ty::Reals, "")
+                .range("v", cond);
+            super::check(&p.decls[0], v)
+        };
+        assert!(check("v > 0", "1 2").is_ok());
+        assert!(check("v > 0", "1 -2").unwrap_err().ends_with("component 1"));
+        assert!(check("v > 0", "").unwrap_err().contains("empty vector"));
+        assert!(check("v_0 > v_1 & v_size = 2", "2 1").is_ok());
+        assert!(check("v_0 > v_1", "1 2").is_err());
+        assert!(check("v_size = 0 | v_size = 3", "").is_ok());
+        assert!(check("v_9 > 0", "1").unwrap_err().contains("out of range"));
     }
 
     #[test]

@@ -148,6 +148,8 @@ pub fn ported_classes() -> Vec<&'static str> {
         .chain(crate::quadrilateral::CLASSES)
         .chain(crate::numbering::CLASSES)
         .chain(crate::splitting::CLASSES)
+        .chain(crate::surfaces::CLASSES)
+        .chain(crate::curved::CLASSES)
         .chain([
             crate::radiation::PATCHES,
             crate::spline::CLASS,

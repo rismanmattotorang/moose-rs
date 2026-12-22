@@ -9,31 +9,35 @@
 #![forbid(unsafe_code)]
 
 mod ball;
+mod closed;
 mod combine;
 mod disc;
 mod elem;
 mod extrude;
 mod generate;
 mod modify;
+mod quads;
 mod refine;
 mod sides;
 mod split;
 mod stitch;
 
 pub use ball::ball;
+pub use closed::ClosedSurface;
 pub use combine::*;
 pub use disc::{Disc, quarter_disc};
 pub use elem::{ElemType, PRISM_NODES};
 pub use extrude::{Extruded, Layers, extrude, section_order, wall};
 pub use generate::{Box3, generate, rectilinear};
 pub use modify::*;
+pub use quads::{merge, subdivide};
 pub use refine::refine;
 pub use sides::{SideFilter, outward_normal};
 pub use split::{
     Cut, LineCut, Suffixes, all_tets, blocks_fit, cut, cut_by_line, move_to_line, simplices,
     transition,
 };
-pub use stitch::{Stitch, renumber_boundary, smooth, stitch, stitch_row};
+pub use stitch::{Stitch, renumber_boundary, smooth, stitch, stitch_row, stitch_surfaces};
 
 use mrs_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};

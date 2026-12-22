@@ -14,7 +14,7 @@ mod map;
 mod quadrature;
 
 pub use contact::{Contact, Locator};
-pub use locate::{ElemLocator, hmax, locate, locate_within};
+pub use locate::{ElemLocator, hmax, hmin, locate, locate_within, volume};
 pub use map::{QpGeom, Table, eval_at, inverse_map, map_point};
 pub use quadrature::{Rule, positive_rule, rule};
 
@@ -73,7 +73,7 @@ impl FeType {
             {
                 Some(t)
             }
-            (Family::Monomial, 0..=2) | (Family::Scalar, _) => Some(t),
+            (Family::Monomial, 0..=4) | (Family::Scalar, _) => Some(t),
             _ => None,
         }
     }
@@ -118,27 +118,38 @@ pub fn geometric(t: ElemType, i: usize, r: [f64; 3]) -> (f64, [f64; 3]) {
     )
 }
 
-/// Complete monomials up to degree two in libMesh's order.
-fn monomial<T: Scalar>(dim: usize, i: usize, [x, y, z]: [T; 3]) -> T {
-    let quadratic = match dim {
-        1 => 2,
-        2 => 3,
-        _ => 4,
+/// Complete monomials in libMesh's order: by degree, then by falling powers of `x`, those with
+/// `z` after those without.
+fn monomial<T: Scalar>(dim: usize, i: usize, x: [T; 3]) -> T {
+    // the numbers of monomials of one degree, and of those with the same power of z
+    let count = |degree: usize| match dim {
+        0 => usize::from(degree == 0),
+        1 => 1,
+        2 => degree + 1,
+        _ => (degree + 1) * (degree + 2) / 2,
     };
-    if i == 0 {
-        return T::cst(1.0);
+    let (mut left, mut degree) = (i, 0);
+    while dim > 0 && left >= count(degree) {
+        left -= count(degree);
+        degree += 1;
     }
-    if i < quadratic {
-        return [x, y, z][i - 1];
+    let mut powers = [degree, 0, 0];
+    if dim > 1 {
+        while left > powers[0] {
+            left -= powers[0] + 1;
+            powers[0] -= 1;
+            powers[2] += 1;
+        }
+        powers[0] -= left;
+        powers[1] = left;
     }
-    match i - quadratic {
-        0 => x * x,
-        1 => x * y,
-        2 => y * y,
-        3 => x * z,
-        4 => y * z,
-        _ => z * z,
+    let mut v = T::cst(1.0);
+    for (x, n) in x.into_iter().zip(powers) {
+        for _ in 0..n {
+            v = v * x;
+        }
     }
+    v
 }
 
 fn lagrange<T: Scalar>(t: ElemType, i: usize, x: [T; 3]) -> T {
@@ -293,6 +304,20 @@ mod tests {
                 "{t:?}"
             );
         }
+    }
+
+    /// The order of libMesh, for a few functions of every degree.
+    #[test]
+    fn monomials_in_order() {
+        let x: [Dual<3>; 3] = [2.0, 3.0, 5.0].map(Dual::cst);
+        let m = |dim: usize| -> Vec<f64> { (0..35).map(|i| monomial(dim, i, x).v).collect() };
+        assert_eq!(m(1)[..5], [1.0, 2.0, 4.0, 8.0, 16.0]);
+        assert_eq!(m(2)[3..10], [4.0, 6.0, 9.0, 8.0, 12.0, 18.0, 27.0]);
+        assert_eq!(m(3)[..7], [1.0, 2.0, 3.0, 5.0, 4.0, 6.0, 9.0]);
+        assert_eq!(m(3)[7..10], [10.0, 15.0, 25.0]);
+        assert_eq!(m(3)[14..17], [20.0, 30.0, 45.0]);
+        assert_eq!(m(3)[17..20], [50.0, 75.0, 125.0]);
+        assert_eq!(m(3)[34], 625.0);
     }
 
     #[test]

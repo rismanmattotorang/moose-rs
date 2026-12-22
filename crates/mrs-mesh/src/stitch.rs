@@ -4,7 +4,7 @@
 
 //! Joining meshes at common boundaries, after libMesh's `UnstructuredMesh::stitch_meshes`.
 
-use crate::{Mesh, Point, append};
+use crate::{Mesh, Point, append, delete_elements};
 use mrs_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,28 +83,8 @@ pub fn stitch(m: &mut Mesh, other: &Mesh, here: i32, there: i32, how: Stitch) ->
     let tol = how.relative.map_or(TOLERANCE, |f| {
         f * if shortest.is_finite() { shortest } else { 1.0 }
     });
-    // nodes by their first coordinate, to look at near ones only
-    let x = |n: &u32| m.nodes[*n as usize][0];
-    mine.sort_by(|a, b| x(a).total_cmp(&x(b)));
-    let mut partner: BTreeMap<u32, u32> = BTreeMap::new();
-    for &n in &theirs {
-        let at = other.nodes[n as usize];
-        let first = mine.partition_point(|k| x(k) < at[0] - tol);
-        let near = mine[first..].iter().take_while(|k| x(k) <= at[0] + tol);
-        let best = near
-            .map(|&k| (distance(&m.nodes[k as usize], &at), k))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, k)) = best.filter(|b| b.0 < tol) {
-            partner.insert(n, k);
-        }
-    }
-    let used: BTreeSet<u32> = partner.values().copied().collect();
-    if used.len() != partner.len() {
-        return Err(Error::input(
-            "Error: Found multiple matching nodes in stitch_meshes",
-        ));
-    }
-    if used.len() != mine.len() || used.len() != theirs.len() {
+    let mut partner = partners(&m.nodes, &mut mine, &other.nodes, &theirs, tol)?;
+    if partner.len() != mine.len() || partner.len() != theirs.len() {
         if how.all {
             return Err(Error::input(
                 "Error: We expected the number of nodes to match.",
@@ -141,6 +121,69 @@ pub fn stitch(m: &mut Mesh, other: &Mesh, here: i32, there: i32, how: Stitch) ->
         set.sort_unstable();
         set.dedup();
     }
+    if how.clear {
+        clear(m, here, there);
+    }
+    Ok(partner.len())
+}
+
+/// For nodes of `theirs` the node of `mine` within a tolerance.
+fn partners(
+    here: &[Point],
+    mine: &mut [u32],
+    there: &[Point],
+    theirs: &[u32],
+    tol: f64,
+) -> Result<BTreeMap<u32, u32>> {
+    // nodes by their first coordinate, to look at near ones only
+    let x = |n: &u32| here[*n as usize][0];
+    mine.sort_by(|a, b| x(a).total_cmp(&x(b)));
+    let mut partner: BTreeMap<u32, u32> = BTreeMap::new();
+    for &n in theirs {
+        let at = there[n as usize];
+        let first = mine.partition_point(|k| x(k) < at[0] - tol);
+        let near = mine[first..].iter().take_while(|k| x(k) <= at[0] + tol);
+        let best = near
+            .map(|&k| (distance(&here[k as usize], &at), k))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k)) = best.filter(|b| b.0 < tol) {
+            partner.insert(n, k);
+        }
+    }
+    let used: BTreeSet<u32> = partner.values().copied().collect();
+    if used.len() != partner.len() {
+        return Err(Error::input(
+            "Error: Found multiple matching nodes in stitch_meshes",
+        ));
+    }
+    Ok(partner)
+}
+
+/// Joins boundary `there` of a mesh with its boundary `here` (`stitch_surfaces`). Returns the
+/// number of nodes that were joined.
+pub fn stitch_surfaces(m: &mut Mesh, here: i32, there: i32, how: Stitch) -> Result<usize> {
+    let ((mut mine, h1), (mut theirs, h2)) = (boundary_nodes(m, here), boundary_nodes(m, there));
+    let shared: BTreeSet<u32> = mine
+        .iter()
+        .filter(|n| theirs.contains(n))
+        .copied()
+        .collect();
+    mine.retain(|n| !shared.contains(n));
+    theirs.retain(|n| !shared.contains(n));
+    let shortest = h1.min(h2);
+    let tol = how.relative.map_or(TOLERANCE, |f| {
+        f * if shortest.is_finite() { shortest } else { 1.0 }
+    });
+    let partner = partners(&m.nodes, &mut mine, &m.nodes, &theirs, tol)?;
+    let to = |n: &mut u32| *n = partner.get(n).copied().unwrap_or(*n);
+    m.conn.iter_mut().for_each(to);
+    for set in m.node_sets.values_mut() {
+        set.iter_mut().for_each(to);
+        set.sort_unstable();
+        set.dedup();
+    }
+    // the joined nodes go
+    *m = delete_elements(m, &vec![false; m.n_elems()], None);
     if how.clear {
         clear(m, here, there);
     }

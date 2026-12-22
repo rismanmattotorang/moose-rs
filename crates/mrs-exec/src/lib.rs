@@ -11,6 +11,7 @@ mod convergence;
 mod evaluate;
 mod initial;
 mod output;
+mod sample;
 mod scaling;
 #[cfg(feature = "petsc")]
 mod snes;
@@ -27,6 +28,7 @@ pub use convergence::{
     Criterion, Group, Limits, Reference, SteadyState, Symbol, Test, Tolerances, Track,
 };
 pub use output::{Format, Output};
+pub use sample::Sample;
 pub use scaling::Scaling;
 pub use solve::{Coupling, JacobianTest, Linear, PetscOptions, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};

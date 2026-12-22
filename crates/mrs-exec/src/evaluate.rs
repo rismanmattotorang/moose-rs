@@ -9,7 +9,7 @@ use mrs_assembly::{Scratch, hmax, locate};
 use mrs_core::{Error, Result};
 use mrs_fe::eval_at;
 use mrs_mesh::Point;
-use mrs_objects::{Coupled, General, OnLine, Postprocessor, Qp, Reduce, Sampler};
+use mrs_objects::{Coupled, General, OnLine, Postprocessor, ProjectionOf, Qp, Reduce, Sampler};
 
 /// Accumulates samples according to a [`Reduce`].
 struct Acc {
@@ -246,6 +246,9 @@ impl Problem {
         let mesh = self.asm.mesh();
         let map = self.asm.aux();
         let fe = map.vars[a.var].fe;
+        if let (Some(p), true) = (a.obj.projects(), fe.is_nodal()) {
+            return self.project(k, p, aux);
+        }
         if fe.is_nodal() || fe.is_scalar() {
             let nodes: Vec<u32> = match &a.boundaries {
                 _ if fe.is_scalar() => vec![0],
@@ -366,6 +369,81 @@ impl Problem {
             for (&d, x) in dof.iter().zip(shortest(mass, &load)) {
                 aux[d as usize] = x;
             }
+        }
+        Ok(())
+    }
+
+    /// Values of a variable at the nodes of the auxiliary kernel `k` (`ProjectionAux`). What is
+    /// not continuous there is averaged over the elements around the node.
+    fn project(&self, k: usize, p: ProjectionOf, aux: &mut [f64]) -> Result<()> {
+        let a = &self.aux[k];
+        let (mesh, map) = (self.asm.mesh(), self.asm.aux());
+        let nodes: Vec<u32> = match &a.boundaries {
+            Some(b) => {
+                let sets = b.iter().filter_map(|b| mesh.node_sets.get(b));
+                sets.flatten().copied().collect()
+            }
+            None => self.block_nodes(&a.blocks),
+        };
+        let mut around = vec![Vec::new(); mesh.n_nodes()];
+        for e in 0..mesh.n_elems() {
+            if !p.own_blocks || a.blocks.contains(&mesh.subdomain[e]) {
+                for (i, &n) in mesh.elem(e).iter().enumerate() {
+                    around[n as usize].push((e, i));
+                }
+            }
+        }
+        let mut volumes = std::collections::HashMap::new();
+        let mut d = Vec::new();
+        for n in nodes {
+            let Some(own) = map.node_dof(a.var, n) else {
+                continue;
+            };
+            let (mut sum, mut weights, mut dims) = (0.0, 0.0, Vec::new());
+            for &(e, i) in &around[n as usize] {
+                let (of, v, x) = match p.v {
+                    Coupled::Sol(v) => (self.asm.dofs(), v, &self.fields.u[..]),
+                    Coupled::Aux(v) => (map, v, &aux[..]),
+                    Coupled::Const(c) => {
+                        (sum, weights) = (c, 1.0);
+                        break;
+                    }
+                };
+                d.clear();
+                of.elem_dofs(mesh, v, e, &mut d);
+                if d.is_empty() {
+                    continue;
+                }
+                let (t, fe) = (mesh.types[e], of.vars[v].fe);
+                let phi = |j| mrs_fe::shape(fe, t, j, t.node_ref(i)).0;
+                let value: f64 = (d.iter().enumerate())
+                    .map(|(j, &d)| x[d as usize] * phi(j))
+                    .sum();
+                if fe.is_nodal() {
+                    (sum, weights) = (value, 1.0);
+                    break;
+                }
+                let mut weight = 1.0;
+                if p.by_volume {
+                    weight = *volumes.entry(e).or_insert_with(|| mrs_fe::volume(mesh, e));
+                    dims.push(t.dim());
+                }
+                sum += value * weight;
+                weights += weight;
+            }
+            if weights == 0.0 {
+                return Err(Error::solve(format!(
+                    "{}: Did not find a valid source variable value for node: {:?}",
+                    a.name, mesh.nodes[n as usize]
+                )));
+            }
+            if dims.iter().any(|d| *d != dims[0]) {
+                return Err(Error::solve(format!(
+                    "{}: We should not use multiple element dimensions when computing the volume weighted projection as the units do not make sense",
+                    a.name
+                )));
+            }
+            aux[own] = sum / weights;
         }
         Ok(())
     }
@@ -558,6 +636,44 @@ impl Problem {
                 }
                 if *aux {
                     n += self.asm.aux().n_dofs;
+                }
+                n as f64
+            }
+            General::Count {
+                v,
+                block,
+                value: limit,
+                greater,
+            } => {
+                let (map, i) = match *v {
+                    Coupled::Sol(i) => (self.asm.dofs(), i),
+                    Coupled::Aux(i) => (self.asm.aux(), i),
+                    Coupled::Const(_) => return Ok(0.0),
+                };
+                let mut dofs = Vec::new();
+                for e in 0..mesh.n_elems() {
+                    if block.is_none_or(|b| b == mesh.subdomain[e]) {
+                        map.elem_dofs(mesh, i, e, &mut dofs);
+                    }
+                }
+                dofs.sort_unstable();
+                dofs.dedup();
+                let hit = |d: &&u32| {
+                    let x = value(*v, **d as usize);
+                    if *greater { x > *limit } else { x < *limit }
+                };
+                dofs.iter().filter(hit).count() as f64
+            }
+            General::MostDofs => {
+                let vars = &self.asm.dofs().vars;
+                let of = |t: &mrs_mesh::ElemType| vars.iter().map(|v| v.fe.n_dofs(*t)).max();
+                mesh.types.iter().filter_map(of).max().unwrap_or(0) as f64
+            }
+            General::Points => {
+                let (st, mut s, mut n) = (self.fields.state(), Scratch::<f64>::default(), 0);
+                for e in (0..mesh.n_elems()).filter(|&e| blocks.contains(&mesh.subdomain[e])) {
+                    self.asm.reinit(&self.physics, &st, e, None, &mut s)?;
+                    n += s.batch.len();
                 }
                 n as f64
             }
