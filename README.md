@@ -76,19 +76,21 @@ An input is a plain text file:
 ## What we can prove today
 
 Measured on 22 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
-of the first commit of this repository. Each line names the command that repeats it.
+of this repository at that date. Each line names the command that repeats it.
 
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
 | Passes MOOSE's own tests | **166 tests pass unchanged** in five framework directories, 6 fail for listed reasons, 527 stop with "not ported" and 89 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Agrees with the original program | MOOSE, built on the same machine, passes every test that moose-rs passes. Over the 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
+| Knows MOOSE's parameters | 154 ported classes, 2,382 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |
 | Survives bad input | The parsers for inputs, expressions and Exodus files are fuzzed. `unsafe` code exists in one file, the assembly scatter |
 
-**What we do not claim.** There is no speed comparison with MOOSE yet, because the reference build
-for a fair one is still being set up. moose-rs runs on one machine, on CPUs, and covers a small
+**What we do not claim.** There is no speed comparison with MOOSE yet; it is the first work item of Phase 2.
+moose-rs runs on one machine, on CPUs, and covers a small
 part of MOOSE. It is research software, not a medical device or a certified engineering tool.
 
 ### What works now

@@ -2,7 +2,7 @@
 
 moose-rs is a Rust port of the MOOSE multiphysics framework (idaholab/moose, LGPL-2.1), maintained by the Gaussian R&D Team. MOOSE is the anchor: its behaviour, input language and test corpus define correctness. FEniCSx is the lane for authoring custom solvers; openCFS is a coupled complementary solver.
 
-**Status: Phases 0 and 1 are done; Phase 2 is next** (`docs/ROADMAP.md`). Open from the first gates: everything that needs a reference build of MOOSE (schema parity, run-to-run variability, benchmark).
+**Status: Phases 0 and 1 are done; Phase 2 is next** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`), and the ported classes have schema parity. Open from the first gates: a reference build with MUMPS and SuperLU_DIST, the residual and Jacobian comparison (T2, T3) and the benchmark (H1).
 
 ## Read first
 
