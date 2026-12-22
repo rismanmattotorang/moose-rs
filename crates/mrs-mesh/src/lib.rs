@@ -8,15 +8,19 @@
 //! `mrs-io`.
 #![forbid(unsafe_code)]
 
+mod combine;
 mod elem;
 mod generate;
 mod modify;
 mod refine;
+mod sides;
 
+pub use combine::*;
 pub use elem::ElemType;
 pub use generate::{Box3, generate, rectilinear};
 pub use modify::*;
 pub use refine::refine;
+pub use sides::{SideFilter, outward_normal};
 
 use mrs_core::{Error, Result};
 use std::collections::BTreeMap;
@@ -40,6 +44,8 @@ pub struct Mesh {
     pub node_sets: BTreeMap<i32, Vec<u32>>,
     pub block_names: BTreeMap<i32, String>,
     pub boundary_names: BTreeMap<i32, String>,
+    /// Pairs of side sets that touch without common nodes; their sides are neighbours.
+    pub joined: Vec<(i32, i32)>,
 }
 
 impl Mesh {
@@ -75,6 +81,58 @@ impl Mesh {
             }
         }
         c
+    }
+    /// Average of the vertices of a side.
+    pub fn side_centroid(&self, e: usize, side: usize) -> Point {
+        let v = self.types[e].side_vertices(side);
+        std::array::from_fn(|k| {
+            let at = |&i: &u8| self.nodes[self.elem(e)[i as usize] as usize][k];
+            v.iter().map(at).sum::<f64>() / v.len() as f64
+        })
+    }
+    /// Whether a point lies on a side with straight edges.
+    pub fn side_contains(&self, e: usize, side: usize, x: Point) -> bool {
+        let v: Vec<Point> = (self.types[e].side_vertices(side).iter())
+            .map(|&i| self.nodes[self.elem(e)[i as usize] as usize])
+            .collect();
+        let far = |a: Point, b: Point| -> f64 {
+            (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+        };
+        let area = |a: Point, b: Point, c: Point| -> f64 {
+            let [u, w] = [b, c].map(|p| -> Point { std::array::from_fn(|k| p[k] - a[k]) });
+            let n = [
+                u[1] * w[2] - u[2] * w[1],
+                u[2] * w[0] - u[0] * w[2],
+                u[0] * w[1] - u[1] * w[0],
+            ];
+            n.iter().map(|x| x * x).sum::<f64>().sqrt()
+        };
+        // the parts between the point and the edges have the size of the whole
+        let near = |parts: f64, whole: f64| parts <= whole * (1.0 + 1e-6);
+        match v[..] {
+            [a] => far(a, x) <= 1e-6,
+            [a, b] => near(far(a, x) + far(x, b), far(a, b)),
+            [a, b, c] => near(area(a, b, x) + area(b, c, x) + area(c, a, x), area(a, b, c)),
+            [a, b, c, d] => near(
+                area(a, b, x) + area(b, c, x) + area(c, d, x) + area(d, a, x),
+                area(a, b, c) + area(a, c, d),
+            ),
+            _ => false,
+        }
+    }
+    /// Adds an offset to the numbers of all boundaries.
+    pub fn shift_boundaries(&mut self, offset: i32) {
+        fn moved<T>(sets: &mut BTreeMap<i32, T>, offset: i32) {
+            let old = std::mem::take(sets).into_iter();
+            *sets = old.map(|(k, v)| (k + offset, v)).collect();
+        }
+        moved(&mut self.side_sets, offset);
+        moved(&mut self.node_sets, offset);
+        moved(&mut self.boundary_names, offset);
+        for (a, b) in &mut self.joined {
+            *a += offset;
+            *b += offset;
+        }
     }
     /// Number of every node after libMesh's renumbering, which counts nodes in the order in which
     /// the elements name them.
@@ -228,6 +286,42 @@ impl Mesh {
                 key.sort_unstable();
                 if let Some((f, t)) = owner.insert(key, (e, s)) {
                     out.push([f, t, e, s].map(|i| i as u32));
+                }
+            }
+        }
+        out.extend(self.joined_sides());
+        out
+    }
+
+    /// Pairs of sides of the `joined` side sets at the same place.
+    fn joined_sides(&self) -> Vec<[u32; 4]> {
+        type Cell = [i64; 3];
+        let mut out = Vec::new();
+        for (a, b) in &self.joined {
+            let (Some(a), Some(b)) = (self.side_sets.get(a), self.side_sets.get(b)) else {
+                continue;
+            };
+            let middle = |&(e, s): &(u32, u8)| self.side_centroid(e as usize, s as usize);
+            let all: Vec<Point> = a.iter().chain(b).map(middle).collect();
+            let size = all.iter().flatten().fold(0.0, |m: f64, x| m.max(x.abs()));
+            let h = f64::max(size * 1e-9, f64::MIN_POSITIVE);
+            let cell = |p: &Point| -> Cell { p.map(|x| (x / h).round() as i64) };
+            let mut at: std::collections::HashMap<Cell, usize> = Default::default();
+            for (i, p) in all[a.len()..].iter().enumerate() {
+                at.insert(cell(p), i);
+            }
+            for (&(e, s), p) in a.iter().zip(&all) {
+                // rounding may put equal points into cells next to each other
+                let c = cell(p);
+                let near = (0..27).find_map(|n| {
+                    let d = [n % 3, n / 3 % 3, n / 9].map(|x| [0, 1, -1][x]);
+                    at.get(&std::array::from_fn(|k| c[k] + d[k]))
+                });
+                if let Some(&i) = near {
+                    let (f, t) = b[i];
+                    let pair = [[e, u32::from(s)], [f, u32::from(t)]];
+                    let [x, y] = if e < f { pair } else { [pair[1], pair[0]] };
+                    out.push([x[0], x[1], y[0], y[1]]);
                 }
             }
         }

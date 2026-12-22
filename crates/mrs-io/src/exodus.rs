@@ -358,17 +358,19 @@ impl Exodus {
 
     /// Mesh part of an Exodus file, with the original element of every Exodus element.
     pub fn from_mesh(m: &Mesh) -> (Self, Vec<u32>) {
-        // like MOOSE, one-dimensional meshes are written in space for the sake of ParaView
+        // like MOOSE, one-dimensional meshes are written in space for the sake of ParaView, others
+        // up to the last direction in which they extend
+        let extends = |d: &usize| {
+            let x = || m.nodes.iter().map(|p| p[*d]);
+            x().fold(f64::MIN, f64::max) - x().fold(f64::MAX, f64::min) >= 1e-12
+        };
         let mut out = Self {
-            dim: if m.dim == 1 { 3 } else { m.dim },
+            dim: match m.dim {
+                1 => 3,
+                _ => (0..3).rev().find(extends).map_or(1, |d| d + 1),
+            },
             ..Self::default()
         };
-        // a lower-dimensional mesh may be embedded in space
-        for d in 0..3 {
-            if m.nodes.iter().any(|p| p[d] != 0.0) {
-                out.dim = out.dim.max(d + 1);
-            }
-        }
         for d in 0..out.dim {
             out.coords[d] = m.nodes.iter().map(|p| p[d]).collect();
         }

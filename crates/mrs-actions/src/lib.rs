@@ -8,6 +8,7 @@
 //! name is an input error, a known MOOSE feature without implementation is a `NotPorted` error.
 #![forbid(unsafe_code)]
 
+mod generators;
 pub mod graph;
 mod matout;
 mod mesh;
@@ -65,6 +66,18 @@ pub(crate) fn registry() -> impl Iterator<Item = &'static mrs_objects::Class> {
 }
 pub(crate) fn find_class(name: &str) -> Option<&'static mrs_objects::Class> {
     registry().find(|c| c.name == name)
+}
+
+impl<'a> Reader<'a> {
+    fn new(root: &'a Node, file: &Path, options: &Options) -> Self {
+        Self {
+            root,
+            dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
+            refinements: options.refinements,
+            allow_unused: options.allow_unused,
+            unused: RefCell::default(),
+        }
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -272,14 +285,8 @@ const BLOCKS: [&str; 23] = [
     "Application",
 ];
 
-/// Builds the problem described by `root`, which must be merged and expanded. `file` is the
-/// path of the input file, `used` the parameters consumed by `${...}` expressions.
-pub fn build(
-    root: &Node,
-    file: &Path,
-    options: &Options,
-    used: &std::collections::HashSet<String>,
-) -> Result<(Problem, Executioner)> {
+/// Refuses top-level blocks that are unknown or not ported.
+fn sections(root: &Node) -> Result<()> {
     for s in root.sections() {
         let empty = s.sections().next().is_none() && s.fields().next().is_none();
         if s.name() == "DeprecatedBlock" {
@@ -344,6 +351,7 @@ pub fn build(
                     | "LinearFVKernels"
                     | "MeshDivisions"
                     | "MeshModifiers"
+                    | "ModifyMesh"
                     | "Modules"
                     | "MultiApps"
                     | "NodalKernels"
@@ -380,13 +388,54 @@ pub fn build(
             return Err(e.at(&s.loc));
         }
     }
-    let r = Reader {
-        root,
-        dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
-        refinements: options.refinements,
-        allow_unused: options.allow_unused,
-        unused: RefCell::default(),
+    Ok(())
+}
+
+/// Builds only the mesh and writes it: to `to`, or to the name of the input file with `_in.e`.
+/// Returns a description.
+pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) -> Result<String> {
+    sections(root)?;
+    let r = Reader::new(root, file, options);
+    let (mesh, _) = mesh::build(&r)?;
+    if let Some(e) = r.unused.borrow().first() {
+        return Err(e.clone());
+    }
+    let path = match to {
+        Some(t) => r.dir.join(t),
+        None => {
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            r.dir.join(format!("{stem}_in.e"))
+        }
     };
+    if !path.to_string_lossy().ends_with(".e") {
+        let text = format!("writing the mesh to '{}' is not ported yet", path.display());
+        return Err(Error::not_ported(text));
+    }
+    let (x, order) = mrs_io::Exodus::from_mesh(&mesh);
+    if order.len() != mesh.n_elems() {
+        let text = "Exodus output of blocks with mixed element types is not ported yet";
+        return Err(Error::not_ported(text));
+    }
+    mrs_io::Writer::create(&path, &x, &[])?;
+    Ok(format!(
+        " Mesh Information:\n  elem_dimensions()={{{}}}\n  n_nodes()={}\n  n_elem()={}\n  n_subdomains()={}\n",
+        mesh.dim,
+        mesh.n_nodes(),
+        mesh.n_elems(),
+        mesh.blocks().len()
+    ))
+}
+
+/// Builds the problem described by `root`, which must be merged and expanded. `file` is the
+/// path of the input file, `used` the parameters consumed by `${...}` expressions.
+pub fn build(
+    root: &Node,
+    file: &Path,
+    options: &Options,
+    used: &std::collections::HashSet<String>,
+) -> Result<(Problem, Executioner)> {
+    sections(root)?;
+    let r = Reader::new(root, file, options);
     if let Some(b) = root.find("Application").or(root
         .find("Problem")
         .filter(|b| b.sections().next().is_some()))

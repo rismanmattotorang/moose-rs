@@ -106,6 +106,7 @@ AnisoHeatConduction
 AnisoHeatConductionMaterial
 AnisoHomogenizedHeatConduction
 AnisotropicDiffusion
+AnnularMeshGenerator
 AreaPostprocessor
 ArrayBodyForce
 ArrayConstantIC
@@ -127,11 +128,14 @@ AverageNodalVariableValue
 AverageValueConstraint
 BDF2
 BadStatefulMaterial
+BlockDeletionGenerator
 BodyForce
+BoundaryDeletionGenerator
 BoundaryIntegralValueConstraint
 BoundingBoxIC
 BoundingBoxNodeSetGenerator
 BreakBoundaryOnSubdomainGenerator
+BreakMeshByBlockGenerator
 CSV
 CSVReader
 CSVReaderVectorPostprocessor
@@ -143,6 +147,7 @@ CoefTimeDerivative
 CoefVectorTimeDerivative
 CoeffParamDiffusion
 CombinedVectorPostprocessor
+CombinerGenerator
 CompositeFunction
 ConjugateHeatTransfer
 ConservativeAdvection
@@ -314,6 +319,7 @@ MaterialADConverter
 MaterialRealAux
 MaterialRealTensorValueAux
 MaterialRealVectorValueAux
+MeshCollectionGenerator
 MeshGeneratorMesh
 MooseVariable
 NanKernel
@@ -345,7 +351,10 @@ ODETimeDerivative
 OneSideDiffusion
 OutputTestMaterial
 ParsedAux
+ParsedCurveGenerator
 ParsedFunction
+ParsedGenerateNodeset
+ParsedGenerateSideset
 ParsedGradFunction
 ParsedMaterial
 ParsedODEKernel
@@ -364,6 +373,7 @@ PiecewiseLinearInterpolationMaterial
 PiecewiseMultilinear
 PointValue
 PointValueSampler
+PolyLineMeshGenerator
 PostprocessorAux
 PostprocessorDirichletBC
 PostprocessorFunction
@@ -400,6 +410,9 @@ SideSetHeatTransferKernel
 SideSetHeatTransferMaterial
 SideSetsAroundSubdomainGenerator
 SideSetsBetweenSubdomainsGenerator
+SideSetsFromBoundingBoxGenerator
+SideSetsFromNormalsGenerator
+SideSetsFromPointsGenerator
 SideValueSampler
 SidesetInfoVectorPostprocessor
 SinDirichletBC
@@ -415,6 +428,8 @@ StatefulSpatialTest
 StatefulTest
 Steady
 SubdomainBoundingBoxGenerator
+SubdomainIDGenerator
+SubdomainPerElementGenerator
 TemplateStateful
 Terminator
 TestPostprocessor
@@ -425,6 +440,7 @@ TimeDerivative
 TimeExtremeValue
 TimePostprocessor
 TimestepSize
+TransformGenerator
 Transient
 TrussHeatConduction
 TrussHeatConductionTimeDerivative

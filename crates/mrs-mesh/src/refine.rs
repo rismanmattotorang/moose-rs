@@ -15,6 +15,7 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
     let mut out = Mesh::new(m.dim);
     out.block_names.clone_from(&m.block_names);
     out.boundary_names.clone_from(&m.boundary_names);
+    out.joined.clone_from(&m.joined);
     let mut sides_of: HashMap<(u32, u8), Vec<i32>> = HashMap::new();
     for (&id, set) in &m.side_sets {
         out.side_sets.insert(id, Vec::new());

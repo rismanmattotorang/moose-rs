@@ -130,6 +130,7 @@ pub fn ported_classes() -> Vec<&'static str> {
     let mut v: Vec<&str> = crate::registry()
         .map(|c| c.name)
         .chain(mesh::CLASSES)
+        .chain(crate::generators::CLASSES)
         .collect();
     v.extend(crate::run::CLASSES);
     v.sort_unstable();

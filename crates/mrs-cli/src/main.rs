@@ -22,6 +22,7 @@ usage:
 options of a run:
   --repeat-assembly N  assemble the first system N times more, to measure time
   --check-input            build the problem and stop
+  --mesh-only [FILE]       write the mesh (default: input name with _in.e) and stop
   -w, --allow-unused       accept unused parameters
   --dump-system FILE       write the first residual and Jacobian with their rounding scales
   --n-threads=N            threads used for assembly (default: all cores)
@@ -76,6 +77,7 @@ fn solve(args: &[String]) -> Result<()> {
     let (mut files, mut overrides) = (Vec::new(), Vec::new());
     let mut options = Options::default();
     let (mut check, mut dump, mut repeat) = (false, None, 0);
+    let mut mesh_only = None;
     let mut it = args.iter().peekable();
     let number = |s: &str| s.parse::<f64>().is_ok();
     while let Some(a) = it.next() {
@@ -91,6 +93,10 @@ fn solve(args: &[String]) -> Result<()> {
                 }
             }
             "--check-input" => check = true,
+            "--mesh-only" => {
+                let file = it.next_if(|f| !f.starts_with('-') && !f.contains('='));
+                mesh_only = Some(file.cloned());
+            }
             "--dump-system" => dump = Some(PathBuf::from(value(&mut it)?)),
             "--repeat-assembly" => {
                 let v = value(&mut it)?;
@@ -145,6 +151,16 @@ fn solve(args: &[String]) -> Result<()> {
     }
     mrs_hit::parse_with_overrides(&mut root, &overrides)?;
     let used = mrs_hit::expand(&mut root)?.used;
+    if let Some(to) = mesh_only {
+        print!(
+            "{}",
+            mrs_actions::mesh_only(&root, &last, &options, to.as_deref())?
+        );
+        if check {
+            println!("Syntax OK");
+        }
+        return Ok(());
+    }
     let (mut problem, executioner) = mrs_actions::build(&root, &last, &options, &used)?;
     problem.options.dump_system = dump;
     problem.options.repeat_assembly = repeat;

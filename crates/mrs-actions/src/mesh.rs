@@ -4,17 +4,19 @@
 
 //! The `[Mesh]` block: mesh types and mesh generators.
 
+use crate::generators::{
+    self, assign, by_normal, choosing, external, filter, on_boundaries, parsed,
+};
 use crate::{Reader, graph};
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
-use mrs_expr::Expr;
 use mrs_hit::Node;
 use mrs_mesh::{self as modify, Box3, ElemType, Mesh};
 use mrs_params::{InputParameters, Ty, unknown_object};
 
 const ELEMS: &str = "EDGE EDGE2 EDGE3 EDGE4 QUAD QUAD4 QUAD8 QUAD9 TRI TRI3 TRI6 TRI7 HEX HEX8 HEX20 \
      HEX27 TET TET4 TET10 TET14 PRISM PRISM6 PRISM15 PRISM18 PRISM20 PRISM21 PYRAMID PYRAMID5 \
-     PYRAMID13 PYRAMID14 PYRAMID18 QUADSHELL4 QUADSHELL8 QUADSHELL9 TRISHELL3 HEX32";
+     PYRAMID13 PYRAMID14 PYRAMID18 QUADSHELL4 QUADSHELL8 QUADSHELL9 TRISHELL3 HEX32 C0POLYGON";
 
 /// Parameters accepted by every mesh type.
 fn common() -> InputParameters {
@@ -144,7 +146,7 @@ fn file() -> InputParameters {
         .unported(&["use_for_exodus_restart", "exodus_extra_element_integers"])
 }
 
-fn input() -> InputParameters {
+pub(crate) fn input() -> InputParameters {
     InputParameters::new()
         .ignored(&["show_info", "save_with_name"])
         .unported(&["output", "nemesis"])
@@ -169,16 +171,6 @@ fn corners() -> InputParameters {
             "Control of where the box applies",
         )
 }
-const SIDES_UNPORTED: [&str; 7] = [
-    "included_boundaries",
-    "included_neighbors",
-    "include_only_external_sides",
-    "replace",
-    "normal_tol",
-    "excluded_boundaries",
-    "variance",
-];
-
 /// Declared parameters of the ported mesh types and generators.
 pub(crate) fn schema(class: &str) -> Option<InputParameters> {
     let mut p = match class {
@@ -288,7 +280,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 "Subdomains that will not change subdomain/block",
             )
             .unported(&["excluded_subdomain_ids", "extra_element_integer_names"]),
-        "SideSetsBetweenSubdomainsGenerator" => input()
+        "SideSetsBetweenSubdomainsGenerator" => by_normal(on_boundaries(choosing(input())))
             .req(
                 "primary_block",
                 Ty::Strs,
@@ -303,15 +295,15 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 "new_boundary",
                 Ty::Strs,
                 "The list of boundary names to create on the supplied subdomain",
-            )
-            .unported(&["normal"])
-            .unported(&SIDES_UNPORTED),
+            ),
         "BreakBoundaryOnSubdomainGenerator" => input().opt(
             "boundaries",
             Ty::Strs,
             "Boundaries to be broken. Default means to break all boundaries",
         ),
-        "SideSetsAroundSubdomainGenerator" => input()
+        "SideSetsAroundSubdomainGenerator" => by_normal(external(choosing(input())))
+            // declared by MOOSE for all side set generators; this one does not follow sides
+            .ignored(&["fixed_normal"])
             .req(
                 "block",
                 Ty::Strs,
@@ -321,9 +313,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 "new_boundary",
                 Ty::Strs,
                 "The list of boundary names to create on the supplied subdomain",
-            )
-            .opt("normal", Ty::Point, "Only sides with this normal are added")
-            .unported(&SIDES_UNPORTED),
+            ),
         "ExtraNodesetGenerator" => input()
             .req(
                 "new_boundary",
@@ -371,7 +361,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Strs,
                 "The new names/IDs of the boundaries",
             ),
-        _ => return None,
+        _ => generators::schema(class)?,
     };
     p.class = class.to_string();
     Some(p)
@@ -408,13 +398,28 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
             "No mesh file was supplied and no generation block was provided",
         ));
     };
-    let generators = r.active(block)?;
+    let mut generators = r.active(block)?;
+    // it divides the mesh among processes; there is one here
+    if let Some(i) = generators.iter().position(|b| b.name() == "Partitioner") {
+        generators.remove(i);
+        println!("Note: [Mesh/Partitioner] has no effect; the program runs as one process.");
+    }
     let given = block.str("type");
     let class = match (&given, generators.is_empty()) {
         (Some(t), _) => t.clone(),
         (None, true) => "FileMesh".into(),
         (None, false) => "MeshGeneratorMesh".into(),
     };
+    if !generators.is_empty() && ["GeneratedMesh", "FileMesh"].contains(&class.as_str()) {
+        return Err(Error::input(format!("Mesh Generators present but the [Mesh] block is set to construct a \"{class}\" mesh, which does not use Mesh Generators in constructing the mesh.")).at(&block.loc));
+    }
+    if let Some(b) = generators
+        .iter()
+        .find(|b| b.name() == "BatchMeshGeneratorAction")
+    {
+        let text = "the [Mesh/BatchMeshGeneratorAction] system is not ported yet";
+        return Err(Error::not_ported(text).at(&b.loc));
+    }
     let p = read(r, block, &class, "Mesh")?;
     let levels = p.uint("uniform_refine")? + r.refinements;
     if levels > 10 {
@@ -426,12 +431,6 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         }
     }
     let mut m = match class.as_str() {
-        "GeneratedMesh" | "FileMesh" if !generators.is_empty() => {
-            return Err(Error::not_ported(
-                "combining a mesh type with mesh generators is not ported yet",
-            )
-            .at(&block.loc));
-        }
         "GeneratedMesh" => box_mesh(&p)?,
         "FileMesh" => read_file(r, &p)?,
         _ => chain(r, &generators, p.get("final_generator"))?,
@@ -465,6 +464,14 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
     for _ in 0..levels {
         m = modify::refine(&m, |t, i, x| mrs_fe::geometric(t, i, x).0)
             .map_err(|e| e.at(p.loc_of("uniform_refine")))?;
+    }
+    let mut named = std::collections::BTreeMap::new();
+    for (id, n) in m.block_names.iter().filter(|(_, n)| !n.is_empty()) {
+        if let Some(other) = named.insert(n, id) {
+            return Err(Error::input(format!(
+                "The subdomain name {n} is used for both subdomain with ID={other} and ID={id}, Please rename one of them!"
+            )));
+        }
     }
     let types = p.option("coord_type")?;
     let mut types: Vec<&str> = types.split_whitespace().collect();
@@ -570,10 +577,13 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
     };
     let mut deps = Vec::new();
     for p in &ps {
-        deps.push(match p.get("input") {
-            Some(i) => vec![find(p, "input", i)?],
-            None => vec![],
-        });
+        let mut on = Vec::new();
+        for param in ["input", "inputs"].into_iter().filter(|n| p.declares(n)) {
+            for i in p.strs(param) {
+                on.push(find(p, param, &i)?);
+            }
+        }
+        deps.push(on);
     }
     let order = graph::order("MeshGenerator system", &names, &deps)?;
     let is_used = |i: usize| deps.iter().any(|d| d.contains(&i));
@@ -585,20 +595,17 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
         None if finals.len() == 1 => finals[0],
         None => {
             let l: Vec<&str> = finals.iter().map(|&i| names[i].0.as_str()).collect();
+            let (last, rest) = l.split_last().unwrap_or((&"", &[]));
             return Err(Error::input(format!(
-                "Ambiguity in final generator(s) detected. More than one candidate final generator \
-                 was found: {}",
-                l.join(", ")
+                "Your MeshGenerator tree contains multiple possible generator outputs :\n\"{last}\" and one or more of the following from an independent set: \"{}\"\n\nThis may be due to a missing dependency or may be intentional. Please select the final MeshGenerator in\nthe [Mesh] block with the \"final_generator\" parameter or add additional dependencies to remove the ambiguity.",
+                rest.join(", ")
             )));
         }
     };
     let mut done: Vec<Option<Mesh>> = vec![None; ps.len()];
     for i in order {
-        let base = match deps[i].first() {
-            Some(&d) => done[d].clone(),
-            None => None,
-        };
-        done[i] = Some(run(r, &ps[i], base)?);
+        let inputs = deps[i].iter().filter_map(|&d| done[d].clone()).collect();
+        done[i] = Some(run(r, &ps[i], inputs)?);
     }
     done[end]
         .take()
@@ -606,17 +613,16 @@ fn chain(r: &Reader, blocks: &[&Node], last: Option<&str>) -> Result<Mesh> {
 }
 
 /// Id of a boundary given by name or number; a new name gets the next free id.
-fn boundary_id(m: &Mesh, name: &str) -> i32 {
+pub(crate) fn boundary_id(m: &Mesh, name: &str) -> i32 {
     m.boundary_id(name)
-        .unwrap_or_else(|| modify::next_boundary_id(m))
+        .unwrap_or_else(|| modify::next_boundary_id(m).max(1))
 }
 
-fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
-    let mut m = base.unwrap_or_default();
-    let blocks = |m: &Mesh, param: &str| {
-        m.resolve_blocks(&p.strs(param))
-            .map_err(|e| e.at(p.loc_of(param)))
-    };
+fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
+    if generators::CLASSES.contains(&p.class.as_str()) {
+        return generators::run(r, p, inputs);
+    }
+    let mut m = inputs.into_iter().next().unwrap_or_default();
     let single = |param: &str| -> Result<String> {
         match &p.strs(param)[..] {
             [one] => Ok(one.clone()),
@@ -632,34 +638,33 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             m = box_mesh(p)?;
             let ids = p.ints("subdomain_ids")?;
             if !ids.is_empty() {
-                if ids.len() != m.n_elems() {
-                    return Err(p.err("subdomain_ids", "Size must equal the number of elements"));
+                match ids[..] {
+                    [id] => m.subdomain.fill(id as i32),
+                    _ if ids.len() == m.n_elems() => {
+                        m.subdomain = ids.iter().map(|&i| i as i32).collect();
+                    }
+                    _ => {
+                        let text = "Size must equal the number of elements";
+                        return Err(p.err("subdomain_ids", text));
+                    }
                 }
-                m.subdomain = ids.iter().map(|&i| i as i32).collect();
             }
             if let Some(n) = p.get("subdomain_name") {
-                m.block_names.insert(0, n.to_string());
+                if ids.len() > 1 {
+                    return Err(p.err("subdomain_ids", "Specifying a subdomain_name is only supported for a single entry in subdomain_ids"));
+                }
+                let id = ids.first().map_or(0, |&i| i as i32);
+                m.block_names.insert(id, n.to_string());
             }
             let offset = p.int("boundary_id_offset")? as i32;
             let prefix = p
                 .get("boundary_name_prefix")
                 .map(|s| format!("{s}_"))
                 .unwrap_or_default();
-            if offset != 0 || !prefix.is_empty() {
-                let move_ids = |k: i32| k + offset;
-                m.side_sets = std::mem::take(&mut m.side_sets)
-                    .into_iter()
-                    .map(|(k, v)| (move_ids(k), v))
-                    .collect();
-                m.node_sets = std::mem::take(&mut m.node_sets)
-                    .into_iter()
-                    .map(|(k, v)| (move_ids(k), v))
-                    .collect();
-                m.boundary_names = std::mem::take(&mut m.boundary_names)
-                    .into_iter()
-                    .map(|(k, v)| (move_ids(k), format!("{prefix}{v}")))
-                    .collect();
+            for n in m.boundary_names.values_mut() {
+                n.insert_str(0, &prefix);
             }
+            m.shift_boundaries(offset);
         }
         "FileMeshGenerator" => m = read_file(r, p)?,
         "CartesianMeshGenerator" => m = cartesian(p)?,
@@ -672,33 +677,11 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             p.option("location")? == "INSIDE",
         ),
         "ParsedSubdomainMeshGenerator" => {
-            let mut vars = vec!["x".to_string(), "y".into(), "z".into()];
-            vars.extend(p.strs("constant_names"));
-            let mut args = vec![0.0; 3];
-            let exprs = p.strs("constant_expressions");
-            if exprs.len() + 3 != vars.len() {
-                return Err(p.err(
-                    "constant_expressions",
-                    "Must have the same size as 'constant_names'",
-                ));
-            }
-            for e in exprs {
-                let names: Vec<&str> = vars[3..args.len()].iter().map(String::as_str).collect();
-                let e = Expr::parse(&e, &names).map_err(|e| p.err("constant_expressions", e))?;
-                args.push(e.eval(&args[3..]));
-            }
-            let names: Vec<&str> = vars.iter().map(String::as_str).collect();
-            let e = Expr::parse(&p.str("combinatorial_geometry")?, &names)
-                .map_err(|e| p.err("combinatorial_geometry", e))?;
-            let skip = if p.is_set("excluded_subdomains") {
-                blocks(&m, "excluded_subdomains")?
-            } else {
-                vec![]
-            };
+            let e = parsed(p, "combinatorial_geometry", &["x", "y", "z"])?;
+            let skip = generators::blocks(p, &m, "excluded_subdomains")?.unwrap_or_default();
             let id = p.int("block_id")? as i32;
             for k in 0..m.n_elems() {
-                args[..3].copy_from_slice(&m.centroid(k));
-                if !skip.contains(&m.subdomain[k]) && e.eval(&args) != 0.0 {
+                if !skip.contains(&m.subdomain[k]) && e(&m.centroid(k)) != 0.0 {
                     m.subdomain[k] = id;
                 }
             }
@@ -707,10 +690,10 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             }
         }
         "SideSetsBetweenSubdomainsGenerator" => {
-            let (a, b) = (blocks(&m, "primary_block")?, blocks(&m, "paired_block")?);
-            let n = single("new_boundary")?;
-            let id = boundary_id(&m, &n);
-            modify::sides_between(&mut m, &a, &b, id, &n);
+            let names = p.strs("new_boundary");
+            let f = filter(p, &m, ("primary_block", "paired_block"), &names)?;
+            let sides = f.sides(&m, &m.neighbors());
+            assign(p, &mut m, sides, &names)?;
         }
         "BreakBoundaryOnSubdomainGenerator" => {
             let mut ids = Vec::new();
@@ -726,15 +709,16 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             modify::break_boundaries(&mut m, &ids);
         }
         "SideSetsAroundSubdomainGenerator" => {
-            let b = blocks(&m, "block")?;
-            let n = single("new_boundary")?;
-            let id = boundary_id(&m, &n);
-            let normal = if p.is_set("normal") {
-                Some(p.point("normal")?)
-            } else {
-                None
-            };
-            modify::sides_around(&mut m, &b, id, &n, normal);
+            let names = p.strs("new_boundary");
+            let f = filter(p, &m, ("block", ""), &names)?;
+            let nb = m.neighbors();
+            let mut sides = f.sides(&m, &nb);
+            let inside = f.blocks.unwrap_or_default();
+            sides.retain(|&(e, s)| {
+                nb[e as usize][s as usize]
+                    .is_none_or(|o| !inside.contains(&m.subdomain[o as usize]))
+            });
+            assign(p, &mut m, sides, &names)?;
         }
         "ExtraNodesetGenerator" => {
             let mut nodes = Vec::new();
@@ -767,7 +751,17 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
                         nodes.push(n)
                     }
                     _ => {
-                        return Err(p.err("coord", format_args!("No nodes found at point: {at:?}")));
+                        let outside = (0..3).any(|k| {
+                            let x = || m.nodes.iter().map(|x| x[k]);
+                            at[k] < x().fold(f64::MAX, f64::min)
+                                || at[k] > x().fold(f64::MIN, f64::max)
+                        });
+                        let text = if outside {
+                            "Unable to locate the following point within the domain, please check its coordinates:"
+                        } else {
+                            "No node found at point:"
+                        };
+                        return Err(p.err("coord", format_args!("{text}\n{at:?}")));
                     }
                 }
             }
@@ -796,7 +790,25 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
         "RenameBlockGenerator" => {
             let (old, new) = (p.strs("old_block"), p.strs("new_block"));
             if old.len() != new.len() {
-                return Err(p.err("new_block", "Must be the same length as 'old_block'"));
+                let text = format_args!(
+                    "Length ({}) must be the same length as 'old_block' ({})",
+                    new.len(),
+                    old.len()
+                );
+                return Err(p.err("new_block", text));
+            }
+            let known = m.blocks();
+            let missing: Vec<&str> = (old.iter().map(String::as_str))
+                .filter(|n| m.block_id(n).is_none_or(|b| !known.contains(&b)))
+                .collect();
+            if !missing.is_empty() {
+                return Err(p.err(
+                    "old_block",
+                    format_args!(
+                        "The following blocks were requested to be renamed, but do not exist: {}",
+                        missing.join(" ")
+                    ),
+                ));
             }
             let ids = m
                 .resolve_blocks(&old)
@@ -820,6 +832,18 @@ fn run(r: &Reader, p: &InputParameters, base: Option<Mesh>) -> Result<Mesh> {
             let (old, new) = (p.strs("old_boundary"), p.strs("new_boundary"));
             if old.len() != new.len() {
                 return Err(p.err("new_boundary", "Must be the same length as 'old_boundary'"));
+            }
+            for n in old.iter().chain(&new) {
+                if n.parse::<i64>().is_ok_and(|i| i16::try_from(i).is_err()) {
+                    return Err(p.obj_err(format_args!("BoundaryName {n} is not within the numeric limits of the expected ID type short.")));
+                }
+            }
+            let has = |b: i32| m.side_sets.contains_key(&b) || m.node_sets.contains_key(&b);
+            let missing: Vec<&str> = (old.iter().map(String::as_str))
+                .filter(|n| m.boundary_id(n).is_none_or(|b| !has(b)))
+                .collect();
+            if !missing.is_empty() {
+                return Err(p.err("old_boundary", format_args!("The following boundaries were requested to be renamed, but do not exist: {}", missing.join(" "))));
             }
             let ids = m
                 .resolve_boundaries(&old)

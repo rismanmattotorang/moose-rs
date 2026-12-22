@@ -31,23 +31,6 @@ fn in_box(p: &Point, lo: &Point, hi: &Point) -> bool {
     (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k])
 }
 
-/// Adds the sides of `primary` elements that touch a `paired` element to side set `id`.
-pub fn sides_between(m: &mut Mesh, primary: &[i32], paired: &[i32], id: i32, name: &str) {
-    let nb = m.neighbors();
-    let mut sides = Vec::new();
-    for e in 0..m.n_elems() {
-        if !primary.contains(&m.subdomain[e]) {
-            continue;
-        }
-        for (s, other) in nb[e].iter().enumerate() {
-            if other.is_some_and(|o| paired.contains(&m.subdomain[o as usize])) {
-                sides.push((e as u32, s as u8));
-            }
-        }
-    }
-    add_sides(m, sides, id, name);
-}
-
 /// Copies the sides of each boundary into one side set per block, named after both.
 pub fn break_boundaries(m: &mut Mesh, ids: &[i32]) {
     let mut parts: std::collections::BTreeMap<String, Vec<(u32, u8)>> =
@@ -70,54 +53,8 @@ pub fn break_boundaries(m: &mut Mesh, ids: &[i32]) {
     }
 }
 
-/// Adds the outer sides of `blocks` (sides without a neighbour in `blocks`) to side set `id`.
-/// With `normal`, only sides with that outward normal are added.
-pub fn sides_around(m: &mut Mesh, blocks: &[i32], id: i32, name: &str, normal: Option<Point>) {
-    let nb = m.neighbors();
-    let mut sides = Vec::new();
-    for e in 0..m.n_elems() {
-        if !blocks.contains(&m.subdomain[e]) {
-            continue;
-        }
-        for (s, other) in nb[e].iter().enumerate() {
-            let outer = other.is_none_or(|o| !blocks.contains(&m.subdomain[o as usize]));
-            if outer && normal.is_none_or(|n| has_normal(m, e, s, n)) {
-                sides.push((e as u32, s as u8));
-            }
-        }
-    }
-    add_sides(m, sides, id, name);
-}
-
-/// Whether the outward normal of a side, taken from its vertices, is `n`.
-fn has_normal(m: &Mesh, e: usize, s: usize, n: Point) -> bool {
-    let at = |i: u8| m.nodes[m.elem(e)[i as usize] as usize];
-    let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|k| a[k] - b[k]) };
-    let dot = |a: Point, b: Point| -> f64 { (0..3).map(|k| a[k] * b[k]).sum() };
-    let cross = |a: Point, b: Point| -> Point {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
-    let v = m.types[e].side_vertices(s);
-    let out = sub(at(v[0]), m.centroid(e));
-    let mut w = match m.types[e].dim() {
-        1 => out,
-        2 => {
-            let t = sub(at(v[1]), at(v[0]));
-            [t[1], -t[0], 0.0]
-        }
-        _ => cross(sub(at(v[1]), at(v[0])), sub(at(v[2]), at(v[0]))),
-    };
-    if dot(w, out) < 0.0 {
-        w = w.map(|x| -x);
-    }
-    dot(w, n) / (dot(w, w) * dot(n, n)).sqrt() > 1.0 - 1e-8
-}
-
-fn add_sides(m: &mut Mesh, sides: Vec<(u32, u8)>, id: i32, name: &str) {
+/// Adds sides to side set `id`.
+pub fn add_sides(m: &mut Mesh, sides: Vec<(u32, u8)>, id: i32, name: &str) {
     let set = m.side_sets.entry(id).or_default();
     set.extend(sides);
     set.sort_unstable();
@@ -212,6 +149,7 @@ pub fn second_order(m: &Mesh) -> Mesh {
     fresh.boundary_names = out.boundary_names;
     fresh.side_sets = out.side_sets;
     fresh.node_sets = out.node_sets;
+    fresh.joined = out.joined;
     for (e, nodes) in lists.iter().enumerate() {
         fresh.add_elem(out.types[e], nodes, m.subdomain[e]);
     }
@@ -312,7 +250,13 @@ mod tests {
     fn interface_sides() {
         let mut m = unit(2, 4, ElemType::Quad4);
         subdomain_box(&mut m, [0.5, 0.0, 0.0], [1.0, 1.0, 0.0], 1, Some("b"), true);
-        sides_between(&mut m, &[0], &[1], 9, "mid");
+        let between = crate::SideFilter {
+            blocks: Some(vec![0]),
+            neighbors: Some(vec![1]),
+            ..Default::default()
+        };
+        let sides = between.sides(&m, &m.neighbors());
+        add_sides(&mut m, sides, 9, "mid");
         assert_eq!(m.side_sets[&9].len(), 4);
         assert_eq!(m.node_sets[&9].len(), 5);
         assert_eq!(m.resolve_blocks(&["b".into()]).unwrap(), [1]);
