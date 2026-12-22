@@ -1,0 +1,18 @@
+# Upstream sources that the port follows. Change a pin here, in SPECS.md and in vendors/README.md
+# together, then rerun `cargo xtask corpus index` and the spec sweeps.
+
+[moose]
+url = "https://github.com/idaholab/moose"
+commit = "84fc62729a1d534df31392425fc05fc84b37c71d"
+licence = "LGPL-2.1"
+
+# The reference build uses the libMesh and PETSc commits that MOOSE pins as submodules.
+[libmesh]
+url = "https://github.com/libMesh/libmesh"
+commit = "6c9c3f93"
+licence = "LGPL-2.1"
+
+[petsc]
+url = "https://gitlab.com/petsc/petsc"
+commit = "4320f2ab"
+licence = "BSD-2-Clause"

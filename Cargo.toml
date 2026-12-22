@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["vendors", "oracle", "fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "LGPL-2.1-only"
+repository = "https://github.com/rismanmattotorang/moose-rs"
+authors = ["Gaussian R&D Team"]
+publish = false
+
+[workspace.dependencies]
+mrs-core = { path = "crates/mrs-core" }
+mrs-ad = { path = "crates/mrs-ad" }
+mrs-expr = { path = "crates/mrs-expr" }
+mrs-hit = { path = "crates/mrs-hit" }
+mrs-params = { path = "crates/mrs-params" }
+mrs-mesh = { path = "crates/mrs-mesh" }
+mrs-fe = { path = "crates/mrs-fe" }
+mrs-dof = { path = "crates/mrs-dof" }
+mrs-linalg = { path = "crates/mrs-linalg" }
+mrs-io = { path = "crates/mrs-io" }
+mrs-objects = { path = "crates/mrs-objects" }
+mrs-assembly = { path = "crates/mrs-assembly" }
+mrs-exec = { path = "crates/mrs-exec" }
+mrs-actions = { path = "crates/mrs-actions" }
+mrs-test = { path = "crates/mrs-test" }
+rayon = "1.10"
+regex = "1.11"
+serde_json = { version = "1", features = ["preserve_order"] }
+proptest = "1.6"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+# `!(a < b)` is how a NaN is made to take the failing branch
+neg_cmp_op_on_partial_ord = "allow"
+
+[profile.release]
+debug = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

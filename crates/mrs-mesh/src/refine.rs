@@ -1,0 +1,158 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE and libMesh at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! Uniform refinement.
+
+use crate::{ElemType, Mesh, Point};
+use mrs_core::{Error, Result};
+use std::collections::HashMap;
+
+/// Splits every element once in each direction. Side and node sets, blocks and names carry
+/// over. Children of second-order elements lie on the geometry of the parent.
+/// `geometric(t, i, r)` is the shape function of node `i` at `r`.
+pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) -> Result<Mesh> {
+    let mut out = Mesh::new(m.dim);
+    out.block_names.clone_from(&m.block_names);
+    out.boundary_names.clone_from(&m.boundary_names);
+    let mut sides_of: HashMap<(u32, u8), Vec<i32>> = HashMap::new();
+    for (&id, set) in &m.side_sets {
+        out.side_sets.insert(id, Vec::new());
+        for &s in set {
+            sides_of.entry(s).or_default().push(id);
+        }
+    }
+    // A new node is identified by the parent nodes that define its position, with weights.
+    // This needs no distance tolerance and keeps coincident nodes of separate parts apart.
+    let mut known: HashMap<Vec<(u32, i64)>, u32> = HashMap::new();
+    for e in 0..m.n_elems() {
+        let t = m.types[e];
+        let parent = m.elem(e);
+        for child in children(t)? {
+            let mut nodes = Vec::with_capacity(t.n_nodes());
+            let refs: Vec<[f64; 3]> = (0..t.n_nodes()).map(|i| child.map(t.node_ref(i))).collect();
+            for r in &refs {
+                let mut key: Vec<(u32, i64)> = Vec::new();
+                let mut p: Point = [0.0; 3];
+                for (i, &n) in parent.iter().enumerate() {
+                    let w = geometric(t, i, *r);
+                    if w.abs() > 1e-12 {
+                        key.push((n, (w * 1e9).round() as i64));
+                        (0..3).for_each(|k| p[k] += w * m.nodes[n as usize][k]);
+                    }
+                }
+                key.sort_unstable();
+                let next = out.nodes.len() as u32;
+                let id = *known.entry(key).or_insert(next);
+                if id == next {
+                    out.nodes.push(p);
+                }
+                nodes.push(id);
+            }
+            let new = out.n_elems() as u32;
+            out.add_elem(t, &nodes, m.subdomain[e]);
+            // sides of the child inside sides of the parent
+            for s in 0..t.n_sides() {
+                for big in 0..t.n_sides() {
+                    let Some(ids) = sides_of.get(&(e as u32, big as u8)) else {
+                        continue;
+                    };
+                    if t.side_vertices(s)
+                        .iter()
+                        .all(|&v| on_side(t, big, refs[v as usize]))
+                    {
+                        for id in ids {
+                            if let Some(set) = out.side_sets.get_mut(id) {
+                                set.push((new, s as u8));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // node sets: the old nodes, and those of refined sides
+    for (&id, set) in &m.node_sets {
+        let new = set
+            .iter()
+            .filter_map(|&n| known.get(&vec![(n, 1_000_000_000)]).copied());
+        out.node_sets.insert(id, new.collect());
+    }
+    out.node_sets_from_side_sets();
+    for set in out.node_sets.values_mut() {
+        set.sort_unstable();
+        set.dedup();
+    }
+    Ok(out)
+}
+
+/// Affine map from the reference element to a child: `x -> offset + scale x`.
+struct Child {
+    offset: [f64; 3],
+    scale: f64,
+}
+impl Child {
+    fn map(&self, r: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|k| self.offset[k] + self.scale * r[k])
+    }
+}
+
+fn children(t: ElemType) -> Result<Vec<Child>> {
+    match t.linear() {
+        ElemType::Edge2 | ElemType::Quad4 | ElemType::Hex8 => {
+            let d = t.dim();
+            Ok((0..1usize << d)
+                .map(|c| {
+                    let offset = std::array::from_fn(|k| {
+                        if k >= d {
+                            0.0
+                        } else if c >> k & 1 == 1 {
+                            0.5
+                        } else {
+                            -0.5
+                        }
+                    });
+                    Child { offset, scale: 0.5 }
+                })
+                .collect())
+        }
+        // three corner triangles, and the middle one turned by half a turn
+        ElemType::Tri3 => Ok(vec![
+            Child {
+                offset: [0.0; 3],
+                scale: 0.5,
+            },
+            Child {
+                offset: [0.5, 0.0, 0.0],
+                scale: 0.5,
+            },
+            Child {
+                offset: [0.0, 0.5, 0.0],
+                scale: 0.5,
+            },
+            Child {
+                offset: [0.5, 0.5, 0.0],
+                scale: -0.5,
+            },
+        ]),
+        _ => Err(Error::not_ported(format!(
+            "refinement of {t:?} elements is not ported yet"
+        ))),
+    }
+}
+
+/// Whether a reference point lies on a side.
+fn on_side(t: ElemType, s: usize, r: [f64; 3]) -> bool {
+    let v: Vec<[f64; 3]> = t
+        .side_vertices(s)
+        .iter()
+        .map(|&i| t.node_ref(i as usize))
+        .collect();
+    if t.linear() == ElemType::Tri3 {
+        // the side joins v0 and v1
+        let cross = (v[1][0] - v[0][0]) * (r[1] - v[0][1]) - (v[1][1] - v[0][1]) * (r[0] - v[0][0]);
+        return cross.abs() < 1e-12;
+    }
+    // sides of edges, quadrilaterals and hexahedra have one constant coordinate
+    (0..t.dim()).any(|k| v.iter().all(|p| p[k] == v[0][k]) && (r[k] - v[0][k]).abs() < 1e-12)
+}

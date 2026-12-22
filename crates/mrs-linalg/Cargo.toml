@@ -1,0 +1,16 @@
+[package]
+name = "mrs-linalg"
+description = "Sparse matrices, direct and Krylov solvers in safe Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true

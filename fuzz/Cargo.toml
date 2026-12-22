@@ -1,0 +1,38 @@
+[package]
+name = "moose-rs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "LGPL-2.1-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mrs-hit = { path = "../crates/mrs-hit" }
+mrs-expr = { path = "../crates/mrs-expr" }
+mrs-io = { path = "../crates/mrs-io" }
+
+[[bin]]
+name = "hit"
+path = "fuzz_targets/hit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr"
+path = "fuzz_targets/expr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exodus"
+path = "fuzz_targets/exodus.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,115 @@
+# Development roadmap
+
+Version 1.1, 22 December 2026. This file schedules the work; `SPECS.md` defines it. A phase ends
+at a gate, and a gate passes on measured evidence only. Requirement numbers (F-nn, N-nn),
+hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
+
+| Phase | Goal | State |
+|---|---|---|
+| **0 Foundations** | Read every MOOSE input; measure the corpus; plan the port from data | **Done** except two items that need the reference build |
+| **1 Native CPU skeleton** | Solve real MOOSE inputs from file to Exodus and pass their specs unchanged | **Done**; gate split, see below |
+| **2 Framework breadth** | Most of the framework tests on one node: PETSc, more variable types, user objects, heat transfer | **Next** |
+| 3 Coupling and lifecycle | MultiApps, transfers, adaptivity, restart, first panel | Planned |
+| 4 Devices | GPU kernels from the same object source | Planned |
+| 5 Domain physics | Solid mechanics, phase field, electromagnetics; biophysics and cosmetics modules | Planned |
+| 6 Lanes | Forms from FEniCSx, coupling with openCFS | Planned |
+| 7 Models and agents | Learned materials, molecular models, agent server | Planned |
+| 8 Breadth to 1.0 | Finite volumes, flow, porous media, statistics | Planned |
+
+## Gate results
+
+### G0: foundations
+
+| Criterion | Result |
+|---|---|
+| All 3,111 specs indexed | Met (`cargo xtask corpus index`): 3,111 specs, 15,738 test cases |
+| Inputs parse and round-trip | Met (`cargo xtask corpus roundtrip`): 10,102 of 10,106; the other 4 are invalid on purpose and are rejected |
+| Test runner | Met: Exodiff, CSVDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
+| Planner on the dependency graph | Met (`cargo xtask plan`): 1,181 of the 14,907 cases with an input use only ported objects; whether they pass depends on the features they use |
+| Parsers fuzzed | Met: input files, expressions and Exodus files, 30 to 80 s each. Four defects in writing input files back, fixed |
+| Schema parity with MOOSE | **Open**: the comparison tool exists (`cargo xtask parity schema`); it needs the reference build of MOOSE |
+| Reference build passes ≥ 98 %, and its run-to-run spread | **Open**: MOOSE and its libraries are pinned and scripted (`scripts/oracle-build.sh`); the build had not finished when Phase 1 closed |
+
+### G1: walking skeleton
+
+Version 1.0 of the plan put PETSc and libMesh under the skeleton. The review moved both to
+Phase 2, because the elements that the first specs need are a small closed set and a build without
+C++ lets anyone, and any agent, compile and test in minutes. The gate is split accordingly.
+
+| Criterion | Result |
+|---|---|
+| **G1a** End-to-end run: input, mesh, assembly, Newton, time stepping, Exodus and CSV | Met |
+| **G1a** Specs of `kernels`, `bcs`, `ics`, `functions` and `postprocessors` whose features are ported pass unchanged, or are listed with a reason | Met: see [PARITY.md](PARITY.md) |
+| **G1a** Results bitwise independent of the thread count (N-03) | Met on 1, 2, 3 and 7 threads |
+| **G1a** Convergence rates of theory | Met: 11 element types, L2 and H1; three time integrators |
+| **G1a** Independent review | Done: 19 defects found by an agent without the author's context, all fixed, with regression tests for the ones in the solver, parsers and runner |
+| **G1a** Jacobians exact | Met: dual numbers against differences of the residual, and the upstream Jacobian tests |
+| **G1b** ≥ 95 % of all specs of the four directories | **Open, moved to Phase 2**: most need variable types and systems that are not ported |
+| **G1b** Assembly ≥ 0.9× MOOSE (H1) and entry-by-entry comparison (T2, T3) | **Open, moved to Phase 2**: both need the reference build. No speed claim is made until then |
+
+## Phase 2: framework breadth
+
+Goal: a user can run most framework inputs and the heat transfer module on one machine.
+
+Order of work. Each package is a list of port units for the `/port` command; packages in the same
+row of the *Needs* column can run at the same time, one agent per crate.
+
+| # | Work package | Unlocks | Needs |
+|---|---|---|---|
+| 2.1 | Reference build in CI cache; schema parity gate; residual and Jacobian comparison; variability study; benchmark P1 | Open items of G0 and G1b, H1 | — |
+| 2.2 | Variables: vector and array fields, scalar variables with their kernels, third-order and discontinuous elements | The largest share of the tests that now report *not ported* | — |
+| 2.3 | User objects, vector postprocessors, reporters (JSON) | `userobjects`, `vectorpostprocessors`, `reporters` | — |
+| 2.4 | Mesh generators in planner order; periodic boundaries; geometric search | `meshgenerators` | — |
+| 2.5 | Materials: stateful properties, functors, derivative materials, output of properties | `materials`, `functors` | 2.3 |
+| 2.6 | `mrs-petsc-sys` behind the `Linear` interface: PETSc options, hypre, MPI-ready vectors | Larger problems, iteration-count tests, field split | 2.1 |
+| 2.7 | Discontinuous Galerkin and interface kernels, constraints, dampers, controls | `dgkernels`, `interfacekernels`, `controls` | 2.2 |
+| 2.8 | Time integrators and steppers; predictor; restart and recover | `time_integrators`, `time_steppers`, `restart` | 2.3 |
+| 2.9 | `mrs-mod-heat-transfer` | Heat transfer module | 2.5 |
+
+**Gate G2.** ≥ 95 % of the specs of the directories above pass or are listed with a reason; ≥ 90 %
+of the heat transfer specs; schema parity exact for ported classes; assembly ≥ 1.2× and whole runs
+≥ 0.95× MOOSE on one node (H1). *Pivot:* hand-written Jacobians for the ten hottest kernels.
+
+## Phase 3: coupling and lifecycle
+
+MultiApps and transfers with a declared kind, fixed-point iteration that reports its contraction
+factor, adaptivity and mortar contact through libMesh (`mrs-libmesh-sys`), displaced meshes, MPI
+domains, the control plane and the first web panel. **Gate G3:** ≥ 90 % of the `multiapps`,
+`transfers`, `restart` and `mesh/adapt` specs; results independent of the number of ranks.
+*Pivot:* the terminal panel ships before the web panel.
+
+## Phase 4: devices
+
+The kernel bodies are already straight-line arithmetic over a quadrature point; this phase adds the
+launchers, CubeCL kernels in double precision and device matrices. **Gate G4 (H2):** ≥ 0.9× the
+Kokkos back end of MOOSE on its own objects. *Pivot:* code emitters, then a Kokkos shim.
+
+## Phase 5: domain physics
+
+Solid mechanics, phase field, electromagnetics and chemical reactions in planner order, then the
+modules `biophysics` (heat in perfused tissue, thermal damage, optics) and `cosmetics` (diffusion
+through layered skin, drying films). **Gate G5:** ≥ 90 % of the selected module specs, and
+validation reports against published measurements. moose-rs is not a medical device, and no result
+of it is clinical evidence.
+
+## Phases 6 to 8
+
+* **6 Lanes.** Seven reference forms agree between moose-rs, imported FFCx kernels and DOLFINx;
+  three coupled openCFS problems reproduce their references (G6).
+* **7 Models and agents.** Learned materials and molecular properties enter only with an interval
+  and provenance; the agent server passes the tests A1–A5 (G7).
+* **8 Breadth to 1.0.** Finite volumes and incompressible flow, porous flow, fluid properties,
+  statistics; release audit (G8).
+
+## How the work is done
+
+1. `cargo xtask plan` ranks the bundles: test directories by missing objects per unlocked test.
+2. The `/port` command gives one bundle to the `porter` agent: C++ source first, tests first, weak
+   form once, exact Jacobian for free.
+3. The `reviewer` agent, without the author's context, tries to prove the unit wrong.
+4. `scripts/check.sh` (format, lint, tests, licences) and `scripts/sweep.sh` (upstream specs against
+   the listed exceptions) must pass. CI runs both on every push.
+5. At a gate the next phase is planned again from the measured rate of ported units.
+
+One agent works in one crate at a time; changes to `mrs-core`, `mrs-objects/src/lib.rs` or
+`mrs-assembly` are made alone.

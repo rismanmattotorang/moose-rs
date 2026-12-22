@@ -1,0 +1,21 @@
+[package]
+name = "mrs-test"
+description = "Runs MOOSE test specifications unchanged and compares results as MOOSE does"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-hit.workspace = true
+mrs-io.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde_json.workspace = true

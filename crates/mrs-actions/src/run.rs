@@ -1,0 +1,916 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! `[Executioner]`, `[Preconditioning]`, `[Problem]` and `[Outputs]`.
+
+use crate::{Options, Reader, exec_flags};
+use mrs_core::{Error, Result};
+use mrs_exec::{
+    Exec, Executioner, Format, JacobianTest, Linear, Output, Scheme, SolverOptions, Steady,
+    SteadyState, Stepper, Transient,
+};
+use mrs_hit::Node;
+use mrs_objects::{EXEC, Env};
+use mrs_params::{InputParameters, Ty, unknown_object};
+use std::path::Path;
+
+pub(crate) const CLASSES: [&str; 13] = [
+    "Steady",
+    "Transient",
+    "ConstantDT",
+    "FunctionDT",
+    "ImplicitEuler",
+    "BDF2",
+    "CrankNicolson",
+    "SMP",
+    "FEProblem",
+    "Exodus",
+    "CSV",
+    "Console",
+    "MooseVariable",
+];
+
+pub(crate) struct Run {
+    pub executioner: Executioner,
+    pub solver: SolverOptions,
+    /// Quadrature order for volumes and for sides, when given.
+    pub quadrature: (Option<usize>, Option<usize>),
+    pub coverage: bool,
+}
+
+const SOLVE: &str = "PJFNK JFNK NEWTON FD LINEAR";
+
+fn petsc(p: InputParameters) -> InputParameters {
+    p.opt(
+        "solve_type",
+        Ty::Enum(SOLVE),
+        "PJFNK, JFNK, NEWTON, FD or LINEAR",
+    )
+    .opt("petsc_options", Ty::Strs, "Singleton PETSc options")
+    .opt(
+        "petsc_options_iname",
+        Ty::Strs,
+        "Names of PETSc name/value pairs",
+    )
+    .opt(
+        "petsc_options_value",
+        Ty::Strs,
+        "Values of PETSc name/value pairs",
+    )
+    .opt(
+        "line_search",
+        Ty::Str,
+        "Specifies the PETSc line search type",
+    )
+    .ignored(&["mffd_type"])
+}
+
+fn solve_params() -> InputParameters {
+    petsc(InputParameters::new())
+        .def("nl_rel_tol", Ty::Real, 1e-8, "Nonlinear Relative Tolerance")
+        .def(
+            "nl_abs_tol",
+            Ty::Real,
+            1e-50,
+            "Nonlinear Absolute Tolerance",
+        )
+        .def("nl_max_its", Ty::Uint, 50, "Max Nonlinear Iterations")
+        .def(
+            "nl_max_funcs",
+            Ty::Uint,
+            10000,
+            "Max Nonlinear solver function evaluations",
+        )
+        .def(
+            "nl_rel_step_tol",
+            Ty::Real,
+            0.0,
+            "Nonlinear Relative step Tolerance",
+        )
+        .def(
+            "nl_div_tol",
+            Ty::Real,
+            1e10,
+            "Nonlinear Relative Divergence Tolerance. A negative value disables this check.",
+        )
+        .def(
+            "nl_abs_div_tol",
+            Ty::Real,
+            1e50,
+            "Nonlinear Absolute Divergence Tolerance. A negative value disables this check.",
+        )
+        .def("l_tol", Ty::Real, 1e-5, "Linear Relative Tolerance")
+        .def("l_max_its", Ty::Uint, 10000, "Max Linear Iterations")
+        .ignored(&[
+            "l_abs_tol",
+            // libMesh does not pass it on to PETSc
+            "nl_abs_step_tol",
+            "automatic_scaling",
+            "compute_scaling_once",
+            "compute_initial_residual_before_preset_bcs",
+            "use_pre_SMO_residual",
+            "residual_and_jacobian_together",
+            "verbose",
+            "snesmf_reuse_base",
+            "scaling_group_variables",
+            "off_diagonals_in_auto_scaling",
+            "resid_vs_jac_scaling_param",
+            "contact_line_search_ltol",
+            "contact_line_search_allowed_lambda_cuts",
+            "outputs",
+            "control_tags",
+        ])
+        .unported(&[
+            "fixed_point_max_its",
+            "fixed_point_min_its",
+            "fixed_point_algorithm",
+            "picard_max_its",
+            "num_grids",
+            "splitting",
+            "restart_file_base",
+            "nonlinear_convergence",
+            "nl_forced_its",
+            "skip_exception_check",
+            "reuse_preconditioner",
+            "multiapp_fixed_point_convergence",
+        ])
+}
+
+fn constant_dt() -> InputParameters {
+    InputParameters::new()
+        .def("dt", Ty::Real, 1.0, "Size of the time step")
+        .def(
+            "growth_factor",
+            Ty::Real,
+            2.0,
+            "Maximum ratio of new to previous timestep sizes",
+        )
+        .unported(&["reset_dt", "cutback_factor_at_failure"])
+}
+
+fn function_dt() -> InputParameters {
+    InputParameters::new()
+        .req(
+            "function",
+            Ty::Str,
+            "The name of the time-dependent function that prescribes the time step size.",
+        )
+        .def("min_dt", Ty::Real, 0.0, "The minimal dt to take.")
+        .unported(&[
+            "growth_factor",
+            "interpolate",
+            "reset_dt",
+            "cutback_factor_at_failure",
+        ])
+}
+
+fn smp() -> InputParameters {
+    petsc(InputParameters::new()).ignored(&[
+        "full",
+        "off_diag_row",
+        "off_diag_column",
+        "coupled_groups",
+        "ksp_norm",
+        "pc_side",
+        "trust_my_coupling",
+    ])
+}
+
+fn problem() -> InputParameters {
+    InputParameters::new()
+        .def(
+            "solve",
+            Ty::Bool,
+            true,
+            "Whether or not to actually solve the Nonlinear system",
+        )
+        .def(
+            "kernel_coverage_check",
+            Ty::Str,
+            "true",
+            "Whether to check that blocks and variables have kernels",
+        )
+        .def(
+            "skip_nl_system_check",
+            Ty::Bool,
+            false,
+            "Skip the check for a nonlinear system",
+        )
+        .ignored(&[
+            "error_on_jacobian_nonzero_reallocation",
+            "use_hash_table_matrix_assembly",
+            "material_coverage_check",
+            "previous_nl_solution_required",
+            "boundary_restricted_node_integrity_check",
+            "boundary_restricted_elem_integrity_check",
+            "ignore_zeros_in_jacobian",
+            "check_uo_aux_state",
+            "material_dependency_check",
+            "allow_initial_conditions_with_restart",
+            "fv_bcs_integrity_check",
+            "verbose_setup",
+            "verbose_multiapps",
+            "verbose_restore",
+            "immediately_print_invalid_solution",
+        ])
+        .unported(&[
+            "extra_tag_vectors",
+            "extra_tag_matrices",
+            "extra_tag_solutions",
+            "restart_file_base",
+            "coord_type",
+            "rz_coord_axis",
+            "block",
+            "nl_sys_names",
+            "linear_sys_names",
+            "null_space_dimension",
+            "near_null_space_dimension",
+            "transpose_null_space_dimension",
+            "force_restart",
+            "allow_invalid_solution",
+            "show_invalid_solution_console",
+            "regard_general_exceptions_as_errors",
+        ])
+}
+
+fn steady_params() -> InputParameters {
+    solve_params().def("time", Ty::Real, 0.0, "System time")
+}
+
+/// Parameters of the classes in [`CLASSES`].
+pub(crate) fn schema(class: &str) -> Option<InputParameters> {
+    Some(match class {
+        "Steady" => steady_params(),
+        "Transient" => transient_params(),
+        "ConstantDT" => constant_dt(),
+        "FunctionDT" => function_dt(),
+        "ImplicitEuler" | "BDF2" | "CrankNicolson" => InputParameters::new(),
+        "SMP" => smp(),
+        "FEProblem" => problem(),
+        "Exodus" | "CSV" | "Console" => object_params(class),
+        "MooseVariable" => crate::schema::variable(),
+        _ => return None,
+    })
+}
+
+fn transient_params() -> InputParameters {
+    solve_params()
+        .def(
+            "start_time",
+            Ty::Real,
+            0.0,
+            "The start time of the simulation",
+        )
+        .def("end_time", Ty::Real, 1e30, "The end time of the simulation")
+        .def("dt", Ty::Real, 1.0, "The timestep size between solves")
+        .def(
+            "dtmin",
+            Ty::Real,
+            1e-12,
+            "The minimum timestep size in an adaptive run",
+        )
+        .def(
+            "dtmax",
+            Ty::Real,
+            1e30,
+            "The maximum timestep size in an adaptive run",
+        )
+        .def(
+            "num_steps",
+            Ty::Uint,
+            u32::MAX,
+            "The number of timesteps in a transient run",
+        )
+        .def(
+            "steady_state_detection",
+            Ty::Bool,
+            false,
+            "Whether or not to check for steady state conditions",
+        )
+        .def(
+            "steady_state_tolerance",
+            Ty::Real,
+            1e-8,
+            "Relative change per unit time regarded as steady",
+        )
+        .def(
+            "steady_state_start_time",
+            Ty::Real,
+            0.0,
+            "Minimum time before the check",
+        )
+        .def(
+            "abort_on_solve_fail",
+            Ty::Bool,
+            false,
+            "Abort if solve not converged rather than cut timestep",
+        )
+        .def(
+            "error_on_dtmin",
+            Ty::Bool,
+            true,
+            "Error when the time step falls below dtmin",
+        )
+        .def(
+            "scheme",
+            Ty::Enum(
+                "implicit-euler explicit-euler crank-nicolson bdf2 explicit-midpoint dirk \
+                      explicit-tvd-rk-2 newmark-beta",
+            ),
+            "implicit-euler",
+            "Time integration scheme used.",
+        )
+        .def(
+            "timestep_tolerance",
+            Ty::Real,
+            1e-12,
+            "Tolerance for the final time and the sync times",
+        )
+        .def(
+            "check_aux",
+            Ty::Bool,
+            false,
+            "Whether to check the auxiliary system for convergence to steady-state",
+        )
+        .def(
+            "normalize_solution_diff_norm_by_dt",
+            Ty::Bool,
+            true,
+            "Whether to divide the solution difference norm by dt",
+        )
+        .ignored(&["use_multiapp_dt"])
+        .unported(&[
+            "n_startup_steps",
+            "reset_dt",
+            "time_periods",
+            "time_period_starts",
+            "time_period_ends",
+            "steady_state_convergence",
+        ])
+}
+
+pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
+    let node = r
+        .root
+        .find("Executioner")
+        .ok_or_else(|| Error::input("missing required block [Executioner]"))?;
+    let class = node.str("type").ok_or_else(|| {
+        Error::input("missing required parameter 'Executioner/type'").at(&node.loc)
+    })?;
+    let p = match class.as_str() {
+        "Steady" => steady_params(),
+        "Transient" => transient_params(),
+        c => return Err(unknown_object(c, "Executioner", &node.loc)),
+    };
+    let p = r.block(p, node, "Executioner")?;
+    let mut solver = SolverOptions {
+        nl_rel_tol: p.real("nl_rel_tol")?,
+        nl_max_funcs: p.uint("nl_max_funcs")?,
+        nl_rel_step_tol: p.real("nl_rel_step_tol")?,
+        nl_div_tol: p.real("nl_div_tol")?,
+        nl_abs_div_tol: p.real("nl_abs_div_tol")?,
+        nl_abs_tol: p.real("nl_abs_tol")?,
+        nl_max_its: p.uint("nl_max_its")?,
+        l_tol: p.real("l_tol")?,
+        l_max_its: p.uint("l_max_its")?,
+        ..SolverOptions::default()
+    };
+    petsc_block(&p, &mut solver)?;
+
+    let mut quadrature = (None, None);
+    let (mut stepper, mut scheme) = (None, None);
+    for s in r.active(node)? {
+        let path = format!("Executioner/{}", s.name());
+        let class = s.str("type");
+        match s.name() {
+            "Quadrature" => quadrature = quadrature_block(r, s, &path)?,
+            "TimeStepper" => stepper = Some(time_stepper(r, s, &path, env)?),
+            "TimeIntegrator" => {
+                let t = class.unwrap_or_default();
+                scheme = Some(match t.as_str() {
+                    "ImplicitEuler" => Scheme::ImplicitEuler,
+                    "BDF2" => Scheme::Bdf2,
+                    "CrankNicolson" => Scheme::CrankNicolson,
+                    c => return Err(unknown_object(c, "Executioner", &s.loc)),
+                });
+                r.block(InputParameters::new().ignored(&["type"]), s, &path)?;
+            }
+            n => {
+                return Err(
+                    Error::not_ported(format!("[Executioner/{n}] is not ported yet")).at(&s.loc),
+                );
+            }
+        }
+    }
+    let executioner = if class == "Steady" {
+        Executioner::Steady(Steady {
+            time: p.real("time")?,
+        })
+    } else {
+        let scheme = match (scheme, p.option("scheme")?.as_str()) {
+            (Some(s), _) => s,
+            (None, "IMPLICIT-EULER") => Scheme::ImplicitEuler,
+            (None, "BDF2") => Scheme::Bdf2,
+            (None, "CRANK-NICOLSON") => Scheme::CrankNicolson,
+            (None, s) => {
+                return Err(Error::not_ported(format!(
+                    "time integration scheme '{}' is not ported yet",
+                    s.to_lowercase()
+                ))
+                .at(p.loc_of("scheme")));
+            }
+        };
+        let (start, end) = (p.real("start_time")?, p.real("end_time")?);
+        Executioner::Transient(Transient {
+            scheme,
+            stepper: stepper.unwrap_or(Stepper::Constant {
+                dt: p.real("dt")?,
+                growth: 2.0,
+            }),
+            start,
+            end,
+            num_steps: p.uint("num_steps")?,
+            dtmin: p.real("dtmin")?,
+            dtmax: p.real("dtmax")?,
+            cutback: 0.5,
+            abort_on_solve_fail: p.bool("abort_on_solve_fail")?,
+            error_on_dtmin: p.bool("error_on_dtmin")?,
+            tolerance: p.real("timestep_tolerance")?,
+            sync_times: outputs_block(r)?.map_or(Ok(vec![]), |p| p.reals("sync_times"))?,
+            steady_state: if p.bool("steady_state_detection")? {
+                Some(SteadyState {
+                    tolerance: p.real("steady_state_tolerance")?,
+                    start: p.real("steady_state_start_time")?,
+                    aux: p.bool("check_aux")?,
+                    per_time: p.bool("normalize_solution_diff_norm_by_dt")?,
+                })
+            } else {
+                None
+            },
+        })
+    };
+
+    if let Some(block) = r.root.find("Preconditioning") {
+        let active = r.active(block)?;
+        if active.len() > 1 {
+            return Err(Error::input("only one preconditioner may be active").at(&block.loc));
+        }
+        for s in active {
+            let path = format!("Preconditioning/{}", s.name());
+            match s.str("type").as_deref() {
+                // the exact, complete Jacobian is always assembled
+                Some("SMP") => {}
+                Some(c) => return Err(unknown_object(c, "Preconditioning", &s.loc)),
+                None => {
+                    return Err(
+                        Error::input(format!("missing required parameter '{path}/type'"))
+                            .at(&s.loc),
+                    );
+                }
+            }
+            let p = smp();
+            petsc_block(&r.block(p, s, &path)?, &mut solver)?;
+        }
+    }
+    let mut coverage = true;
+    if let Some(b) = r.root.find("Problem") {
+        if let Some(t) = b.str("type")
+            && t != "FEProblem"
+        {
+            return Err(unknown_object(&t, "Problem", &b.loc));
+        }
+        let p = problem();
+        let p = r.block(p, b, "Problem")?;
+        solver.solve = p.bool("solve")?;
+        coverage = match p.option("kernel_coverage_check")?.as_str() {
+            "TRUE" | "ON" | "YES" => solver.solve,
+            "FALSE" | "OFF" | "NO" | "SKIP_LIST" => false,
+            v => {
+                return Err(p.err(
+                    "kernel_coverage_check",
+                    format_args!("invalid option '{v}'"),
+                ));
+            }
+        };
+    }
+    apply_petsc(&options.petsc, &mut solver);
+    Ok(Run {
+        executioner,
+        solver,
+        quadrature,
+        coverage,
+    })
+}
+
+fn petsc_block(p: &InputParameters, s: &mut SolverOptions) -> Result<()> {
+    if p.is_set("solve_type") {
+        s.linear_problem = p.option("solve_type")? == "LINEAR";
+    }
+    if p.is_set("line_search") && ["NONE", "BASIC"].contains(&p.option("line_search")?.as_str()) {
+        s.line_search = false;
+    }
+    let (n, v) = (p.strs("petsc_options_iname"), p.strs("petsc_options_value"));
+    if n.len() != v.len() {
+        return Err(p.err(
+            "petsc_options_iname",
+            "Petsc options names and options are not the same length",
+        ));
+    }
+    let mut all: Vec<_> = p
+        .strs("petsc_options")
+        .into_iter()
+        .map(|n| (n, None))
+        .collect();
+    all.extend(n.into_iter().zip(v.into_iter().map(Some)));
+    apply_petsc(&all, s);
+    Ok(())
+}
+
+/// Options with an effect on results are applied. The others select or tune PETSc solvers;
+/// moose-rs solves the same linear systems to a tighter tolerance, so they have no effect.
+fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) {
+    let mut ksp_only = false;
+    for (n, v) in options {
+        let v = v.as_deref().unwrap_or("");
+        let num = v.parse::<f64>().ok();
+        match (n.as_str(), v) {
+            ("-snes_linesearch_type", "basic" | "none") => s.line_search = false,
+            ("-pc_type", "lu" | "svd" | "cholesky") => s.linear = Linear::Direct,
+            ("-snes_test_jacobian", _) if s.jacobian_test == JacobianTest::Off => {
+                s.jacobian_test = JacobianTest::Solve;
+            }
+            ("-snes_force_iteration", _) => s.force_iteration = true,
+            ("-snes_type", "test") => s.jacobian_test = JacobianTest::Only,
+            ("-snes_type", "ksponly") => ksp_only = true,
+            ("-snes_rtol", _) => s.nl_rel_tol = num.unwrap_or(s.nl_rel_tol),
+            ("-snes_atol", _) => s.nl_abs_tol = num.unwrap_or(s.nl_abs_tol),
+            ("-snes_max_it", _) => s.nl_max_its = v.parse().unwrap_or(s.nl_max_its),
+            _ => {}
+        }
+    }
+    if ksp_only {
+        if s.jacobian_test == JacobianTest::Off {
+            s.linear_problem = true;
+        } else {
+            s.jacobian_test = JacobianTest::Only;
+        }
+    }
+}
+
+fn time_stepper(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Stepper> {
+    let class = s.str("type").unwrap_or_default();
+    match class.as_str() {
+        "ConstantDT" => {
+            let p = constant_dt();
+            let p = r.block(p, s, path)?;
+            Ok(Stepper::Constant {
+                dt: p.real("dt")?,
+                growth: p.real("growth_factor")?,
+            })
+        }
+        "FunctionDT" => {
+            let p = function_dt();
+            let p = r.block(p, s, path)?;
+            let mut e = Env {
+                functions: env.functions.clone(),
+                ..Env::default()
+            };
+            let f = mrs_objects::Build::new(&p, &mut e).function("function")?;
+            Ok(Stepper::Function {
+                f,
+                min: p.real("min_dt")?,
+            })
+        }
+        c => Err(unknown_object(c, "Executioner", &s.loc)),
+    }
+}
+
+fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<(Option<usize>, Option<usize>)> {
+    const ORDERS: &str = "AUTO CONSTANT FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH \
+         ELEVENTH TWELFTH THIRTEENTH FOURTEENTH FIFTEENTH SIXTEENTH SEVENTEENTH EIGHTTEENTH NINTEENTH TWENTIETH";
+    let p = InputParameters::new()
+        .def(
+            "type",
+            Ty::Enum("AUTO CLOUGH CONICAL GAUSS GRID MONOMIAL SIMPSON TRAP GAUSS_LOBATTO"),
+            "AUTO",
+            "Type of the quadrature rule",
+        )
+        .def("order", Ty::Enum(ORDERS), "AUTO", "Order of the quadrature")
+        .def(
+            "element_order",
+            Ty::Enum(ORDERS),
+            "AUTO",
+            "Order of the quadrature for elements",
+        )
+        .def(
+            "side_order",
+            Ty::Enum(ORDERS),
+            "AUTO",
+            "Order of the quadrature for sides",
+        )
+        .ignored(&["allow_negative_qweights"])
+        .unported(&["custom_blocks", "custom_orders", "custom_types"]);
+    let p = r.block(p, s, path)?;
+    let t = p.option("type")?;
+    if t != "AUTO" && t != "GAUSS" {
+        return Err(
+            Error::not_ported(format!("quadrature type '{t}' is not ported yet"))
+                .at(p.loc_of("type")),
+        );
+    }
+    let get = |n: &str| -> Result<Option<usize>> {
+        let v = p.option(n)?;
+        let k = ORDERS.split_whitespace().position(|o| o == v).unwrap_or(0);
+        Ok(k.checked_sub(1))
+    };
+    let all = get("order")?;
+    Ok((get("element_order")?.or(all), get("side_order")?.or(all)))
+}
+
+fn outputs_params() -> InputParameters {
+    InputParameters::new()
+        .def(
+            "exodus",
+            Ty::Bool,
+            false,
+            "Output the results using the default settings for Exodus output.",
+        )
+        .def(
+            "csv",
+            Ty::Bool,
+            false,
+            "Output the scalar variable and postprocessors to a *.csv file",
+        )
+        .def(
+            "console",
+            Ty::Bool,
+            true,
+            "Output the results using the default settings for Console output",
+        )
+        .opt(
+            "file_base",
+            Ty::Str,
+            "Common file base name to be utilized with all output objects",
+        )
+        .opt("execute_on", Ty::Multi(EXEC), "When output occurs")
+        .def(
+            "time_step_interval",
+            Ty::Uint,
+            1,
+            "The interval (number of time steps) at which output occurs",
+        )
+        .opt("show", Ty::Strs, "Variables and postprocessors to output")
+        .opt(
+            "hide",
+            Ty::Strs,
+            "Variables and postprocessors NOT to output",
+        )
+        .opt(
+            "sync_times",
+            Ty::Reals,
+            "Times at which the output and solution is forced to occur",
+        )
+        .ignored(&[
+            "perf_graph",
+            "print_linear_residuals",
+            "print_nonlinear_residuals",
+            "color",
+            "print_perf_log",
+            "print_linear_converged_reason",
+            "print_nonlinear_converged_reason",
+            "print_mesh_changed_info",
+            "perf_graph_live",
+            "perf_graph_live_time_limit",
+            "perf_graph_live_mem_limit",
+            "solution_invalidity_history",
+            "progress",
+        ])
+        .unported(&[
+            "nemesis",
+            "xml",
+            "json",
+            "vtk",
+            "xda",
+            "xdr",
+            "gmv",
+            "tecplot",
+            "gnuplot",
+            "solution_history",
+            "checkpoint",
+            "dofmap",
+            "controls",
+            "output_if_base_contains",
+            "min_simulation_time_interval",
+            "append_date",
+            "append_date_format",
+            "perf_graph_json",
+            "perf_graph_json_file",
+            "wall_time_interval",
+        ])
+}
+
+fn object_params(class: &str) -> InputParameters {
+    let p = InputParameters::new()
+        .def(
+            "enable",
+            Ty::Bool,
+            true,
+            "Set the enabled status of the MooseObject.",
+        )
+        .opt(
+            "file_base",
+            Ty::Str,
+            "The desired solution output name without an extension",
+        )
+        .opt("execute_on", Ty::Multi(EXEC), "When output occurs")
+        .def(
+            "time_step_interval",
+            Ty::Uint,
+            1,
+            "The interval (number of time steps) at which output occurs",
+        )
+        .opt("show", Ty::Strs, "Variables and postprocessors to output")
+        .opt(
+            "hide",
+            Ty::Strs,
+            "Variables and postprocessors NOT to output",
+        )
+        .ignored(&[
+            "execute_scalars_on",
+            "execute_system_information_on",
+            "control_tags",
+        ])
+        .unported(&[
+            "start_time",
+            "end_time",
+            "sync_times",
+            "sync_only",
+            "additional_execute_on",
+            "file_base_suffix",
+            "append_date",
+            "output_if_base_contains",
+            "refinements",
+            "use_displaced",
+            "output_material_properties",
+            "show_material_properties",
+            "elemental_as_nodal",
+            "scalar_as_nodal",
+            "output_linear",
+            "output_nonlinear",
+            "execute_postprocessors_on",
+            "execute_vector_postprocessors_on",
+            "minimum_time_interval",
+        ]);
+    match class {
+        "CSV" => p
+            .def("precision", Ty::Uint, 14, "Set the output precision")
+            .ignored(&["sort_columns", "align", "create_final_symlink"])
+            .unported(&[
+                "delimiter",
+                "time_data",
+                "time_column",
+                "new_row_tolerance",
+                "new_row_detection_columns",
+            ]),
+        "Exodus" => p.ignored(&[
+            "write_hdf5",
+            "output_dimension",
+            "sequence",
+            "overwrite",
+            "discontinuous",
+        ]),
+        "Console" => p
+            .def(
+                "max_rows",
+                Ty::Uint,
+                15,
+                "The maximum number of postprocessor values to be displayed in the terminal",
+            )
+            .ignored(&[
+                "fit_mode",
+                "fit_node",
+                "output_file",
+                "output_screen",
+                "print_mesh_changed_info",
+                "perf_log",
+                "setup_log",
+                "setup_log_early",
+                "solve_log",
+                "libmesh_log",
+                "show_multiapp_name",
+                "all_variable_norms",
+                "outlier_variable_norms",
+                "outlier_multiplier",
+                "time_precision",
+                "time_format",
+                "scientific_time",
+                "padding",
+                "system_info",
+                "verbose",
+                "color",
+                "print_linear_residuals",
+                "print_nonlinear_residuals",
+            ]),
+        _ => p,
+    }
+}
+
+fn outputs_block(r: &Reader) -> Result<Option<InputParameters>> {
+    r.root
+        .find("Outputs")
+        .map(|b| r.block(outputs_params(), b, "Outputs"))
+        .transpose()
+}
+
+/// Output objects of the input file at `file`.
+pub(crate) fn outputs(r: &Reader, file: &Path) -> Result<Vec<Output>> {
+    let common = match outputs_block(r)? {
+        Some(p) => p,
+        None => outputs_params(),
+    };
+    let stem = file.with_extension("");
+    let text = stem.to_string_lossy().to_string();
+    let set = |o: &mut Output, p: &InputParameters| -> Result<()> {
+        if p.is_set("execute_on") {
+            o.on = exec_flags(p)?;
+        }
+        if p.is_set("time_step_interval") {
+            o.interval = p.uint("time_step_interval")?.max(1);
+        }
+        if p.is_set("show") {
+            o.show = Some(p.strs("show"));
+        }
+        if p.is_set("hide") {
+            o.hide = p.strs("hide");
+        }
+        Ok(())
+    };
+    let given = common.get("file_base").map(|b| r.dir.join(b));
+    let mut out = Vec::new();
+    for (name, format) in [("exodus", Format::Exodus), ("csv", Format::Csv)] {
+        if common.bool(name)? {
+            let base = given
+                .clone()
+                .unwrap_or_else(|| format!("{text}_out").into());
+            let mut o = Output::new(name, format, base);
+            set(&mut o, &common)?;
+            out.push(o);
+        }
+    }
+    let own = |s: &Node| s.str("type").as_deref() == Some("Console");
+    let block = r.root.find("Outputs");
+    if common.bool("console")? && !block.is_some_and(|b| b.sections().any(own)) {
+        let mut o = Output::new("console", Format::Console, "console".into());
+        set(&mut o, &common)?;
+        out.push(o);
+    }
+    if let Some(block) = block {
+        for s in r.active(block)? {
+            let path = format!("Outputs/{}", s.name());
+            let class = s.str("type").ok_or_else(|| {
+                Error::input(format!("missing required parameter '{path}/type'")).at(&s.loc)
+            })?;
+            let format = match class.as_str() {
+                "Exodus" => Format::Exodus,
+                "CSV" => Format::Csv,
+                "Console" => Format::Console,
+                c => return Err(unknown_object(c, "Outputs", &s.loc)),
+            };
+            let p = r.block(object_params(&class), s, &path)?;
+            if !p.bool("enable")? {
+                continue;
+            }
+            let base = match p.get("file_base") {
+                Some(b) if p.is_set("file_base") => r.dir.join(b),
+                _ => given
+                    .clone()
+                    .unwrap_or_else(|| format!("{text}_{}", s.name()).into()),
+            };
+            let mut o = Output::new(s.name(), format, base);
+            set(&mut o, &common)?;
+            set(&mut o, &p)?;
+            if format == Format::Console {
+                o.max_rows = p.uint("max_rows")?;
+            }
+            if format == Format::Csv {
+                o.precision = p.uint("precision")?;
+                if o.precision > 100 {
+                    return Err(p.err("precision", "more than 100 digits"));
+                }
+            }
+            out.push(o);
+        }
+    }
+    for o in &out {
+        if let Some(d) = o.base.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d).map_err(|e| {
+                Error::io(format!("cannot create directory '{}': {e}", d.display()))
+            })?;
+        }
+    }
+    if out.iter().any(|o| o.on == Exec(0)) {
+        out.retain(|o| o.on != Exec(0));
+    }
+    Ok(out)
+}

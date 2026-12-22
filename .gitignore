@@ -1,0 +1,17 @@
+/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+# upstream sources and the reference build: fetched, never committed
+/vendors/*
+!/vendors/README.md
+/oracle
+# local tools and notes
+/tectonic
+/docs/private
+/paper
+.DS_Store
+.claude/settings.local.json
+# results of examples
+/examples/*.e
+/examples/*.csv

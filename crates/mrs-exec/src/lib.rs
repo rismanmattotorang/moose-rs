@@ -1,0 +1,191 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! Execution of a problem: nonlinear solve, time stepping, auxiliary system, postprocessors
+//! and output.
+#![forbid(unsafe_code)]
+
+mod evaluate;
+mod initial;
+mod output;
+mod solve;
+mod transient;
+
+pub use output::{Format, Output};
+pub use solve::{JacobianTest, Linear, SolverOptions};
+pub use transient::{Executioner, Scheme, Steady, SteadyState, Stepper, Transient};
+
+use mrs_assembly::{Assembler, Physics, State};
+use mrs_objects::{Aux, Coupled, Ctx, Ic, Postprocessor};
+
+/// Set of execution flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Exec(pub u8);
+impl Exec {
+    pub const INITIAL: Self = Self(1);
+    pub const TIMESTEP_BEGIN: Self = Self(2);
+    pub const LINEAR: Self = Self(4);
+    pub const NONLINEAR: Self = Self(8);
+    pub const TIMESTEP_END: Self = Self(16);
+    pub const FINAL: Self = Self(32);
+
+    /// Reads flags such as `initial timestep_end`; `None` for a flag that is not ported.
+    pub fn parse(words: &[String]) -> Option<Self> {
+        words.iter().try_fold(Self(0), |a, w| {
+            Some(Self(
+                a.0 | match w.to_ascii_uppercase().as_str() {
+                    "INITIAL" => 1,
+                    "TIMESTEP_BEGIN" => 2,
+                    "LINEAR" => 4,
+                    "NONLINEAR" => 8,
+                    "TIMESTEP_END" => 16,
+                    "FINAL" => 32,
+                    "ALWAYS" => 1 | 2 | 4 | 8 | 16,
+                    "NONE" => 0,
+                    _ => return None,
+                },
+            ))
+        })
+    }
+    pub fn has(self, o: Self) -> bool {
+        self.0 & o.0 != 0
+    }
+}
+
+pub struct AuxTerm {
+    pub name: String,
+    pub obj: Box<dyn Aux>,
+    pub var: usize,
+    pub blocks: Vec<i32>,
+    /// Restricts the kernel to boundaries when present.
+    pub boundaries: Option<Vec<i32>>,
+    pub on: Exec,
+    /// Slots of the postprocessors it reads.
+    pub pps: Vec<usize>,
+}
+
+pub struct PpTerm {
+    pub name: String,
+    pub obj: Postprocessor,
+    pub blocks: Vec<i32>,
+    pub boundaries: Vec<i32>,
+    pub on: Exec,
+    pub pps: Vec<usize>,
+    /// Names of the outputs it is written to; empty for all.
+    pub outputs: Vec<String>,
+}
+
+pub struct IcTerm {
+    pub name: String,
+    pub obj: Box<dyn Ic>,
+    pub var: Coupled,
+    pub blocks: Vec<i32>,
+    pub boundaries: Option<Vec<i32>>,
+}
+
+/// Solution vectors and time of the running problem.
+#[derive(Clone, Debug, Default)]
+pub struct Fields {
+    pub u: Vec<f64>,
+    pub u_old: Vec<f64>,
+    pub u_older: Vec<f64>,
+    pub u_dot: Vec<f64>,
+    pub dudot: f64,
+    pub aux: Vec<f64>,
+    pub aux_old: Vec<f64>,
+    pub aux_older: Vec<f64>,
+    pub aux_dot: Vec<f64>,
+    pub pps: Vec<f64>,
+    pub t: f64,
+    pub dt: f64,
+    pub step: usize,
+}
+
+/// A complete problem.
+pub struct Problem {
+    pub asm: Assembler,
+    pub physics: Physics,
+    /// In dependency order.
+    pub aux: Vec<AuxTerm>,
+    /// Slot order; `pp_order` is a valid execution order.
+    pub pps: Vec<PpTerm>,
+    pub pp_order: Vec<usize>,
+    pub ics: Vec<IcTerm>,
+    pub outputs: Vec<Output>,
+    pub options: SolverOptions,
+    pub fields: Fields,
+    /// Prints solver progress.
+    pub console: bool,
+    pub nonlinear_its: usize,
+    pub linear_its: usize,
+    /// Residual norm at every nonlinear iteration of the last solve.
+    pub history: Vec<f64>,
+}
+
+impl Problem {
+    pub fn new(asm: Assembler, physics: Physics) -> Self {
+        let (n, m) = (asm.dofs().n_dofs, asm.aux().n_dofs);
+        let z = || vec![0.0; n];
+        Self {
+            asm,
+            physics,
+            aux: Vec::new(),
+            pps: Vec::new(),
+            pp_order: Vec::new(),
+            ics: Vec::new(),
+            outputs: Vec::new(),
+            options: SolverOptions::default(),
+            fields: Fields {
+                u: z(),
+                u_old: z(),
+                u_older: z(),
+                u_dot: z(),
+                aux: vec![0.0; m],
+                aux_old: vec![0.0; m],
+                aux_older: vec![0.0; m],
+                aux_dot: vec![0.0; m],
+                ..Fields::default()
+            },
+            console: true,
+            nonlinear_its: 0,
+            linear_its: 0,
+            history: Vec::new(),
+        }
+    }
+
+    pub(crate) fn say(&self, text: impl std::fmt::Display) {
+        if self.console {
+            println!("{text}");
+        }
+    }
+}
+
+impl Fields {
+    pub fn ctx(&self) -> Ctx<'_> {
+        Ctx {
+            t: self.t,
+            dt: self.dt,
+            step: self.step,
+            pps: &self.pps,
+        }
+    }
+    pub fn state(&self) -> State<'_> {
+        State {
+            ctx: self.ctx(),
+            u: &self.u,
+            u_dot: &self.u_dot,
+            dudot: self.dudot,
+            aux: &self.aux,
+            aux_dot: &self.aux_dot,
+        }
+    }
+}
+
+/// Limits the number of threads used for assembly. Results do not depend on it.
+pub fn set_threads(n: usize) -> mrs_core::Result<()> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .build_global()
+        .map_err(|e| mrs_core::Error::input(format!("cannot start {n} threads: {e}")))
+}

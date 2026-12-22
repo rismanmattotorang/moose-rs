@@ -1,0 +1,310 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE and libMesh at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! Tabulated shape functions and the element map.
+
+use crate::{FeType, geometric, rule, shape};
+use mrs_mesh::{ElemType, Point};
+
+/// Quadrature on an element or on one of its sides, with the geometric basis tabulated.
+#[derive(Clone, Debug)]
+pub struct Table {
+    pub elem: ElemType,
+    /// Quadrature points in the reference coordinates of the element.
+    pub points: Vec<[f64; 3]>,
+    pub weights: Vec<f64>,
+    /// Geometric shape functions, `[qp * n_nodes + i]`.
+    geo: Vec<(f64, [f64; 3])>,
+    /// Zero for volume tables; otherwise the outward normal of the side in reference space,
+    /// scaled by the ratio of the side's area to its reference area.
+    pub ref_normal: [f64; 3],
+}
+
+/// Geometry of an element at its quadrature points.
+#[derive(Clone, Debug, Default)]
+pub struct QpGeom {
+    pub xyz: Vec<Point>,
+    pub jxw: Vec<f64>,
+    /// `d(reference k)/d(physical j)` as `inv[q][k][j]`.
+    pub inv: Vec<[[f64; 3]; 3]>,
+    /// Outward unit normals (side tables only).
+    pub normals: Vec<Point>,
+}
+
+impl Table {
+    pub fn volume(t: ElemType, order: usize) -> Self {
+        let r = rule(t, order);
+        Self::build(t, r.points, r.weights, [0.0; 3])
+    }
+
+    pub fn side(t: ElemType, s: usize, order: usize) -> Self {
+        let st = t.side_type().linear();
+        let v: Vec<Point> = t
+            .side_vertices(s)
+            .iter()
+            .map(|&i| t.node_ref(i as usize))
+            .collect();
+        let r = rule(st, order);
+        let at = |p: [f64; 3]| {
+            let mut x = [0.0; 3];
+            for (i, v) in v.iter().enumerate() {
+                let n = geometric(st, i, p).0;
+                (0..3).for_each(|k| x[k] += n * v[k]);
+            }
+            x
+        };
+        let points: Vec<_> = r.points.iter().map(|&p| at(p)).collect();
+        // Tangents of the (affine) map from the side's reference element.
+        let mut tan = [[0.0; 3]; 2];
+        for (i, v) in v.iter().enumerate() {
+            let d = geometric(st, i, [0.0; 3]).1;
+            for k in 0..3 {
+                tan[0][k] += d[0] * v[k];
+                tan[1][k] += d[1] * v[k];
+            }
+        }
+        let normal = match t.dim() {
+            1 => [v[0][0].signum(), 0.0, 0.0],
+            2 => [tan[0][1], -tan[0][0], 0.0],
+            _ => cross(tan[0], tan[1]),
+        };
+        Self::build(t, points, r.weights, normal)
+    }
+
+    fn build(elem: ElemType, points: Vec<[f64; 3]>, weights: Vec<f64>, ref_normal: Point) -> Self {
+        let n = elem.n_nodes();
+        let geo = points
+            .iter()
+            .flat_map(|&p| (0..n).map(move |i| geometric(elem, i, p)))
+            .collect();
+        Self {
+            elem,
+            points,
+            weights,
+            geo,
+            ref_normal,
+        }
+    }
+
+    pub fn n_qp(&self) -> usize {
+        self.weights.len()
+    }
+
+    /// Basis `fe` at the quadrature points, `[qp * n_dofs + i]` = (value, reference gradient).
+    pub fn basis(&self, fe: FeType) -> Vec<(f64, [f64; 3])> {
+        let n = fe.n_dofs(self.elem);
+        self.points
+            .iter()
+            .flat_map(|&p| (0..n).map(move |i| shape(fe, self.elem, i, p)))
+            .collect()
+    }
+
+    /// Evaluates the element map. Returns `false` when the element is degenerate or inverted.
+    pub fn reinit(&self, coords: &[Point], g: &mut QpGeom) -> bool {
+        let (d, n, nq) = (self.elem.dim(), self.elem.n_nodes(), self.n_qp());
+        let is_side = self.ref_normal != [0.0; 3];
+        g.xyz.clear();
+        g.jxw.clear();
+        g.inv.clear();
+        g.normals.clear();
+        for q in 0..nq {
+            let geo = &self.geo[q * n..(q + 1) * n];
+            let (x, jac) = jacobian(geo, coords);
+            let (det, inv) = invert(&jac, d);
+            if det.is_nan() || det <= 0.0 {
+                return false;
+            }
+            g.xyz.push(x);
+            if is_side {
+                // Nanson's formula: n dA = det(J) J^-T N dA_ref
+                let v: Point = std::array::from_fn(|j| {
+                    det * (0..d).map(|k| inv[k][j] * self.ref_normal[k]).sum::<f64>()
+                });
+                let len = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+                g.jxw.push(self.weights[q] * len);
+                g.normals.push(v.map(|x| x / len));
+            } else {
+                g.jxw.push(self.weights[q] * det);
+            }
+            g.inv.push(inv);
+        }
+        true
+    }
+}
+
+fn jacobian(geo: &[(f64, [f64; 3])], coords: &[Point]) -> (Point, [[f64; 3]; 3]) {
+    let mut x = [0.0; 3];
+    let mut jac = [[0.0; 3]; 3];
+    for ((v, dv), c) in geo.iter().zip(coords) {
+        for j in 0..3 {
+            x[j] += v * c[j];
+            for k in 0..3 {
+                jac[j][k] += c[j] * dv[k];
+            }
+        }
+    }
+    (x, jac)
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Determinant and inverse of the leading `d x d` block.
+fn invert(m: &[[f64; 3]; 3], d: usize) -> (f64, [[f64; 3]; 3]) {
+    let mut inv = [[0.0; 3]; 3];
+    let det;
+    match d {
+        1 => {
+            det = m[0][0];
+            inv[0][0] = 1.0 / det;
+        }
+        2 => {
+            det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+            inv[0][0] = m[1][1] / det;
+            inv[0][1] = -m[0][1] / det;
+            inv[1][0] = -m[1][0] / det;
+            inv[1][1] = m[0][0] / det;
+        }
+        _ => {
+            // rows of the inverse are the cross products of the columns of m
+            let col = |k: usize| [m[0][k], m[1][k], m[2][k]];
+            let r = [
+                cross(col(1), col(2)),
+                cross(col(2), col(0)),
+                cross(col(0), col(1)),
+            ];
+            det = (0..3).map(|k| m[k][0] * r[0][k]).sum();
+            for k in 0..3 {
+                inv[k] = r[k].map(|x| x / det);
+            }
+        }
+    }
+    (det, inv)
+}
+
+/// Physical position of a reference point.
+pub fn map_point(t: ElemType, coords: &[Point], r: [f64; 3]) -> Point {
+    let geo: Vec<_> = (0..t.n_nodes()).map(|i| geometric(t, i, r)).collect();
+    jacobian(&geo, coords).0
+}
+
+/// Values and physical gradients of the basis `fe` at a reference point.
+pub fn eval_at(fe: FeType, t: ElemType, coords: &[Point], r: [f64; 3]) -> Vec<(f64, Point)> {
+    let geo: Vec<_> = (0..t.n_nodes()).map(|i| geometric(t, i, r)).collect();
+    let inv = invert(&jacobian(&geo, coords).1, t.dim()).1;
+    (0..fe.n_dofs(t))
+        .map(|i| {
+            let (v, d) = shape(fe, t, i, r);
+            (
+                v,
+                std::array::from_fn(|j| (0..t.dim()).map(|k| inv[k][j] * d[k]).sum()),
+            )
+        })
+        .collect()
+}
+
+/// Reference coordinates of `p` if the element contains it (within `tol` in reference space).
+pub fn inverse_map(t: ElemType, coords: &[Point], p: Point, tol: f64) -> Option<[f64; 3]> {
+    let d = t.dim();
+    let simplex = matches!(t.linear(), ElemType::Tri3 | ElemType::Tet4);
+    let mut r = if simplex { [0.25; 3] } else { [0.0; 3] };
+    r[d..].fill(0.0);
+    let mut done = false;
+    for _ in 0..30 {
+        let geo: Vec<_> = (0..t.n_nodes()).map(|i| geometric(t, i, r)).collect();
+        let (x, jac) = jacobian(&geo, coords);
+        let (det, inv) = invert(&jac, d);
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let mut step: f64 = 0.0;
+        for k in 0..d {
+            let s: f64 = (0..d).map(|j| inv[k][j] * (p[j] - x[j])).sum();
+            r[k] += s;
+            step = step.max(s.abs());
+        }
+        if step < 1e-12 {
+            done = true;
+            break;
+        }
+        if step > 1e6 {
+            return None;
+        }
+    }
+    let inside = if simplex {
+        r[..d].iter().all(|&x| x >= -tol) && r[..d].iter().sum::<f64>() <= 1.0 + tol
+    } else {
+        r[..d].iter().all(|x| x.abs() <= 1.0 + tol)
+    };
+    (done && inside).then_some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mrs_mesh::{Box3, generate};
+
+    /// Volumes, boundary areas and the divergence theorem on a distorted mesh.
+    #[test]
+    fn divergence_theorem() {
+        use ElemType::*;
+        for t in [
+            Edge2, Edge3, Tri3, Tri6, Quad4, Quad8, Quad9, Hex8, Hex20, Hex27,
+        ] {
+            let d = t.dim();
+            let b = Box3 {
+                dim: d,
+                n: [3; 3],
+                min: [0.0; 3],
+                max: [1.0, 2.0, 0.5],
+                bias: [1.2; 3],
+            };
+            let mut m = generate(&b, t).unwrap();
+            // straight-sided distortion keeps the maps polynomial
+            for p in &mut m.nodes {
+                let q = *p;
+                p[0] += 0.1 * q[0] * if d > 1 { q[1] } else { 0.0 };
+            }
+            let (mut vol, mut flux) = (0.0, 0.0);
+            let nb = m.neighbors();
+            let mut g = QpGeom::default();
+            for e in 0..m.n_elems() {
+                let c: Vec<_> = m.elem(e).iter().map(|&n| m.nodes[n as usize]).collect();
+                assert!(Table::volume(t, 6).reinit(&c, &mut g));
+                vol += g.jxw.iter().sum::<f64>();
+                for s in 0..t.n_sides() {
+                    if nb[e][s].is_none() {
+                        assert!(Table::side(t, s, 6).reinit(&c, &mut g));
+                        for q in 0..g.jxw.len() {
+                            let xn: f64 = (0..d).map(|k| g.xyz[q][k] * g.normals[q][k]).sum();
+                            flux += g.jxw[q] * xn / d as f64;
+                        }
+                    }
+                }
+            }
+            let exact = if d == 1 {
+                1.0
+            } else {
+                1.0 * 2.0 * 1.1 * if d == 3 { 0.5 } else { 1.0 }
+            };
+            assert!((vol - exact).abs() < 1e-12, "{t:?} {vol} {exact}");
+            assert!((flux - vol).abs() < 1e-12, "{t:?} flux {flux} volume {vol}");
+        }
+    }
+
+    #[test]
+    fn inverse_map_round_trip() {
+        let c = [[0., 0., 0.], [2., 0.1, 0.], [2.2, 1.5, 0.], [-0.1, 1., 0.]];
+        let r = [0.3, -0.7, 0.0];
+        let x = map_point(ElemType::Quad4, &c, r);
+        let s = inverse_map(ElemType::Quad4, &c, x, 1e-9).unwrap();
+        assert!((0..2).all(|k| (r[k] - s[k]).abs() < 1e-12));
+        assert!(inverse_map(ElemType::Quad4, &c, [5., 5., 0.], 1e-9).is_none());
+    }
+}

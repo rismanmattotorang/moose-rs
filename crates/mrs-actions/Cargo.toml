@@ -1,0 +1,30 @@
+[package]
+name = "mrs-actions"
+description = "Builds a problem from an input file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-expr.workspace = true
+mrs-hit.workspace = true
+mrs-params.workspace = true
+mrs-mesh.workspace = true
+mrs-fe.workspace = true
+mrs-dof.workspace = true
+mrs-io.workspace = true
+mrs-objects.workspace = true
+mrs-assembly.workspace = true
+mrs-exec.workspace = true
+
+[dev-dependencies]
+mrs-io.workspace = true
+rayon.workspace = true

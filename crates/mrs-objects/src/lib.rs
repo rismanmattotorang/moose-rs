@@ -1,0 +1,274 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! Physics objects: kernels, boundary conditions, functions, materials, initial conditions,
+//! auxiliary kernels and postprocessors, with the registry that builds them from parameters.
+//!
+//! Weak forms are written once as `source * test + flux . grad(test)` at a quadrature point,
+//! generically over [`Scalar`]. The residual uses `f64`; the Jacobian uses dual numbers seeded
+//! on the quadrature-point state, so it is exact for every object (Theorem 2 of the report).
+#![forbid(unsafe_code)]
+
+mod aux;
+mod bcs;
+mod build;
+mod functions;
+mod ics;
+mod kernels;
+mod materials;
+mod postprocessors;
+mod testapp;
+
+pub use build::{
+    Base, Build, Builder, Class, EXEC, Env, Props, common_params, find_class, registry,
+};
+pub use functions::{Constant, Function, FunctionRef, inline_function};
+pub use ics::Ic;
+pub use postprocessors::{General, Postprocessor, PpRef, Reduce, Sampler};
+
+use mrs_ad::{Dual, Scalar};
+use mrs_mesh::Point;
+
+/// Time and postprocessor values visible to every object.
+#[derive(Clone, Copy, Debug)]
+pub struct Ctx<'a> {
+    pub t: f64,
+    pub dt: f64,
+    pub step: usize,
+    /// Latest postprocessor values, indexed by [`PpRef::Slot`].
+    pub pps: &'a [f64],
+}
+
+/// A field variable at a point.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VarQp<T> {
+    pub v: T,
+    pub grad: [T; 3],
+    /// Time derivative.
+    pub dot: T,
+}
+
+/// Reference to a field: an unknown, an auxiliary variable, or a constant given in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Coupled {
+    Sol(usize),
+    Aux(usize),
+    Const(f64),
+}
+
+/// State at one quadrature point (or node).
+#[derive(Debug)]
+pub struct Qp<'a, T> {
+    pub p: Point,
+    /// Outward normal on boundaries, zero elsewhere.
+    pub normal: Point,
+    pub vars: &'a [VarQp<T>],
+    pub aux: &'a [VarQp<f64>],
+    pub props: &'a [T],
+}
+
+impl<T: Scalar> Qp<'_, T> {
+    #[inline(always)]
+    pub fn val(&self, c: Coupled) -> T {
+        match c {
+            Coupled::Sol(i) => self.vars[i].v,
+            Coupled::Aux(i) => T::cst(self.aux[i].v),
+            Coupled::Const(v) => T::cst(v),
+        }
+    }
+    #[inline(always)]
+    pub fn grad(&self, c: Coupled) -> [T; 3] {
+        match c {
+            Coupled::Sol(i) => self.vars[i].grad,
+            Coupled::Aux(i) => self.aux[i].grad.map(T::cst),
+            Coupled::Const(_) => [T::default(); 3],
+        }
+    }
+    #[inline(always)]
+    pub fn dot(&self, c: Coupled) -> T {
+        match c {
+            Coupled::Sol(i) => self.vars[i].dot,
+            Coupled::Aux(i) => T::cst(self.aux[i].dot),
+            Coupled::Const(_) => T::default(),
+        }
+    }
+    #[inline(always)]
+    pub fn prop(&self, p: Prop) -> T {
+        match p {
+            Prop::At(i) => self.props[i],
+            Prop::Const(v) => T::cst(v),
+        }
+    }
+}
+
+/// Reference to a scalar material property or a constant given in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Prop {
+    /// Offset into the property array of a point.
+    At(usize),
+    Const(f64),
+}
+
+/// Weak-form contribution at a point: `source * test + flux . grad(test)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Flux<T> {
+    pub source: T,
+    pub flux: [T; 3],
+}
+
+impl<T: Scalar> Flux<T> {
+    #[inline(always)]
+    pub fn source(source: T) -> Self {
+        Self {
+            source,
+            flux: [T::default(); 3],
+        }
+    }
+    #[inline(always)]
+    #[allow(clippy::self_named_constructors)]
+    pub fn flux(flux: [T; 3]) -> Self {
+        Self {
+            source: T::default(),
+            flux,
+        }
+    }
+    #[inline(always)]
+    pub fn add(&mut self, o: Self) {
+        self.source += o.source;
+        for k in 0..3 {
+            self.flux[k] += o.flux[k];
+        }
+    }
+}
+
+/// A kernel or integrated boundary condition, written generically.
+pub trait Weak: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T>;
+}
+
+/// A material, written generically. `out` holds its properties in declaration order.
+pub trait Material: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>, out: &mut [T]);
+}
+
+/// A nodal boundary condition: the residual row that replaces the assembled one.
+pub trait Nodal: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T;
+    /// The value to impose before the solve, for conditions with `preset = true`.
+    fn preset(&self, _c: &Ctx, _p: &Point) -> Option<f64> {
+        None
+    }
+}
+
+/// An auxiliary kernel.
+pub trait Aux: Send + Sync {
+    fn value(&self, c: &Ctx, q: &Qp<f64>) -> f64;
+}
+
+/// All quadrature points of an element for one scalar type, stored contiguously.
+#[derive(Clone, Debug, Default)]
+pub struct QpBatch<T> {
+    pub n_vars: usize,
+    pub n_aux: usize,
+    pub n_props: usize,
+    pub p: Vec<Point>,
+    pub normals: Vec<Point>,
+    pub vars: Vec<VarQp<T>>,
+    pub aux: Vec<VarQp<f64>>,
+    pub props: Vec<T>,
+}
+
+impl<T: Scalar> QpBatch<T> {
+    /// Sets the size and clears all values.
+    pub fn resize(&mut self, nq: usize, n_vars: usize, n_aux: usize, n_props: usize) {
+        (self.n_vars, self.n_aux, self.n_props) = (n_vars, n_aux, n_props);
+        fn reset<T: Clone + Default>(v: &mut Vec<T>, n: usize) {
+            v.clear();
+            v.resize(n, T::default());
+        }
+        reset(&mut self.p, nq);
+        reset(&mut self.normals, nq);
+        reset(&mut self.vars, nq * n_vars);
+        reset(&mut self.aux, nq * n_aux);
+        reset(&mut self.props, nq * n_props);
+    }
+    pub fn len(&self) -> usize {
+        self.p.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.p.is_empty()
+    }
+    #[inline(always)]
+    pub fn at(&self, q: usize) -> Qp<'_, T> {
+        Qp {
+            p: self.p[q],
+            normal: self.normals[q],
+            vars: &self.vars[q * self.n_vars..(q + 1) * self.n_vars],
+            aux: &self.aux[q * self.n_aux..(q + 1) * self.n_aux],
+            props: &self.props[q * self.n_props..(q + 1) * self.n_props],
+        }
+    }
+}
+
+macro_rules! object_safe {
+    ($($m:ident: $t:ty),*) => {
+        /// Object-safe face of [`Weak`]: one virtual call per element, static inner loops.
+        pub trait WeakObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, b: &QpBatch<$t>, out: &mut [Flux<$t>]);)*
+        }
+        impl<K: Weak> WeakObj for K {
+            $(fn $m(&self, c: &Ctx, b: &QpBatch<$t>, out: &mut [Flux<$t>]) {
+                for (q, o) in out.iter_mut().enumerate() {
+                    o.add(self.eval(c, &b.at(q)));
+                }
+            })*
+        }
+        /// Object-safe face of [`Material`].
+        pub trait MaterialObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, b: &mut QpBatch<$t>, offsets: &[usize]);)*
+        }
+        impl<M: Material> MaterialObj for M {
+            $(fn $m(&self, c: &Ctx, b: &mut QpBatch<$t>, offsets: &[usize]) {
+                let mut out = vec![<$t>::default(); offsets.len()];
+                for q in 0..b.len() {
+                    self.eval(c, &b.at(q), &mut out);
+                    for (&o, &v) in offsets.iter().zip(&out) {
+                        b.props[q * b.n_props + o] = v;
+                    }
+                }
+            })*
+        }
+        /// Object-safe face of [`Nodal`].
+        pub trait NodalObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, q: &Qp<$t>) -> $t;)*
+            fn preset_value(&self, c: &Ctx, p: &Point) -> Option<f64>;
+        }
+        impl<N: Nodal> NodalObj for N {
+            $(fn $m(&self, c: &Ctx, q: &Qp<$t>) -> $t {
+                self.eval(c, q)
+            })*
+            fn preset_value(&self, c: &Ctx, p: &Point) -> Option<f64> {
+                self.preset(c, p)
+            }
+        }
+        /// Scalar types the objects are instantiated for.
+        pub trait Datum: Scalar {
+            fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]);
+            fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]);
+            fn nodal(n: &dyn NodalObj, c: &Ctx, q: &Qp<Self>) -> Self;
+        }
+        $(impl Datum for $t {
+            fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]) {
+                k.$m(c, b, out)
+            }
+            fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]) {
+                m.$m(c, b, offsets)
+            }
+            fn nodal(n: &dyn NodalObj, c: &Ctx, q: &Qp<Self>) -> Self {
+                n.$m(c, q)
+            }
+        })*
+    };
+}
+object_safe!(real: f64, d4: Dual<4>, d8: Dual<8>, d16: Dual<16>, d32: Dual<32>);

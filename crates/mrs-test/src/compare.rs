@@ -1,0 +1,431 @@
+// This file is part of moose-rs, a Rust port of the MOOSE framework (https://mooseframework.inl.gov).
+// Derived from MOOSE at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
+// Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
+
+//! Comparison of result files with reference files, following `exodiff -m` and `csvdiff.py`.
+
+use mrs_core::{Error, Result};
+use mrs_io::Exodus;
+use mrs_io::csv::Table;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Tolerances of the exodiff tester.
+#[derive(Clone, Copy, Debug)]
+pub struct ExoOptions {
+    pub floor: f64,
+    pub rel: f64,
+    /// `use_old_floor`: the floor applies to the difference and not to the values.
+    pub old_floor: bool,
+    /// Match nodes and elements by position.
+    pub map: bool,
+}
+
+/// exodiff's relative tolerance test.
+fn differs(a: f64, b: f64, o: &ExoOptions) -> bool {
+    if a == b {
+        return false;
+    }
+    // stricter than exodiff, whose formula lets an infinite value match any other
+    if a.is_infinite() || b.is_infinite() {
+        return true;
+    }
+    let d = (a - b).abs();
+    let small = if o.old_floor {
+        d < o.floor
+    } else {
+        a.abs() <= o.floor && b.abs() <= o.floor
+    };
+    // written so that NaN counts as a difference
+    !small && (d.is_nan() || d > o.rel * a.abs().max(b.abs()))
+}
+
+/// Result of a comparison: the differences found, empty when the files agree, and the largest
+/// relative difference seen above the floor.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub messages: Vec<String>,
+    pub max_rel: f64,
+}
+impl Report {
+    fn add(&mut self, m: String) {
+        // the first few tell enough
+        if self.messages.len() < 8 {
+            self.messages.push(m);
+        }
+    }
+    fn check(&mut self, a: f64, b: f64, o: &ExoOptions, what: impl Fn() -> String) {
+        if !(a.abs() <= o.floor && b.abs() <= o.floor) && a != b {
+            self.max_rel = self.max_rel.max((a - b).abs() / a.abs().max(b.abs()));
+        }
+        if differs(a, b, o) {
+            self.add(format!(
+                "{}: {a:.10e} ~ {b:.10e} (relative difference {:.3e})",
+                what(),
+                (a - b).abs() / a.abs().max(b.abs())
+            ));
+        }
+    }
+}
+
+pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
+    let (a, b) = (Exodus::read(gold)?, Exodus::read(new)?);
+    let mut r = Report::default();
+    let n_elems = |x: &Exodus| x.blocks.iter().map(|b| b.n_elems()).sum::<usize>();
+    for (what, x, y) in [
+        ("dimension", a.dim, b.dim),
+        ("number of nodes", a.coords[0].len(), b.coords[0].len()),
+        ("number of elements", n_elems(&a), n_elems(&b)),
+        ("number of blocks", a.blocks.len(), b.blocks.len()),
+    ] {
+        if x != y {
+            r.add(format!("{what}: {x} != {y}"));
+        }
+    }
+    // without the map, blocks are matched by id; with it, exodiff does not look at blocks
+    let mut block = Vec::new();
+    for x in a.blocks.iter().filter(|_| !o.map) {
+        match b.blocks.iter().position(|y| y.id == x.id) {
+            Some(k) => {
+                let y = &b.blocks[k];
+                let same_type = {
+                    let (p, q) = (x.elem_type.to_uppercase(), y.elem_type.to_uppercase());
+                    p.starts_with(&q) || q.starts_with(&p)
+                };
+                if x.n_elems() != y.n_elems() || x.nodes_per_elem != y.nodes_per_elem || !same_type
+                {
+                    r.add(format!(
+                        "block {}: {} {} != {} {}",
+                        x.id,
+                        x.n_elems(),
+                        x.elem_type,
+                        y.n_elems(),
+                        y.elem_type
+                    ));
+                }
+                block.push(k);
+            }
+            None => r.add(format!("block {} is missing", x.id)),
+        }
+    }
+    if !r.messages.is_empty() {
+        return Ok(r);
+    }
+    let (nodes, elems) = if o.map {
+        maps(&a, &b)?
+    } else {
+        (
+            (0..a.coords[0].len()).collect(),
+            (0..n_elems(&a)).collect::<Vec<usize>>(),
+        )
+    };
+    let (x, y) = (&a.results, &b.results);
+    if x.times.len() != y.times.len() {
+        r.add(format!(
+            "number of time steps: {} != {}",
+            x.times.len(),
+            y.times.len()
+        ));
+    }
+    let time_tol = ExoOptions {
+        floor: 1e-15,
+        rel: 1e-6,
+        old_floor: false,
+        map: false,
+    };
+    for (k, (s, t)) in x.times.iter().zip(&y.times).enumerate() {
+        r.check(*s, *t, &time_tol, || format!("time of step {}", k + 1));
+    }
+    let pairs = |kind: &str, p: &[String], q: &[String], r: &mut Report| -> Vec<(usize, usize)> {
+        let find = |l: &[String], n: &str| l.iter().position(|m| m.eq_ignore_ascii_case(n));
+        for n in q.iter().filter(|n| find(p, n).is_none()) {
+            r.add(format!(
+                "{kind} variable '{n}' is in the new file but not in the reference"
+            ));
+        }
+        let mut out = Vec::new();
+        for (i, n) in p.iter().enumerate() {
+            match find(q, n) {
+                Some(j) => out.push((i, j)),
+                None => r.add(format!("{kind} variable '{n}' is missing")),
+            }
+        }
+        out
+    };
+    let steps = x.times.len().min(y.times.len());
+    for (i, j) in pairs("global", &x.global_names, &y.global_names, &mut r) {
+        for s in 0..steps {
+            r.check(x.global[i][s], y.global[j][s], o, || {
+                format!("global {} step {}", x.global_names[i], s + 1)
+            });
+        }
+    }
+    for (i, j) in pairs("nodal", &x.nodal_names, &y.nodal_names, &mut r) {
+        for s in 0..steps {
+            let (Some(p), Some(q)) = (x.nodal[i].get(s), y.nodal[j].get(s)) else {
+                r.add(format!(
+                    "nodal {}: step {} is missing",
+                    x.nodal_names[i],
+                    s + 1
+                ));
+                break;
+            };
+            for (n, &m) in nodes.iter().enumerate() {
+                r.check(p[n], q[m], o, || {
+                    format!("nodal {} step {} node {}", x.nodal_names[i], s + 1, n + 1)
+                });
+            }
+        }
+    }
+    for (i, j) in pairs("element", &x.elem_names, &y.elem_names, &mut r) {
+        // values by position in the file; undefined where a block does not carry the variable
+        let flat = |x: &Exodus, v: usize, s: usize| -> Vec<Option<f64>> {
+            let values = |b: usize| x.results.elem[v][b].get(s);
+            (0..x.blocks.len())
+                .flat_map(|b| (0..x.blocks[b].n_elems()).map(move |e| values(b).map(|l| l[e])))
+                .collect()
+        };
+        for s in 0..steps {
+            let (p, q) = (flat(&a, i, s), flat(&b, j, s));
+            for (e, &m) in elems.iter().enumerate() {
+                let what = || {
+                    format!(
+                        "element {} step {} element {}",
+                        x.elem_names[i],
+                        s + 1,
+                        e + 1
+                    )
+                };
+                match (p[e], q[m]) {
+                    (Some(v), Some(w)) => r.check(v, w, o, what),
+                    (Some(_), None) => r.add(format!("{} is missing", what())),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// Node and element of `b` at the position of every node and element of `a`. Elements are
+/// matched by centroid, nodes inside matched elements, so that coincident nodes of
+/// disconnected meshes stay apart.
+fn maps(a: &Exodus, b: &Exodus) -> Result<(Vec<usize>, Vec<usize>)> {
+    let size = (0..3)
+        .flat_map(|k| a.coords[k].iter().map(|x| x.abs()))
+        .fold(0.0f64, f64::max)
+        .max(1e-300);
+    let tol = 1e-6 * size;
+    type P = [f64; 3];
+    let at = |x: &Exodus, n: u32| -> P {
+        std::array::from_fn(|k| x.coords[k].get(n as usize).copied().unwrap_or(0.0))
+    };
+    let elements = |x: &Exodus| -> Vec<(P, Vec<u32>)> {
+        x.blocks
+            .iter()
+            .flat_map(|bl| bl.conn.chunks(bl.nodes_per_elem.max(1)))
+            .map(|c| {
+                let mut s = [0.0; 3];
+                for &n in c {
+                    let p = at(x, n);
+                    (0..3).for_each(|k| s[k] += p[k] / c.len() as f64);
+                }
+                (s, c.to_vec())
+            })
+            .collect()
+    };
+    let near = |p: &P, q: &P| (0..3).all(|k| (p[k] - q[k]).abs() <= tol);
+    let cell = |p: &P| -> [i64; 3] { std::array::from_fn(|k| (p[k] / (4.0 * tol)).floor() as i64) };
+    let (ea, eb) = (elements(a), elements(b));
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    for (i, (c, _)) in eb.iter().enumerate() {
+        grid.entry(cell(c)).or_default().push(i);
+    }
+    let missing =
+        |what: &str, i: usize| Error::io(format!("no {what} at the position of {what} {}", i + 1));
+    let mut elems = Vec::with_capacity(ea.len());
+    let mut nodes = vec![usize::MAX; a.coords[0].len()];
+    for (i, (c, conn)) in ea.iter().enumerate() {
+        let k = cell(c);
+        let mut found = None;
+        'search: for d in 0..27 {
+            let key = [k[0] + d % 3 - 1, k[1] + d / 3 % 3 - 1, k[2] + d / 9 - 1];
+            for &j in grid.get(&key).into_iter().flatten() {
+                if near(c, &eb[j].0) {
+                    found = Some(j);
+                    break 'search;
+                }
+            }
+        }
+        let j = found.ok_or_else(|| missing("element", i))?;
+        elems.push(j);
+        for &n in conn {
+            if nodes[n as usize] == usize::MAX {
+                let p = at(a, n);
+                let m = eb[j].1.iter().find(|&&m| near(&p, &at(b, m)));
+                nodes[n as usize] = *m.ok_or_else(|| missing("node", n as usize))? as usize;
+            }
+        }
+    }
+    // nodes without elements
+    for (n, m) in nodes
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, m)| **m == usize::MAX)
+    {
+        let p = at(a, n as u32);
+        *m = (0..b.coords[0].len())
+            .find(|&j| near(&p, &at(b, j as u32)))
+            .ok_or_else(|| missing("node", n))?;
+    }
+    Ok((nodes, elems))
+}
+
+/// Tolerances of the csvdiff tester.
+#[derive(Clone, Debug, Default)]
+pub struct CsvOptions {
+    pub abs_zero: f64,
+    pub abs: f64,
+    pub rel: f64,
+    pub ignore: Vec<String>,
+    /// column -> (abs_zero, abs, rel)
+    pub custom: HashMap<String, (f64, f64, f64)>,
+}
+
+pub fn csvdiff(gold: &Path, new: &Path, o: &CsvOptions) -> Result<Report> {
+    Ok(tables(&Table::read(gold)?, &Table::read(new)?, o))
+}
+
+fn tables(a: &Table, b: &Table, o: &CsvOptions) -> Report {
+    let mut r = Report::default();
+    let skip = |n: &String| o.ignore.contains(n);
+    for (x, y, which) in [(a, b, "new"), (b, a, "reference")] {
+        for h in x
+            .header
+            .iter()
+            .filter(|h| !y.header.contains(h) && !skip(h))
+        {
+            r.add(format!("column '{h}' is missing in the {which} file"));
+        }
+    }
+    if !r.messages.is_empty() {
+        return r;
+    }
+    for (h, u) in a.header.iter().zip(&a.columns).filter(|(h, _)| !skip(h)) {
+        let Some(k) = b.header.iter().position(|g| g == h) else {
+            continue;
+        };
+        let v = &b.columns[k];
+        if u.len() != v.len() {
+            r.add(format!(
+                "column '{h}' has {} rows, expected {}",
+                v.len(),
+                u.len()
+            ));
+            break;
+        }
+        let (zero, abs, rel) = o
+            .custom
+            .get(h)
+            .copied()
+            .unwrap_or((o.abs_zero, o.abs, o.rel));
+        for (row, (&p, &q)) in u.iter().zip(v).enumerate() {
+            if !p.is_finite() || !q.is_finite() {
+                r.add(format!("column '{h}' has NaN/Inf value(s)"));
+                break;
+            }
+            if p.abs() <= zero && q.abs() <= zero || p == q {
+                continue;
+            }
+            let d = (p - q).abs();
+            let rd = d / p.abs().max(q.abs());
+            r.max_rel = r.max_rel.max(rd);
+            if rd > rel && d > abs {
+                r.add(format!(
+                    "column '{h}' row {row}: {p:.10e} vs. {q:.10e} (relative difference {rd:.3e})"
+                ));
+                break;
+            }
+        }
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerance_rules() {
+        let o = ExoOptions {
+            floor: 1e-10,
+            rel: 5.5e-6,
+            old_floor: false,
+            map: true,
+        };
+        assert!(!differs(1.0, 1.000005, &o) && differs(1.0, 1.00001, &o));
+        assert!(!differs(9e-11, -9e-11, &o) && differs(1.1e-10, 0.0, &o));
+        assert!(differs(f64::NAN, 1.0, &o) && differs(1.0, f64::NAN, &o));
+        let old = ExoOptions {
+            old_floor: true,
+            ..o
+        };
+        assert!(!differs(1e-5, 1.00001e-5, &ExoOptions { rel: 1e-9, ..old }));
+    }
+
+    #[test]
+    fn csv_rules() {
+        let t = |s: &str| Table::parse(s).unwrap();
+        let o = CsvOptions {
+            abs_zero: 1e-10,
+            abs: 0.0,
+            rel: 1e-3,
+            ..CsvOptions::default()
+        };
+        let a = t("time,u\n0,1\n1,2\n");
+        assert!(
+            tables(&a, &t("time,u\n0,1\n1,2.001\n"), &o)
+                .messages
+                .is_empty()
+        );
+        assert_eq!(tables(&a, &t("time,u\n0,1\n1,2.1\n"), &o).messages.len(), 1);
+        assert_eq!(tables(&a, &t("time,v\n0,1\n1,2\n"), &o).messages.len(), 2);
+        assert_eq!(tables(&a, &t("time,u\n0,1\n"), &o).messages.len(), 1);
+        let ign = CsvOptions {
+            ignore: vec!["u".into()],
+            ..o.clone()
+        };
+        assert!(
+            tables(&a, &t("time,u\n0,1\n1,9\n"), &ign)
+                .messages
+                .is_empty()
+        );
+        let custom = CsvOptions {
+            custom: [("u".to_string(), (0.0, 0.0, 0.5))].into(),
+            ..o
+        };
+        assert!(
+            tables(&a, &t("time,u\n0,1\n1,3\n"), &custom)
+                .messages
+                .is_empty()
+        );
+        assert!(
+            !tables(&a, &t("time,u\n0,1\n1,nan\n"), &custom)
+                .messages
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn infinity_differs_from_a_finite_reference() {
+        let o = ExoOptions {
+            floor: 1e-10,
+            rel: 5.5e-6,
+            old_floor: false,
+            map: true,
+        };
+        assert!(differs(f64::INFINITY, 1.0, &o));
+        assert!(differs(0.0, f64::NEG_INFINITY, &o));
+        assert!(!differs(f64::INFINITY, f64::INFINITY, &o));
+    }
+}

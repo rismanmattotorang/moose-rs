@@ -1,0 +1,51 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: scripts/check.sh
+
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: specs-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Fetch the pinned MOOSE tree (tests only)
+        run: |
+          pin=$(sed -n '/^\[moose\]/,/^\[/s/^commit = "\(.*\)"/\1/p' PORTING.toml)
+          git init -q vendors/moose && cd vendors/moose
+          git remote add origin https://github.com/idaholab/moose
+          git config core.sparseCheckout true
+          git sparse-checkout set test/tests framework/src framework/include test/src modules/heat_transfer/test
+          git fetch -q --depth 1 --filter=blob:none origin "$pin"
+          git checkout -q FETCH_HEAD
+      - run: JOBS=4 scripts/sweep.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spec-reports
+          path: |
+            target/reports
+            docs/PARITY.md

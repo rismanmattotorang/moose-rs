@@ -1,0 +1,368 @@
+//! Checks of the whole solver against properties that hold for exact mathematics: convergence
+//! rates, exact Jacobians, and independence of the thread count.
+
+use mrs_actions::Options;
+use mrs_assembly::Parts;
+use mrs_core::ErrorKind;
+use mrs_exec::{Executioner, Problem};
+use std::path::Path;
+
+fn build(text: &str) -> mrs_core::Result<(Problem, Executioner)> {
+    let mut root = mrs_hit::parse("test.i", text)?;
+    let used = mrs_hit::expand(&mut root)?.used;
+    let (mut p, e) = mrs_actions::build(&root, Path::new("test.i"), &Options::default(), &used)?;
+    p.console = false;
+    Ok((p, e))
+}
+
+fn pp(p: &Problem, name: &str) -> f64 {
+    p.fields.pps[p
+        .pps
+        .iter()
+        .position(|q| q.name == name)
+        .expect("postprocessor")]
+}
+
+/// The unit cube cut into six tetrahedra per cell, written to an Exodus file.
+fn tetrahedra(n: usize, quadratic: bool, file: &Path) {
+    use mrs_mesh::{ElemType, Mesh};
+    let mut m = Mesh::new(3);
+    let mut ids = std::collections::HashMap::new();
+    // twice the lattice coordinates, so that midpoints are integers too
+    let mut node = |m: &mut Mesh, p: [usize; 3]| {
+        *ids.entry(p).or_insert_with(|| {
+            m.nodes.push(p.map(|k| k as f64 / (2 * n) as f64));
+            m.nodes.len() as u32 - 1
+        })
+    };
+    let t = if quadratic {
+        ElemType::Tet10
+    } else {
+        ElemType::Tet4
+    };
+    let mut sides = Vec::new();
+    for c in 0..n * n * n {
+        let base = [c % n, c / n % n, c / n / n];
+        for (path, odd) in [
+            ([0, 1, 2], false),
+            ([1, 2, 0], false),
+            ([2, 0, 1], false),
+            ([0, 2, 1], true),
+            ([1, 0, 2], true),
+            ([2, 1, 0], true),
+        ] {
+            let mut v = vec![base.map(|b| 2 * b)];
+            for axis in path {
+                let mut q = v[v.len() - 1];
+                q[axis] += 2;
+                v.push(q);
+            }
+            if odd {
+                v.swap(1, 2);
+            }
+            let mid = |a: usize, b: usize| std::array::from_fn(|k| (v[a][k] + v[b][k]) / 2);
+            let mut all = v.clone();
+            if quadratic {
+                all.extend([
+                    mid(0, 1),
+                    mid(1, 2),
+                    mid(0, 2),
+                    mid(0, 3),
+                    mid(1, 3),
+                    mid(2, 3),
+                ]);
+            }
+            let nodes: Vec<u32> = all.iter().map(|&q| node(&mut m, q)).collect();
+            let e = m.n_elems() as u32;
+            m.add_elem(t, &nodes, 1);
+            for s in 0..t.n_sides() {
+                let on = t.side_vertices(s);
+                if (0..3).any(|k| {
+                    [0, 2 * n]
+                        .iter()
+                        .any(|&x| on.iter().all(|&i| v[i as usize][k] == x))
+                }) {
+                    sides.push((e, s as u8));
+                }
+            }
+        }
+    }
+    m.side_sets.insert(1, sides);
+    let (x, _) = mrs_io::Exodus::from_mesh(&m);
+    mrs_io::Writer::create(file, &x, &[]).expect("written");
+}
+
+/// -div grad u = f with a manufactured u, on elements of every ported shape.
+fn manufactured(elem: &str, order: &str, dim: usize, n: usize) -> (f64, f64) {
+    let (u, lap) = match dim {
+        1 => ("sin(pi*x)", "-pi^2*sin(pi*x)"),
+        2 => ("sin(pi*x)*cos(pi*y)", "-2*pi^2*sin(pi*x)*cos(pi*y)"),
+        _ => (
+            "sin(pi*x)*cos(pi*y)*exp(z)",
+            "(1-2*pi^2)*sin(pi*x)*cos(pi*y)*exp(z)",
+        ),
+    };
+    let (gx, gy, gz) = match dim {
+        1 => ("pi*cos(pi*x)", "0", "0"),
+        2 => ("pi*cos(pi*x)*cos(pi*y)", "-pi*sin(pi*x)*sin(pi*y)", "0"),
+        _ => (
+            "pi*cos(pi*x)*cos(pi*y)*exp(z)",
+            "-pi*sin(pi*x)*sin(pi*y)*exp(z)",
+            "sin(pi*x)*cos(pi*y)*exp(z)",
+        ),
+    };
+    let sides = [
+        "left right",
+        "left right bottom top",
+        "left right bottom top back front",
+    ][dim - 1];
+    let mut mesh = format!(
+        " type = GeneratedMesh\n dim = {dim}\n nx = {n}\n ny = {n}\n nz = {n}\n elem_type = {elem}"
+    );
+    let mut sides = sides;
+    if elem.starts_with("TET") {
+        let file =
+            std::env::temp_dir().join(format!("moose-rs-{}-{elem}-{n}.e", std::process::id()));
+        tetrahedra(n, elem == "TET10", &file);
+        mesh = format!(" type = FileMesh\n file = {}", file.display());
+        sides = "1";
+    }
+    let text = format!(
+        "[Mesh]\n{mesh}\n[]
+         [Variables]\n [u]\n order = {order}\n []\n[]
+         [Functions]
+           [exact]\n type = ParsedGradFunction\n expression = '{u}'\n grad_x = '{gx}'\n grad_y = '{gy}'\n grad_z = '{gz}'\n []
+           [force]\n type = ParsedFunction\n expression = '-({lap})'\n []
+         []
+         [Kernels]
+           [d]\n type = Diffusion\n variable = u\n []
+           [f]\n type = BodyForce\n variable = u\n function = force\n []
+         []
+         [BCs]\n [all]\n type = FunctionDirichletBC\n variable = u\n boundary = '{sides}'\n function = exact\n []\n[]
+         [Postprocessors]
+           [l2]\n type = ElementL2Error\n variable = u\n function = exact\n []
+           [h1]\n type = ElementH1SemiError\n variable = u\n function = exact\n []
+         []
+         [Executioner]\n type = Steady\n solve_type = NEWTON\n[]"
+    );
+    let (mut p, e) = build(&text).expect("valid input");
+    p.run(&e).expect("converges");
+    (pp(&p, "l2"), pp(&p, "h1"))
+}
+
+#[test]
+fn manufactured_solutions_converge_at_the_theoretical_rate() {
+    for (elem, order, dim, k, n) in [
+        ("EDGE2", "FIRST", 1, 1.0, 16),
+        ("EDGE3", "SECOND", 1, 2.0, 8),
+        ("QUAD4", "FIRST", 2, 1.0, 12),
+        ("QUAD8", "SECOND", 2, 2.0, 6),
+        ("QUAD9", "SECOND", 2, 2.0, 6),
+        ("TRI3", "FIRST", 2, 1.0, 12),
+        ("TRI6", "SECOND", 2, 2.0, 6),
+        ("HEX8", "FIRST", 3, 1.0, 5),
+        ("HEX27", "SECOND", 3, 2.0, 3),
+        ("TET4", "FIRST", 3, 1.0, 5),
+        ("TET10", "SECOND", 3, 2.0, 3),
+    ] {
+        let (a, b) = (
+            manufactured(elem, order, dim, n),
+            manufactured(elem, order, dim, 2 * n),
+        );
+        let (l2, h1) = ((a.0 / b.0).log2(), (a.1 / b.1).log2());
+        println!("{elem:6} {order:6} L2 rate {l2:.3}  H1 rate {h1:.3}");
+        assert!(
+            (l2 - (k + 1.0)).abs() < 0.3,
+            "{elem}: L2 rate {l2}, expected {}",
+            k + 1.0
+        );
+        assert!((h1 - k).abs() < 0.2, "{elem}: H1 rate {h1}, expected {k}");
+    }
+}
+
+/// A nonlinear, coupled, transient problem that uses kernels, materials and boundary terms.
+const COUPLED: &str = "
+[Mesh]
+  type = GeneratedMesh
+  dim = 2
+  nx = 7
+  ny = 5
+  elem_type = QUAD9
+[]
+[Variables]
+  [u]\n order = SECOND\n []
+  [v]\n []
+[]
+[ICs]
+  [u]\n type = FunctionIC\n variable = u\n function = '1+x*y+0.3*sin(5*x)'\n []
+  [v]\n type = FunctionIC\n variable = v\n function = '2-x+y*y'\n []
+[]
+[Kernels]
+  [ut]\n type = ADTimeDerivative\n variable = u\n []
+  [ud]\n type = ADMatDiffusion\n variable = u\n diffusivity = k\n []
+  [uv]\n type = ADCoupledForce\n variable = u\n v = v\n []
+  [vd]\n type = ADDiffusion\n variable = v\n []
+  [vu]\n type = ADCoupledTimeDerivative\n variable = v\n v = u\n []
+  [vr]\n type = ADMatReaction\n variable = v\n reaction_rate = r\n []
+[]
+[Materials]
+  [k]\n type = ADParsedMaterial\n property_name = k\n coupled_variables = 'u v'\n expression = '1+u^2*v'\n []
+  [r]\n type = ADParsedMaterial\n property_name = r\n coupled_variables = 'u v'\n expression = 'exp(-u)*v'\n []
+[]
+[BCs]
+  [a]\n type = ADVacuumBC\n variable = u\n boundary = 'left top'\n []
+  [b]\n type = DirichletBC\n variable = v\n boundary = bottom\n value = 1\n []
+  [c]\n type = ADMatchedValueBC\n variable = u\n v = v\n boundary = right\n []
+[]
+[Executioner]
+  type = Transient
+  num_steps = 3
+  dt = 0.05
+[]";
+
+#[test]
+fn jacobian_agrees_with_differences_of_the_residual() {
+    let text = COUPLED.replace("ADVacuumBC", "VacuumBC");
+    let (mut p, _) = build(&text).expect("valid input");
+    p.apply_ics().expect("initial conditions");
+    let n = p.fields.u.len();
+    // u_dot = c (u - u_old)
+    let c = 20.0;
+    p.fields.dudot = c;
+    let u0 = p.fields.u.clone();
+    let old: Vec<f64> = u0.iter().map(|x| 0.9 * x).collect();
+    let residual = |p: &mut Problem, u: &[f64]| {
+        p.fields.u = u.to_vec();
+        p.fields.u_dot = u.iter().zip(&old).map(|(a, b)| c * (a - b)).collect();
+        let mut r = vec![0.0; n];
+        p.asm
+            .residual(&p.physics, &p.fields.state(), Parts::ALL, &mut r)
+            .expect("residual");
+        p.asm.nodal_bcs(&p.physics, &p.fields.state(), &mut r, None);
+        r
+    };
+    let plain = residual(&mut p, &u0);
+    let mut j = p.asm.matrix();
+    let mut r = vec![0.0; n];
+    p.asm
+        .jacobian(&p.physics, &p.fields.state(), Parts::ALL, &mut r, &mut j)
+        .expect("jacobian");
+    p.asm
+        .nodal_bcs(&p.physics, &p.fields.state(), &mut r, Some(&mut j));
+    let scale = plain.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(
+        plain
+            .iter()
+            .zip(&r)
+            .all(|(a, b)| (a - b).abs() <= 1e-13 * scale),
+        "residuals differ"
+    );
+    // along a few directions, by central differences
+    for seed in 1..=4u64 {
+        let d: Vec<f64> = (0..n as u64)
+            .map(|i| ((i * 7919 + seed * 104_729) % 1000) as f64 / 500.0 - 1.0)
+            .collect();
+        let h = 1e-6;
+        let at = |s: f64| {
+            u0.iter()
+                .zip(&d)
+                .map(|(u, d)| u + s * h * d)
+                .collect::<Vec<_>>()
+        };
+        let (up, down) = (residual(&mut p, &at(1.0)), residual(&mut p, &at(-1.0)));
+        let mut jd = vec![0.0; n];
+        j.mul(&d, &mut jd);
+        let size = jd.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        for i in 0..n {
+            let fd = (up[i] - down[i]) / (2.0 * h);
+            assert!(
+                (fd - jd[i]).abs() < 1e-7 * size,
+                "row {i}: difference {fd}, dual numbers {}",
+                jd[i]
+            );
+        }
+    }
+}
+
+#[test]
+fn results_do_not_depend_on_the_thread_count() {
+    let text = COUPLED.replace("ADVacuumBC", "VacuumBC");
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("pool");
+        pool.install(|| {
+            let (mut p, e) = build(&text).expect("valid input");
+            p.run(&e).expect("converges");
+            p.fields.u.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        })
+    };
+    let one = run(1);
+    assert!(one.iter().any(|&b| b != 0));
+    for n in [2, 3, 7] {
+        assert_eq!(one, run(n), "{n} threads");
+    }
+}
+
+/// Backward Euler is first order in time; BDF2 and Crank-Nicolson are second order.
+#[test]
+fn time_integrators_have_their_order() {
+    let error = |scheme: &str, steps: usize| {
+        let text = format!(
+            "[Mesh]\n type = GeneratedMesh\n dim = 1\n nx = 1\n[]
+             [Variables]\n [u]\n initial_condition = 1\n []\n[]
+             [Kernels]\n [t]\n type = TimeDerivative\n variable = u\n []\n [r]\n type = Reaction\n variable = u\n []\n[]
+             [Postprocessors]\n [u]\n type = ElementAverageValue\n variable = u\n []\n[]
+             [Executioner]\n type = Transient\n scheme = {scheme}\n num_steps = {steps}\n dt = {}\n nl_rel_tol = 1e-12\n[]",
+            1.0 / steps as f64
+        );
+        let (mut p, e) = build(&text).expect("valid input");
+        p.run(&e).expect("converges");
+        (pp(&p, "u") - (-1.0f64).exp()).abs()
+    };
+    for (scheme, order) in [
+        ("implicit-euler", 1.0),
+        ("bdf2", 2.0),
+        ("crank-nicolson", 2.0),
+    ] {
+        let rate = (error(scheme, 20) / error(scheme, 40)).log2();
+        println!("{scheme}: order {rate:.3}");
+        assert!((rate - order).abs() < 0.1, "{scheme}: order {rate}");
+    }
+}
+
+#[test]
+fn faulty_inputs_are_reported_with_their_place() {
+    let base = "[Mesh]\n type = GeneratedMesh\n dim = 1\n[]\n[Variables]\n [u]\n []\n[]\n";
+    let run = "[Executioner]\n type = Steady\n[]\n";
+    for (extra, kind, part) in [
+        (
+            "[Kernels]\n [d]\n type = Diffusoin\n variable = u\n []\n[]",
+            ErrorKind::Input,
+            "Diffusoin",
+        ),
+        (
+            "[Kernels]\n [d]\n type = Diffusion\n variable = w\n []\n[]",
+            ErrorKind::Input,
+            "w",
+        ),
+        (
+            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n nope = 1\n []\n[]",
+            ErrorKind::Input,
+            "unused parameter 'Kernels/d/nope'",
+        ),
+        (
+            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n []\n[]\n[UserObjects]\n [a]\n type = B\n []\n[]",
+            ErrorKind::NotPorted,
+            "UserObjects",
+        ),
+        ("", ErrorKind::Input, "u"),
+    ] {
+        let e = build(&format!("{base}{extra}\n{run}"))
+            .err()
+            .unwrap_or_else(|| panic!("accepted: {extra}"));
+        assert_eq!(e.kind, kind, "{e}");
+        assert!(e.to_string().contains(part), "{e}");
+    }
+}

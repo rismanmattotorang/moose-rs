@@ -1,0 +1,8 @@
+# Upstream tests that fail, with the reason. `cargo xtask parity` fails on any other failure.
+# Format: name | reason
+kernels/ad_coupled_value.trust_user_and_then_error | expects PETSc to stop on a missing matrix entry; the pattern here is always complete
+kernels/simple_transient_diffusion.cant-solve-poorly-scaled | expects the solver to fail on a badly scaled system; the direct solver used here solves it
+kernels/simple_transient_diffusion.cant-solve-large-transient-changes | expects the solver to fail on a badly scaled system; the direct solver used here solves it
+postprocessors/num_iterations.time_integrators/implicit_euler | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+postprocessors/num_iterations.time_integrators/bdf2 | compares iteration counts of PETSc's GMRES; the direct solver used here needs one
+postprocessors/num_iterations.time_integrators/crank_nicolson | compares iteration counts of PETSc's GMRES; the direct solver used here needs one

@@ -1,0 +1,20 @@
+[package]
+name = "mrs-objects"
+description = "Physics objects of the MOOSE framework and their registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-ad.workspace = true
+mrs-expr.workspace = true
+mrs-mesh.workspace = true
+mrs-params.workspace = true

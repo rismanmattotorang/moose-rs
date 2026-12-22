@@ -1,0 +1,20 @@
+[package]
+name = "mrs-io"
+description = "Exodus II and CSV files in safe Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-mesh.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

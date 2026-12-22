@@ -1,0 +1,20 @@
+[package]
+name = "mrs-hit"
+description = "HIT input language: lossless parser, renderer, merge and brace expansion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-expr.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
