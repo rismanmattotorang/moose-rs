@@ -27,6 +27,7 @@ pub(crate) struct Objects {
     pub postprocessors: Vec<Item>,
     pub ics: Vec<Item>,
     pub dampers: Vec<Item>,
+    pub constraints: Vec<Item>,
     /// Which objects of [`Objects::lists`] run, once a control may change that.
     pub active: Option<Vec<Vec<bool>>>,
 }
@@ -51,6 +52,7 @@ pub(crate) struct Made<'a> {
     pub ics: Vec<IcTerm>,
     /// Without the disabled ones.
     pub dampers: Vec<DamperTerm>,
+    pub ties: Vec<TieTerm>,
     pub hidden: BTreeMap<String, Vec<String>>,
     pub requests: Vec<Request>,
     pub readers: Vec<Reads>,
@@ -66,9 +68,10 @@ impl Objects {
     /// Place of the functions in [`Objects::lists`].
     pub const FUNCTIONS: usize = 0;
     const POSTPROCESSORS: usize = 11;
+    const CONSTRAINTS: usize = 14;
     pub const DAMPERS: usize = 13;
 
-    pub fn lists(&self) -> [&Vec<Item>; 14] {
+    pub fn lists(&self) -> [&Vec<Item>; 15] {
         [
             &self.functions,
             &self.kernels,
@@ -84,9 +87,10 @@ impl Objects {
             &self.postprocessors,
             &self.ics,
             &self.dampers,
+            &self.constraints,
         ]
     }
-    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 14] {
+    pub fn lists_mut(&mut self) -> [&mut Vec<Item>; 15] {
         [
             &mut self.functions,
             &mut self.kernels,
@@ -102,6 +106,7 @@ impl Objects {
             &mut self.postprocessors,
             &mut self.ics,
             &mut self.dampers,
+            &mut self.constraints,
         ]
     }
 
@@ -478,6 +483,31 @@ impl Objects {
         }
         let idle = self.off(Self::DAMPERS);
         dampers.retain(|d: &DamperTerm| !idle.contains(&&*d.name));
+        let mut ties = Vec::new();
+        for i in &self.constraints {
+            let mut b = Build::new(&i.p, env);
+            let Builder::Tie(make) = i.class.build else {
+                return Err(wrong(i));
+            };
+            let own = own_variable(&b, true)?;
+            let across = i.p.declares("primary_variable");
+            let param = ["variable_secondary", "primary_variable"][usize::from(across)];
+            let other = match i.p.is_set(param) {
+                true => b.elsewhere(param)?,
+                false => Coupled::Sol(own),
+            };
+            let Coupled::Sol(other) = other else {
+                return Err(i.p.err(param, "a solver variable is needed here"));
+            };
+            ties.push(TieTerm {
+                name: i.p.name.clone(),
+                ties: make(&mut b)?,
+                primary: if across { other } else { own },
+                secondary: if across { own } else { other },
+            });
+        }
+        let idle = self.off(Self::CONSTRAINTS);
+        ties.retain(|t: &TieTerm| !idle.contains(&&*t.name));
         physics.n_props = env.props.n;
         physics.remembered.clone_from(&env.remembered);
         physics.grad_dot = env.grad_dot;
@@ -490,6 +520,7 @@ impl Objects {
             pp_order,
             ics: ic_terms,
             dampers,
+            ties,
             hidden: added.hidden,
             requests,
             readers,

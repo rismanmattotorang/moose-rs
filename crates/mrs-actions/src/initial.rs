@@ -158,7 +158,7 @@ fn values(x: &Exodus, spec: &VarSpec, name: &str, at: usize) -> Option<Vec<f64>>
             None => out.resize(out.len() + b.n_elems(), 0.0),
         }
     }
-    Some(out)
+    Some(x.elem_order().iter().map(|&e| out[e as usize]).collect())
 }
 
 /// Refuses initial conditions that would replace what comes from a file, unless allowed

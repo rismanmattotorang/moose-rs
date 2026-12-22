@@ -16,7 +16,7 @@ mod quadrature;
 pub use contact::{Contact, Locator};
 pub use locate::{ElemLocator, hmax, locate, locate_within};
 pub use map::{QpGeom, Table, eval_at, inverse_map, map_point};
-pub use quadrature::{Rule, rule};
+pub use quadrature::{Rule, positive_rule, rule};
 
 use mrs_ad::{Dual, Scalar};
 use mrs_mesh::ElemType;

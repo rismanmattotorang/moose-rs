@@ -242,6 +242,7 @@ impl Problem {
         let mut r = vec![0.0; self.fields.u.len()];
         self.asm
             .residual(&self.physics, &self.fields.state(), Parts::STATIC, &mut r)?;
+        self.tie(&mut r, None, false)?;
         Ok(r)
     }
 

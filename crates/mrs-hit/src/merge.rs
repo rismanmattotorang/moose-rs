@@ -36,6 +36,66 @@ pub fn merge(from: &Node, into: &mut Node) {
     }
 }
 
+/// Messages on the fields of `into` that [`merge`] will replace.
+pub fn replaced(from: &Node, into: &Node) -> Vec<String> {
+    fn walk(from: &Node, into: &Node, path: &str, out: &mut Vec<String>) {
+        for c in &from.children {
+            let Some(old) = into.children.iter().find(|x| x.name() == c.name()) else {
+                continue;
+            };
+            let path = match path {
+                "" => c.name().to_string(),
+                p => format!("{p}/{}", c.name()),
+            };
+            if c.is_section() && old.is_section() {
+                walk(c, old, &path, out);
+            } else if c.is_field() && old.is_field() {
+                out.push(format!(
+                    "{}:  Parameter '{path}' overrides the same parameter in {}:{}",
+                    c.loc, old.loc.file, old.loc.line
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(from, into, "", &mut out);
+    out
+}
+
+/// Applies the parameters `active` and `inactive` of the whole input to its sections.
+pub fn keep_active(root: &mut Node) -> Result<()> {
+    let list = |name: &str| {
+        let text = root.fields().find(|f| f.name() == name)?.text()?;
+        Some(
+            text.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (on, off) = (list("active"), list("inactive"));
+    if on.is_some() && off.is_some() {
+        return Err(Error::input(
+            "'active' and 'inactive' parameters both provided in section ''",
+        ));
+    }
+    for n in on.iter().chain(&off).flatten() {
+        if n != "__all__" && !root.sections().any(|s| s.name() == n) {
+            return Err(Error::input(format!(
+                "variables listed as active (or inactive) in section '' not found in input: {n}"
+            )));
+        }
+    }
+    let all = |l: &Vec<String>| l.iter().any(|n| n == "__all__");
+    root.children.retain(|c| {
+        let has = |l: &Vec<String>| all(l) || l.iter().any(|n| n == c.name());
+        if c.is_field() {
+            return !["active", "inactive"].contains(&c.name());
+        }
+        !c.is_section() || on.as_ref().is_none_or(has) && !off.as_ref().is_some_and(has)
+    });
+    Ok(())
+}
+
 /// Applies `path/to/param=value` command-line arguments to a parsed input.
 pub fn parse_with_overrides(root: &mut Node, args: &[String]) -> Result<()> {
     check_duplicates(root)?;

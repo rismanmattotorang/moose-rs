@@ -48,6 +48,8 @@ impl Function for Constant {
 enum Symbol {
     Pp(PpRef),
     Function(FunctionRef),
+    /// A value that chained controls pass on.
+    Chain(usize),
     /// A scalar unknown, or a scalar auxiliary variable (1), by its position.
     Scalar(usize, usize),
 }
@@ -67,6 +69,7 @@ impl Parsed {
         a.push(Dual::seed(c.t, 3, 1.0));
         a.extend(self.symbols.iter().map(|s| match s {
             Symbol::Pp(r) => Dual::cst(r.get(c)),
+            Symbol::Chain(i) => Dual::cst(c.chain[*i]),
             Symbol::Scalar(s, i) => Dual::cst(scalar(c, *s, *i)),
             Symbol::Function(f) => {
                 let g = f.gradient(c, p);
@@ -86,6 +89,7 @@ impl Function for Parsed {
         a[..4].copy_from_slice(&[p[0], p[1], p[2], c.t]);
         let of = |s: &Symbol| match s {
             Symbol::Pp(r) => r.get(c),
+            Symbol::Chain(i) => c.chain[*i],
             Symbol::Scalar(s, i) => scalar(c, *s, *i),
             Symbol::Function(f) => f.value(c, p),
         };
@@ -140,6 +144,10 @@ fn symbols(b: &mut Build) -> Result<(Vec<String>, Vec<Symbol>)> {
                 "The variables \"x, y, z, and t\" in the ParsedFunction are pre-declared for use and must not be declared in \"symbol_names\"",
             ));
         }
+        if b.p.class == "ParsedChainControl" {
+            out.push(chain_symbol(b, v)?);
+            continue;
+        }
         out.push(if let Ok(r) = b.pp_named("symbol_values", v) {
             Symbol::Pp(r)
         } else if let Some(f) = b.env.functions.get(v) {
@@ -160,6 +168,34 @@ fn symbols(b: &mut Build) -> Result<(Vec<String>, Vec<Symbol>)> {
         });
     }
     Ok((names, out))
+}
+
+/// `ChainControlParsedFunctionWrapper::initializeFunctionInputs`
+fn chain_symbol(b: &Build, v: &str) -> Result<Symbol> {
+    if let Some(i) = b.env.chain.iter().position(|c| c.0 == v) {
+        return Ok(Symbol::Chain(i));
+    }
+    if let Some((s, i)) = b.scalar_position(v) {
+        return Ok(Symbol::Scalar(s, i));
+    }
+    if let Some(f) = b.env.functions.get(v) {
+        return Ok(Symbol::Function(f.clone()));
+    }
+    match v.parse() {
+        Ok(x) => Ok(Symbol::Pp(PpRef::Const(x))),
+        Err(_) => Err(b.p.obj_err(format_args!("Invalid 'symbol_values' entry '{v}'. Valid entries:\n  - chain control data values (bool or Real)\n  - function names\n  - scalar variable names\n  - constant values"))),
+    }
+}
+
+/// The function of a `ParsedChainControl`, with the values of other controls that it reads.
+pub fn chain_function(b: &mut Build) -> Result<(FunctionRef, Vec<usize>)> {
+    let f = parse(b, "expression")?;
+    let of = |s: &Symbol| match s {
+        Symbol::Chain(i) => Some(*i),
+        _ => None,
+    };
+    let reads = f.symbols.iter().filter_map(of).collect();
+    Ok((Arc::new(f), reads))
 }
 
 fn parse(b: &mut Build, param: &str) -> Result<Parsed> {

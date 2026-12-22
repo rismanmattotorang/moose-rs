@@ -10,16 +10,19 @@ mod checkpoint;
 mod evaluate;
 mod initial;
 mod output;
+mod scaling;
 #[cfg(feature = "petsc")]
 mod snes;
 mod solve;
 mod stages;
 mod stepping;
+mod ties;
 mod transient;
 mod world;
 
 pub use checkpoint::{Keep, Origin, latest, read_mesh, resolve};
 pub use output::{Format, Output};
+pub use scaling::Scaling;
 pub use solve::{Coupling, JacobianTest, Linear, PetscOptions, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};
 pub use stepping::{Adaptive, Rule, Sequence, Smallest, Stepper};
@@ -137,6 +140,8 @@ pub struct DamperTerm {
     pub least: f64,
 }
 
+pub use ties::TieTerm;
+
 /// Changes a problem while it runs; implemented by the controls of an input file.
 pub trait Steer {
     /// Runs what is scheduled on `flag`.
@@ -166,6 +171,9 @@ pub struct Fields {
     pub pps_old: Vec<f64>,
     pub pps_older: Vec<f64>,
     pub pps_initial: Vec<f64>,
+    /// Values that chained controls pass on, and those at the beginning of the step.
+    pub chain: Vec<f64>,
+    pub chain_old: Vec<f64>,
     /// Memory of the postprocessors that keep some.
     pub memory: Vec<[f64; 2]>,
     /// Results of the user objects, by slot.
@@ -195,6 +203,7 @@ pub struct Problem {
     pub pp_order: Vec<usize>,
     pub ics: Vec<IcTerm>,
     pub dampers: Vec<DamperTerm>,
+    pub ties: Vec<TieTerm>,
     pub outputs: Vec<Output>,
     pub options: SolverOptions,
     pub fields: Fields,
@@ -228,6 +237,9 @@ pub struct Problem {
     pub(crate) residual: Vec<f64>,
     /// Factor of every row; empty when all are one.
     row_scale: Vec<f64>,
+    /// Factor of every variable, and how to compute them.
+    factors: Vec<f64>,
+    pub scaling: Option<Scaling>,
     /// Lumped mass: row and value.
     lumped: Vec<(usize, f64)>,
 }
@@ -243,21 +255,8 @@ impl Problem {
         let (n, m) = (asm.dofs().n_dofs, asm.aux().n_dofs);
         let z = || vec![0.0; n];
         let scalars = [asm.dofs().n_local, asm.aux().n_local];
-        let mut row_scale = Vec::new();
-        let vars = &asm.dofs().vars;
-        if vars.iter().any(|v| v.scaling != 1.0) {
-            row_scale = vec![1.0; n];
-            for (i, v) in vars.iter().enumerate() {
-                if v.fe.is_scalar()
-                    && let Some(d) = asm.dofs().node_dof(i, 0)
-                {
-                    row_scale[d] = v.scaling;
-                }
-                for d in asm.dofs().var_dofs(asm.mesh(), i) {
-                    row_scale[d as usize] = v.scaling;
-                }
-            }
-        }
+        let factors: Vec<f64> = asm.dofs().vars.iter().map(|v| v.scaling).collect();
+        let row_scale = Self::row_factors(&asm, &factors);
         let lumped = lumped(&asm, &physics);
         Self {
             asm,
@@ -266,6 +265,7 @@ impl Problem {
             pps: Vec::new(),
             pp_order: Vec::new(),
             dampers: Vec::new(),
+            ties: Vec::new(),
             ics: Vec::new(),
             outputs: Vec::new(),
             options: SolverOptions::default(),
@@ -299,6 +299,8 @@ impl Problem {
             history: Vec::new(),
             residual: Vec::new(),
             row_scale,
+            factors,
+            scaling: None,
             lumped,
         }
     }
@@ -355,7 +357,13 @@ impl Problem {
         done
     }
 
-    pub(crate) fn say(&self, text: impl std::fmt::Display) {
+    /// Prints a message and ends the run after this step (`FEProblemBase::terminateSolve`).
+    pub fn terminate(&mut self, text: &str) {
+        self.say(text);
+        self.end_run = true;
+    }
+
+    pub fn say(&self, text: impl std::fmt::Display) {
         if !self.console {
             return;
         }
@@ -396,6 +404,7 @@ impl Fields {
         self.keep_past_properties();
         self.pps_older.clone_from(&self.pps_old);
         self.pps_old.clone_from(&self.pps);
+        self.chain_old.clone_from(&self.chain);
     }
     pub fn ctx(&self) -> Ctx<'_> {
         Ctx {
@@ -411,6 +420,7 @@ impl Fields {
                 self.aux.get(self.scalars[1]..).unwrap_or(&[]),
             ],
             held: &self.held,
+            chain: &self.chain,
             place: [0.0; 3],
         }
     }

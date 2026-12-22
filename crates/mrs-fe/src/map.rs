@@ -4,6 +4,7 @@
 
 //! Tabulated shape functions and the element map.
 
+use crate::Rule;
 use crate::{FeType, geometric, rule, shape};
 use mrs_mesh::{ElemType, Point};
 
@@ -34,7 +35,9 @@ pub struct QpGeom {
 
 impl Table {
     pub fn volume(t: ElemType, order: usize) -> Self {
-        let r = rule(t, order);
+        Self::volume_by(t, rule(t, order))
+    }
+    pub fn volume_by(t: ElemType, r: Rule) -> Self {
         Self::build(t, r.points, r.weights, [0.0; 3])
     }
 

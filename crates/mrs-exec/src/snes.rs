@@ -186,7 +186,8 @@ impl Problem {
     /// [`Problem::newton`] by PETSc.
     pub(crate) fn newton_petsc(&mut self, sys: &System, o: &PetscOptions) -> Result<bool> {
         self.preset();
-        let jac = self.asm.matrix();
+        self.scale_automatically(sys)?;
+        let jac = self.matrix()?;
         let to = self.asm.dofs().upstream_order(self.asm.mesh());
         let n = to.len();
         let mut from = vec![0; n];

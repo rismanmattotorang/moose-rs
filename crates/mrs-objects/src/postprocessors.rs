@@ -863,6 +863,22 @@ fn vars(b: &mut Build) -> R {
 fn empty(_: &mut Build) -> R {
     general(General::Of(Box::new(|_| Ok(0.0))))
 }
+fn p_chain() -> InputParameters {
+    none().req(
+        "chain_control_data_name",
+        Ty::Str,
+        "Chain control data name",
+    )
+}
+fn chain(b: &mut Build) -> R {
+    let name = b.p.str("chain_control_data_name")?;
+    let Some(i) = b.env.chain.iter().position(|c| c.0 == name) else {
+        return Err(b.p.obj_err(format_args!(
+            "The chain control data '{name}' does not exist."
+        )));
+    };
+    general(General::Of(Box::new(move |c| Ok(c.chain[i]))))
+}
 fn p_linear() -> InputParameters {
     none()
         .req("pp_names", Ty::Strs, "List of post-processors")
@@ -1019,6 +1035,7 @@ pub(crate) const CLASSES: &[Class] = &[
         p_indexed,
         side_material_average,
     ),
+    p("ChainControlDataPostprocessor", p_chain, chain),
     p("Receiver", p_receiver, receiver),
     p("EmptyPostprocessor", none, empty),
     p("ConstantPostprocessor", p_constant, constant),

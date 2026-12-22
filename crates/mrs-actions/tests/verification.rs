@@ -655,3 +655,76 @@ fn a_recovered_run_is_the_same_to_the_last_bit() {
     }
     std::fs::remove_dir_all(&dir).expect("removed");
 }
+
+/// Nodes that are forced to one value exchange heat but neither gain nor lose any. The kinematic
+/// law passes on the heat that flows but, as in MOOSE, not the heat that is stored, so that it is
+/// tested without a time derivative.
+#[test]
+fn constraints_between_nodes_conserve() {
+    let text = |law: &str, kernels: &str, bcs: &str, run: &str| {
+        format!(
+            "[Mesh]\ntype=GeneratedMesh\ndim=2\nnx=4\nny=4\n[]\n[Variables]\n[u]\n[]\n[]
+            [Kernels]\n{kernels}\n[d]\ntype=Diffusion\nvariable=u\n[]
+            [f]\ntype=BodyForce\nvariable=u\nfunction=10*y*y\n[]\n[]\n[BCs]\n{bcs}\n[]
+            [Constraints]\n[c]\ntype=EqualValueBoundaryConstraint\nvariable=u\nsecondary=right\npenalty=1e6\nformulation={law}\n[]\n[]
+            [Postprocessors]\n[heat]\ntype=ElementIntegralVariablePostprocessor\nvariable=u\n[]
+            [left]\ntype=SideIntegralVariablePostprocessor\nvariable=u\nboundary=left\n[]
+            [most]\ntype=NodalExtremeValue\nvariable=u\nboundary=right\n[]
+            [least]\ntype=NodalExtremeValue\nvariable=u\nboundary=right\nvalue_type=min\n[]\n[]
+            [Executioner]\n{run}\nsolve_type=NEWTON\nnl_rel_tol=1e-12\nnl_abs_tol=1e-11\n[]"
+        )
+    };
+    let storage = "[t]\ntype=TimeDerivative\nvariable=u\n[]";
+    let steps = "type=Transient\nnum_steps=5\ndt=0.1";
+    let input = text("penalty", storage, "", steps);
+    let (mut p, e) = build(&input).expect("valid input");
+    p.run(&e).expect("converges");
+    let (heat, apart) = (pp(&p, "heat"), pp(&p, "most") - pp(&p, "least"));
+    assert!(
+        (heat - 10.0 / 3.0 * 0.5).abs() < 1e-8 && apart.abs() < 1e-5,
+        "{heat} {apart}"
+    );
+    same_on_all_threads(&input);
+    // all heat leaves by the left side, where the flux equals the value
+    let out = "[out]\ntype=VacuumBC\nvariable=u\nboundary=left\nalpha=2\n[]";
+    let input = text("kinematic", "", out, "type=Steady");
+    let (mut p, e) = build(&input).expect("valid input");
+    p.run(&e).expect("converges");
+    let (left, apart) = (pp(&p, "left"), pp(&p, "most") - pp(&p, "least"));
+    assert!(
+        (left - 10.0 / 3.0).abs() < 1e-8 && apart.abs() < 1e-10,
+        "{left} {apart}"
+    );
+    same_on_all_threads(&input);
+}
+
+/// Two equations whose coefficients differ by 18 orders of magnitude: scaling brings their
+/// residuals together and leaves the solution alone.
+#[test]
+fn automatic_scaling_leaves_the_solution() {
+    for more in [
+        "",
+        "resid_vs_jac_scaling_param=0.5",
+        "off_diagonals_in_auto_scaling=true\ncompute_scaling_once=false",
+        "scaling_group_variables='u v'",
+        "ignore_variables_for_autoscaling=v",
+    ] {
+        let text = format!(
+            "[Mesh]\ntype=GeneratedMesh\ndim=1\nnx=8\n[]\n[Variables]\n[u]\n[]\n[v]\n[]\n[]
+            [Kernels]\n[u]\ntype=CoefDiffusion\nvariable=u\ncoef=1e-9\n[]\n[v]\ntype=CoefDiffusion\nvariable=v\ncoef=1e9\n[]
+            [f]\ntype=BodyForce\nvariable=u\nvalue=1e-9\n[]\n[]
+            [BCs]\n[u]\ntype=DirichletBC\nvariable=u\nboundary='left right'\nvalue=0\n[]
+            [l]\ntype=DirichletBC\nvariable=v\nboundary=left\nvalue=0\n[]\n[r]\ntype=DirichletBC\nvariable=v\nboundary=right\nvalue=1\n[]\n[]
+            [Postprocessors]\n[u]\ntype=PointValue\nvariable=u\npoint='0.5 0 0'\n[]\n[v]\ntype=PointValue\nvariable=v\npoint='0.5 0 0'\n[]\n[]
+            [Executioner]\ntype=Steady\nsolve_type=NEWTON\nautomatic_scaling=true\n{more}\n[]"
+        );
+        let (mut p, e) = build(&text).expect("valid input");
+        p.run(&e).expect("converges");
+        let (u, v) = (pp(&p, "u"), pp(&p, "v"));
+        assert!(
+            (u - 0.125).abs() < 1e-9 && (v - 0.5).abs() < 1e-9,
+            "{more}: {u} {v}"
+        );
+        same_on_all_threads(&text);
+    }
+}

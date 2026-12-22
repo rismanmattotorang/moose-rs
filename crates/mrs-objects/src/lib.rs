@@ -13,6 +13,7 @@
 mod aux;
 mod bcs;
 mod build;
+mod constraints;
 mod csv;
 mod dampers;
 mod faces;
@@ -39,8 +40,9 @@ pub use build::{
     Base, Build, Builder, Class, EXEC, Env, Field, Files, Functor, GapRequest, Kind, MaterialInfo,
     Props, common_params, prepare, registry,
 };
+pub use constraints::{Law, Tie};
 pub use dampers::{Damper, Rule};
-pub use functions::{Constant, Function, FunctionRef, inline_function};
+pub use functions::{Constant, Function, FunctionRef, chain_function, inline_function};
 pub use gap::p_search;
 pub use ics::{At, Ic};
 pub use kernels::{body_force, p_body_force};
@@ -88,6 +90,8 @@ pub struct Ctx<'a> {
     pub pps_initial: &'a [f64],
     /// Values of the scalar unknowns and of the scalar auxiliary variables.
     pub scalars: [&'a [f64]; 2],
+    /// Values that chained controls pass on.
+    pub chain: &'a [f64],
     /// Results of the user objects, by slot; empty for postprocessors.
     pub held: &'a [Held],
     /// Node or centre of the element at which an auxiliary kernel is evaluated.

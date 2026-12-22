@@ -2,8 +2,9 @@
 // Derived from MOOSE and libMesh at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
 // Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
 
-//! Quadrature rules. Points and weights up to the orders used by first- and second-order
-//! elements follow libMesh `QGauss`, so that integrals of non-polynomial data agree with MOOSE.
+//! Quadrature rules. Points and weights follow libMesh `QGauss`, so that integrals of
+//! non-polynomial data agree with MOOSE, but triangles above order 9 and tetrahedra above order 8
+//! use products of one-dimensional rules.
 
 use mrs_mesh::ElemType;
 
@@ -48,6 +49,56 @@ fn gauss(n: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// Gauss-Jacobi points and weights on [0, 1] for the weight `(1 - x)^alpha`, ascending.
+fn jacobi(n: usize, alpha: u8) -> Vec<(f64, f64)> {
+    let al = f64::from(alpha);
+    // the polynomial on [-1, 1] and its derivative
+    let eval = |x: f64| {
+        let (mut p0, mut p1) = (0.0, 1.0);
+        for k in 1..=n {
+            let k = k as f64;
+            let m = 2.0 * k + al;
+            let next = (m - 1.0) * (m * (m - 2.0) * x + al * al) * p1
+                - 2.0 * (k + al - 1.0) * (k - 1.0) * m * p0;
+            (p0, p1) = (p1, next / (2.0 * k * (k + al) * (m - 2.0)));
+        }
+        let (n, m) = (n as f64, 2.0 * n as f64 + al);
+        let d = n * (al - m * x) * p1 + 2.0 * (n + al) * n * p0;
+        (p1, d / (m * (1.0 - x * x)))
+    };
+    let mut roots: Vec<f64> = Vec::new();
+    for (guess, _) in gauss(n) {
+        let mut x = guess;
+        for _ in 0..100 {
+            let (p, d) = eval(x);
+            // divides out the roots found before
+            let found: f64 = roots.iter().map(|r| 1.0 / (x - r)).sum();
+            let dx = p / (d - p * found);
+            x -= dx;
+            if dx.abs() < 1e-15 {
+                break;
+            }
+        }
+        roots.push(x);
+    }
+    roots.sort_by(f64::total_cmp);
+    (roots.into_iter())
+        .map(|x| (0.5 * (x + 1.0), 1.0 / ((1.0 - x * x) * eval(x).1.powi(2))))
+        .collect()
+}
+
+/// Rule without negative weights that integrates polynomials of degree `order` exactly.
+pub fn positive_rule(t: ElemType, order: usize) -> Rule {
+    let mut r = Rule::default();
+    match (t.linear(), order) {
+        // the rule of order 5 is positive and has fewer points
+        (ElemType::Tet4, 4) => tetrahedron(&mut r, 5),
+        (ElemType::Tet4, 3 | 7..) => conical_tetrahedron(&mut r, order),
+        _ => return rule(t, order),
+    }
+    r
+}
+
 /// Rule that integrates polynomials of degree `order` exactly.
 pub fn rule(t: ElemType, order: usize) -> Rule {
     use ElemType::*;
@@ -83,6 +134,13 @@ fn orbit3(r: &mut Rule, a: f64, w: f64) {
     let b = 1.0 - 2.0 * a;
     for p in [[a, a, 0.0], [a, b, 0.0], [b, a, 0.0]] {
         r.push(p, w);
+    }
+}
+
+fn orbit6(r: &mut Rule, a: f64, b: f64, w: f64) {
+    let c = 1.0 - a - b;
+    for (x, y) in [(a, b), (b, a), (a, c), (c, a), (b, c), (c, b)] {
+        r.push([x, y, 0.0], w);
     }
 }
 
@@ -129,19 +187,172 @@ fn triangle(r: &mut Rule, order: usize) {
             orbit3(r, 2.0 / 7.0 + s / 21.0, 31.0 / 480.0 + s / 2400.0);
             orbit3(r, 2.0 / 7.0 - s / 21.0, 31.0 / 480.0 - s / 2400.0);
         }
+        6 => {
+            orbit3(
+                r,
+                2.4928674517091042129163855310701908e-01,
+                5.8393137863189683012644805692789721e-02,
+            );
+            orbit3(
+                r,
+                6.3089014491502228340331602870819157e-02,
+                2.5422453185103408460468404553434492e-02,
+            );
+            orbit6(
+                r,
+                3.1035245103378440541660773395655215e-01,
+                6.3650249912139864723014259441204970e-01,
+                4.1425537809186787596776728210221227e-02,
+            );
+        }
+        7 => {
+            for [a, b, w] in [
+                [
+                    6.2382265094402118173683000996350e-02,
+                    6.7517867073916085442557131050869e-02,
+                    2.6517028157436251428754180460739e-02,
+                ],
+                [
+                    5.5225456656926611737479190275645e-02,
+                    3.2150249385198182266630784919920e-01,
+                    4.3881408714446055036769903139288e-02,
+                ],
+                [
+                    3.4324302945097146469630642483938e-02,
+                    6.6094919618673565761198031019780e-01,
+                    2.8775042784981585738445496900219e-02,
+                ],
+                [
+                    5.1584233435359177925746338682643e-01,
+                    2.7771616697639178256958187139372e-01,
+                    6.7493187009802774462697086166421e-02,
+                ],
+            ] {
+                let c = 1.0 - a - b;
+                for (x, y) in [(a, b), (c, a), (b, c)] {
+                    r.push([x, y, 0.0], w);
+                }
+            }
+        }
+        8 => {
+            r.push([T, T, 0.0], 7.2157803838893584125545555244532310e-02);
+            orbit3(
+                r,
+                4.5929258829272315602881551449416932e-01,
+                4.7545817133642312396948052194292159e-02,
+            );
+            orbit3(
+                r,
+                1.7056930775176020662229350149146450e-01,
+                5.1608685267359125140895775146064515e-02,
+            );
+            orbit3(
+                r,
+                5.0547228317030975458423550596598947e-02,
+                1.6229248811599040155462964170890299e-02,
+            );
+            orbit6(
+                r,
+                2.6311282963463811342178578628464359e-01,
+                7.2849239295540428124100037917606196e-01,
+                1.3615157087217497132422345036954462e-02,
+            );
+        }
+        9 => {
+            r.push([T, T, 0.0], 4.8567898141399416909620991253644315e-02);
+            orbit3(
+                r,
+                4.8968251919873762778370692483619280e-01,
+                1.5667350113569535268427415643604658e-02,
+            );
+            orbit3(
+                r,
+                4.4729513394452709865106589966276365e-02,
+                1.2788837829349015630839399279499912e-02,
+            );
+            orbit3(
+                r,
+                4.3708959149293663726993036443535497e-01,
+                3.8913770502387139658369678149701978e-02,
+            );
+            orbit3(
+                r,
+                1.8820353561903273024096128046733557e-01,
+                3.9823869463605126516445887132022637e-02,
+            );
+            orbit6(
+                r,
+                2.2196298916076569567510252769319107e-01,
+                7.4119859878449802069007987352342383e-01,
+                2.1641769688644688644688644688644689e-02,
+            );
+        }
         _ => {
-            // collapsed tensor rule; one extra degree for the Jacobian (1 - v)
-            let g = gauss(order.div_ceil(2) + 1);
-            for &(v, wv) in &g {
-                for &(u, wu) in &g {
-                    let (u, v) = (0.5 * (u + 1.0), 0.5 * (v + 1.0));
-                    r.push([u * (1.0 - v), v, 0.0], 0.25 * wu * wv * (1.0 - v));
+            let n = order / 2 + 1;
+            for (u, wu) in unit(n) {
+                for (s, ws) in jacobi(n, 1) {
+                    r.push([s, u * (1.0 - s), 0.0], wu * ws);
                 }
             }
         }
     }
 }
 
+/// Gauss-Legendre rule on [0, 1].
+fn unit(n: usize) -> Vec<(f64, f64)> {
+    (gauss(n).iter())
+        .map(|&(x, w)| (0.5 * (x + 1.0), 0.5 * w))
+        .collect()
+}
+
+/// `QConical` for tetrahedra.
+fn conical_tetrahedron(r: &mut Rule, order: usize) {
+    let n = order / 2 + 1;
+    let (along, first, second) = (unit(n), jacobi(n, 1), jacobi(n, 2));
+    for &(u, wu) in &along {
+        for &(s, ws) in &first {
+            for &(t, wt) in &second {
+                let rest = 1.0 - t;
+                r.push([t, s * rest, u * (1.0 - s) * rest], wu * ws * wt);
+            }
+        }
+    }
+}
+
+/// `QGauss::keast_rule`: rows of coordinates and a weight, permuted by the pattern of zeros.
+fn keast(r: &mut Rule, rows: &[[f64; 4]]) {
+    for &[a, b, c, w] in rows {
+        let points: &[[f64; 3]] = match (b != 0.0, c != 0.0) {
+            (false, false) => &[[a, a, a]],
+            (true, false) => &[[a, b, b], [b, a, b], [b, b, a], [b, b, b]],
+            (false, true) => &[
+                [a, a, c],
+                [a, c, c],
+                [c, c, a],
+                [c, a, c],
+                [c, a, a],
+                [a, c, a],
+            ],
+            (true, true) => &[
+                [a, a, b],
+                [a, a, c],
+                [b, a, a],
+                [c, a, a],
+                [a, b, a],
+                [a, c, a],
+                [a, b, c],
+                [a, c, b],
+                [b, a, c],
+                [b, c, a],
+                [c, a, b],
+                [c, b, a],
+            ],
+        };
+        points.iter().for_each(|&p| r.push(p, w));
+    }
+}
+
+#[allow(clippy::excessive_precision)]
 fn tetrahedron(r: &mut Rule, order: usize) {
     let corner = |r: &mut Rule, a: f64, b: f64, w: f64| {
         for p in [[a, b, b], [b, a, b], [b, b, a], [b, b, b]] {
@@ -158,22 +369,130 @@ fn tetrahedron(r: &mut Rule, order: usize) {
             r.push([0.25; 3], -2.0 / 15.0);
             corner(r, 0.5, 1.0 / 6.0, 0.075);
         }
-        _ => {
-            // collapsed tensor rule; two extra degrees for the Jacobian (1 - v)(1 - w)^2
-            let g = gauss(order.div_ceil(2) + 2);
-            for &(w, ww) in &g {
-                for &(v, wv) in &g {
-                    for &(u, wu) in &g {
-                        let [u, v, w] = [u, v, w].map(|x| 0.5 * (x + 1.0));
-                        let jac = (1.0 - v) * (1.0 - w) * (1.0 - w);
-                        r.push(
-                            [u * (1.0 - v) * (1.0 - w), v * (1.0 - w), w],
-                            0.125 * wu * wv * ww * jac,
-                        );
-                    }
+        4 => keast(
+            r,
+            &[
+                [
+                    0.250000000000000000e+00,
+                    0.0,
+                    0.0,
+                    -0.131555555555555556e-01,
+                ],
+                [
+                    0.785714285714285714e+00,
+                    0.714285714285714285e-01,
+                    0.0,
+                    0.762222222222222222e-02,
+                ],
+                [
+                    0.399403576166799219e+00,
+                    0.0,
+                    0.100596423833200785e+00,
+                    0.248888888888888889e-01,
+                ],
+            ],
+        ),
+        5 => {
+            for (a, w) in [
+                (0.31088591926330060980, 0.018781320953002641800),
+                (0.092735250310891226402, 0.012248840519393658257),
+            ] {
+                let b = 1.0 - 3.0 * a;
+                for p in [[a, a, a], [a, b, a], [b, a, a], [a, a, b]] {
+                    r.push(p, w);
                 }
             }
+            let (a, w) = (0.045503704125649649492, 0.0070910034628469110730);
+            let b = 0.5 * (1.0 - 2.0 * a);
+            for p in [
+                [b, b, a],
+                [b, a, a],
+                [a, a, b],
+                [a, b, a],
+                [b, a, b],
+                [a, b, b],
+            ] {
+                r.push(p, w);
+            }
         }
+        6 => keast(
+            r,
+            &[
+                [
+                    0.356191386222544953e+00,
+                    0.214602871259151684e+00,
+                    0.0,
+                    0.00665379170969464506e+00,
+                ],
+                [
+                    0.877978124396165982e+00,
+                    0.0406739585346113397e+00,
+                    0.0,
+                    0.00167953517588677620e+00,
+                ],
+                [
+                    0.0329863295731730594e+00,
+                    0.322337890142275646e+00,
+                    0.0,
+                    0.00922619692394239843e+00,
+                ],
+                [
+                    0.0636610018750175299e+00,
+                    0.269672331458315867e+00,
+                    0.603005664791649076e+00,
+                    0.00803571428571428248e+00,
+                ],
+            ],
+        ),
+        7 | 8 => keast(
+            r,
+            &[
+                [
+                    0.250000000000000000e+00,
+                    0.0,
+                    0.0,
+                    -0.393270066412926145e-01,
+                ],
+                [
+                    0.617587190300082967e+00,
+                    0.127470936566639015e+00,
+                    0.0,
+                    0.408131605934270525e-02,
+                ],
+                [
+                    0.903763508822103123e+00,
+                    0.320788303926322960e-01,
+                    0.0,
+                    0.658086773304341943e-03,
+                ],
+                [
+                    0.497770956432810185e-01,
+                    0.0,
+                    0.450222904356718978e+00,
+                    0.438425882512284693e-02,
+                ],
+                [
+                    0.183730447398549945e+00,
+                    0.0,
+                    0.316269552601450060e+00,
+                    0.138300638425098166e-01,
+                ],
+                [
+                    0.231901089397150906e+00,
+                    0.229177878448171174e-01,
+                    0.513280033360881072e+00,
+                    0.424043742468372453e-02,
+                ],
+                [
+                    0.379700484718286102e-01,
+                    0.730313427807538396e+00,
+                    0.193746475248804382e+00,
+                    0.223873973961420164e-02,
+                ],
+            ],
+        ),
+        // Grundmann-Moller rules in libMesh
+        _ => conical_tetrahedron(r, order),
     }
 }
 
@@ -209,26 +528,29 @@ mod tests {
     fn rules_are_exact_to_their_order() {
         use ElemType::*;
         for t in [Edge2, Tri3, Quad4, Tet4, Hex8] {
-            for order in 0..=9 {
-                let r = rule(t, order);
+            for order in 0..=12 {
+                let (r, plus) = (rule(t, order), positive_rule(t, order));
+                assert!(plus.weights.iter().all(|&w| w > 0.0));
                 for a in 0..=order {
                     for b in 0..=(if t.dim() > 1 { order - a } else { 0 }) {
                         for c in 0..=(if t.dim() > 2 { order - a - b } else { 0 }) {
-                            let q: f64 = r
-                                .points
-                                .iter()
-                                .zip(&r.weights)
-                                .map(|(p, w)| {
-                                    w * p[0].powi(a as i32)
-                                        * p[1].powi(b as i32)
-                                        * p[2].powi(c as i32)
-                                })
-                                .sum();
-                            let x = exact(t, [a, b, c]);
-                            assert!(
-                                (q - x).abs() < 1e-13,
-                                "{t:?} order {order} x^{a}y^{b}z^{c}: {q} {x}"
-                            );
+                            for r in [&r, &plus] {
+                                let q: f64 = r
+                                    .points
+                                    .iter()
+                                    .zip(&r.weights)
+                                    .map(|(p, w)| {
+                                        w * p[0].powi(a as i32)
+                                            * p[1].powi(b as i32)
+                                            * p[2].powi(c as i32)
+                                    })
+                                    .sum();
+                                let x = exact(t, [a, b, c]);
+                                assert!(
+                                    (q - x).abs() < 1e-13,
+                                    "{t:?} order {order} x^{a}y^{b}z^{c}: {q} {x}"
+                                );
+                            }
                         }
                     }
                 }

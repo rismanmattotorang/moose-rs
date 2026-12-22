@@ -27,12 +27,12 @@ builds one with hypre, MUMPS and SuperLU_DIST.
 The upstream tests run with both solvers. `PETSC=1 scripts/sweep.sh` writes
 [PARITY-PETSC.md](PARITY-PETSC.md) and fails on a failure that `tests/exceptions-petsc.txt` does not
 explain. All 16 upstream tests that compare the iteration counts of time integrators pass with
-PETSc. With the change that adds dampers (2026-12-22, iMac, Core i3-8100, macOS 15.8) 1,790 tests passed and 9 failed with PETSc;
-with the built-in solver 1,784 passed and 27 failed.
+PETSc. With the change that adds constraints (2026-12-22, iMac, Core i3-8100, macOS 15.8) 1,978 tests passed and 10 failed with PETSc;
+with the built-in solver 1,960 passed and 29 failed.
 
 ## Limits
 
 * One process. Distributed vectors and matrices belong to Phase 3.
-* Automatic scaling and the line searches `contact` and `project` are refused as not ported.
+* The line searches `contact` and `project` are refused as not ported.
 * Results depend on the build of PETSc. The statement that they do not depend on the number of
   threads holds for the assembly, and for the whole program only with the built-in solver.

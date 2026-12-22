@@ -258,29 +258,6 @@ fn constrained(f: &[f64], areas: &[f64]) -> Result<Vec<f64>> {
     Ok(out)
 }
 
-/// A number as the C++ streams print it: six significant digits.
-fn six(v: f64) -> String {
-    let e = format!("{v:.5e}");
-    match e
-        .split_once('e')
-        .and_then(|(m, x)| Some((m, x.parse::<i32>().ok()?)))
-    {
-        Some((_, x)) if (-4..6).contains(&x) => {
-            let s = format!("{v:.*}", (5 - x) as usize);
-            match s.contains('.') {
-                true => s.trim_end_matches('0').trim_end_matches('.').to_string(),
-                false => s,
-            }
-        }
-        Some((m, x)) => {
-            let m = m.trim_end_matches('0').trim_end_matches('.');
-            let sign = if x < 0 { '-' } else { '+' };
-            format!("{m}e{sign}{:02}", x.abs())
-        }
-        None => e,
-    }
-}
-
 impl UserObject for Factors {
     fn run(&self, w: &dyn World, held: &mut Held) -> Result<()> {
         let n = self.ids.len();
@@ -311,15 +288,15 @@ impl UserObject for Factors {
                     .into(),
             );
             for (i, name) in self.names.iter().enumerate() {
-                let sum = six(self.sum(&f, i));
+                let sum = mrs_core::short(self.sum(&f, i));
                 say(format!("View factors from sideset {name} sum to {sum}"));
             }
         }
         if before[0] > self.tolerance {
             return Err(Error::solve(format!(
                 "Maximum deviation of view factor row sum is {} exceeding the set tolerance of {}",
-                six(before[0]),
-                six(self.tolerance)
+                mrs_core::short(before[0]),
+                mrs_core::short(self.tolerance)
             )));
         }
         let given = f.clone();
@@ -337,7 +314,12 @@ impl UserObject for Factors {
             say("\nFinal view factors.\n".into());
             for (k, v) in f.iter().enumerate() {
                 let end = |i: usize| format!("{} ({})", self.names[i], self.ids[i]);
-                say(format!("{} -> {} = {}", end(k / n), end(k % n), six(*v)));
+                say(format!(
+                    "{} -> {} = {}",
+                    end(k / n),
+                    end(k % n),
+                    mrs_core::short(*v)
+                ));
             }
         }
         let after = self.deviations(&f, &areas);
@@ -345,7 +327,7 @@ impl UserObject for Factors {
         say("\nSummary of the view factor computation\n".into());
         let word = if done { "performed" } else { "skipped" };
         say(format!("Normalization is {word}."));
-        let mut line = |t: &str, v: f64| say(format!("{t:<60}{}", six(v)));
+        let mut line = |t: &str, v: f64| say(format!("{t:<60}{}", mrs_core::short(v)));
         line("Number of patches: ", n as f64);
         line("Max deviation sum = 1 before normalization: ", before[0]);
         line(
@@ -589,7 +571,7 @@ fn constant(b: &mut Build) -> Pp {
         for (i, row) in f.chunks_mut(n).enumerate() {
             let sum: f64 = row.iter().sum();
             if (sum - 1.0).abs() > 0.05 {
-                let text = format_args!("view_factors row {i} sums to {}", six(sum));
+                let text = format_args!("view_factors row {i} sums to {}", mrs_core::short(sum));
                 return Err(b.p.obj_err(text));
             }
             row.iter_mut().for_each(|v| *v /= sum);
@@ -922,7 +904,7 @@ mod tests {
             (0.0, "0"),
             (1234567.0, "1.23457e+06"),
         ] {
-            assert_eq!(six(v), s);
+            assert_eq!(mrs_core::short(v), s);
         }
     }
 }

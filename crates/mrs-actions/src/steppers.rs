@@ -43,8 +43,9 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             0.5,
             "Factor to apply to timestep if a time step fails to converge.",
         )
-        // for restarts, which are refused elsewhere
-        .ignored(&["reset_dt", "enable"]);
+        // a stepper that is switched off is left out earlier
+        .ignored(&["enable"])
+        .unported(&["reset_dt"]);
     Some(match class {
         "ConstantDT" => growth(p).req("dt", Ty::Real, "Size of the time step"),
         "FunctionDT" => p

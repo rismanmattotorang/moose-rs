@@ -39,6 +39,7 @@ ADElectricalConductivity
 ADElementAverageMaterialProperty
 ADElementExtremeMaterialPropertyReporter
 ADElementIntegralMaterialProperty
+ADEqualValueEmbeddedConstraint
 ADFluxDivergence
 ADFluxFromGradientMaterial
 ADFunctionDirichletBC
@@ -152,6 +153,7 @@ CSVReader
 CSVReaderVectorPostprocessor
 CachingPointSource
 CartesianMeshGenerator
+ChainControlDataPostprocessor
 ChangeOverTimePostprocessor
 Checkpoint
 CoefDiffusion
@@ -169,6 +171,7 @@ ConservativeAdvection
 ConservativeAdvectionBC
 Console
 ConstantAux
+ConstantBoolChainControl
 ConstantDamper
 ConstantFunction
 ConstantIC
@@ -194,6 +197,7 @@ CoupledGradientMaterial
 CoupledMaterial
 CoupledODETimeDerivative
 CoupledScalarAux
+CoupledTiedValueConstraint
 CoupledTimeDerivative
 CoupledValueFunctionMaterial
 CoupledVarNeumannBC
@@ -243,6 +247,9 @@ ElementsAlongLine
 ElementsAlongPlane
 EmptyPostprocessor
 EmptyVectorPostprocessor
+EqualValueBoundaryConstraint
+EqualValueEmbeddedConstraint
+EqualValueNodalConstraint
 Exodus
 ExplicitEuler
 ExplicitMidpoint
@@ -295,6 +302,8 @@ GenericFunctionMaterial
 GenericFunctionRankTwoTensor
 GenericFunctionVectorMaterial
 GenericValueTest
+GetFunctionValueChainControl
+GetPostprocessorChainControl
 GrayLambertNeumannBC
 GrayLambertRadiationHeatFluxAux
 GrayLambertSurfaceRadiationPP
@@ -337,10 +346,12 @@ LayeredSideDiffusiveFluxAverage
 LayeredSideIntegral
 LeastSquaresFit
 LeastSquaresFitHistory
+LimitChainControl
 LineFunctionSampler
 LineValueSampler
 LinearCombinationFunction
 LinearCombinationPostprocessor
+LinearNodalConstraint
 LowerDBlockFromSidesetGenerator
 MMSDiffusion
 MTBC
@@ -399,8 +410,10 @@ NumVars
 ODETimeDerivative
 OneSideDiffusion
 OutputTestMaterial
+PIDChainControl
 PIDTransientControl
 ParsedAux
+ParsedChainControl
 ParsedCurveGenerator
 ParsedFunction
 ParsedGenerateNodeset
@@ -448,6 +461,7 @@ RankTwoTensorFromComponentProperties
 Reaction
 RealControlParameterReporter
 RealFunctionControl
+RealToBoolChainControl
 RealVectorFunctionControl
 Receiver
 RenameBlockGenerator
@@ -465,9 +479,12 @@ ScalarLagrangeMultiplier
 ScalarSolutionIC
 ScalarVarBC
 ScalarVariable
+ScaleOldChainControl
 ScalePostprocessor
 SelfShadowSideUserObject
 SemiconductorLinearConductivity
+SetBoolValueChainControl
+SetRealValueChainControl
 SideAverageMaterialProperty
 SideAverageValue
 SideDiffusiveFluxAverage
@@ -488,6 +505,7 @@ SidesetInfoVectorPostprocessor
 SinDirichletBC
 SinNeumannBC
 SmoothMeshGenerator
+SmootherChainControl
 SolutionAux
 SolutionFunction
 SolutionIC
@@ -512,6 +530,7 @@ SubdomainIDGenerator
 SubdomainPerElementGenerator
 SurfaceRadiationVectorPostprocessor
 TemplateStateful
+TerminateChainControl
 Terminator
 TestControl
 TestControlPointPP
@@ -523,6 +542,7 @@ TestPostprocessor
 ThermalCompliance
 ThermalSensitivity
 ThinLayerHeatTransfer
+TiedValueConstraint
 TimeDerivative
 TimeExtremeValue
 TimePeriod
@@ -533,6 +553,7 @@ Transient
 TrussHeatConduction
 TrussHeatConductionTimeDerivative
 TypesMaterial
+UnitTripChainControl
 UnobstructedPlanarViewFactor
 VacuumBC
 ValueTest

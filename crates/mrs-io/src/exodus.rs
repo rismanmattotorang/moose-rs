@@ -67,6 +67,8 @@ pub struct Exodus {
     pub coords: [Vec<f64>; 3],
     /// Numbers given to the nodes; empty if they are counted.
     pub node_numbers: Vec<u32>,
+    /// Numbers given to the elements, in the order of the blocks; empty if they are counted.
+    pub elem_numbers: Vec<u32>,
     pub blocks: Vec<Block>,
     pub node_sets: Vec<Set>,
     pub side_sets: Vec<SideSet>,
@@ -167,6 +169,10 @@ impl Exodus {
         if let Some(v) = f.vars.get("node_num_map") {
             let number = |&n: &i64| u32::try_from(n).unwrap_or(u32::MAX);
             out.node_numbers = v.data.ints().iter().map(number).collect();
+        }
+        if let Some(v) = f.vars.get("elem_num_map") {
+            let number = |&n: &i64| u32::try_from(n).unwrap_or(u32::MAX);
+            out.elem_numbers = v.data.ints().iter().map(number).collect();
         }
         let packed = reals("coord");
         for (k, axis) in ["coordx", "coordy", "coordz"]
@@ -294,7 +300,17 @@ impl Exodus {
         Ok(out)
     }
 
-    /// Mesh in libMesh numbering. Elements keep the order of the blocks.
+    /// Elements of the file in the order in which `to_mesh` stores them: by their numbers.
+    pub fn elem_order(&self) -> Vec<u32> {
+        let n: usize = self.blocks.iter().map(Block::n_elems).sum();
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        if self.elem_numbers.len() == n {
+            order.sort_by_key(|&e| self.elem_numbers[e as usize]);
+        }
+        order
+    }
+
+    /// Mesh in libMesh numbering.
     pub fn to_mesh(&self) -> Result<Mesh> {
         // the dimension of the mesh is that of its elements, not of the coordinates
         let mut types = Vec::new();
@@ -312,12 +328,24 @@ impl Exodus {
             .map(|i| std::array::from_fn(|k| self.coords[k].get(i).copied().unwrap_or(0.0)))
             .collect();
         m.file_numbers.clone_from(&self.node_numbers);
-        for (b, &t) in self.blocks.iter().zip(&types) {
-            let map = element(t).1;
-            for c in b.conn.chunks_exact(b.nodes_per_elem) {
-                let nodes: Vec<u32> = map.iter().map(|&k| c[k]).collect();
-                m.add_elem(t, &nodes, b.id as i32);
-            }
+        let order = self.elem_order();
+        let mut place = vec![0; order.len()];
+        for (k, &e) in order.iter().enumerate() {
+            place[e as usize] = k as u32;
+        }
+        let maps: Vec<_> = types.iter().map(|&t| element(t).1).collect();
+        let mut starts = vec![0];
+        for b in &self.blocks {
+            starts.push(starts[starts.len() - 1] + b.n_elems());
+        }
+        for &e in &order {
+            let k = starts.partition_point(|&s| s <= e as usize) - 1;
+            let b = &self.blocks[k];
+            let c = &b.conn[(e as usize - starts[k]) * b.nodes_per_elem..];
+            let nodes: Vec<u32> = maps[k].iter().map(|&k| c[k]).collect();
+            m.add_elem(types[k], &nodes, b.id as i32);
+        }
+        for b in &self.blocks {
             if !b.name.is_empty() {
                 m.block_names.insert(b.id as i32, b.name.clone());
             }
@@ -340,10 +368,10 @@ impl Exodus {
                 .sides
                 .iter()
                 .map(|&(e, k)| {
-                    let t = m.types[e as usize];
+                    let t = m.types[place[e as usize] as usize];
                     let edge = k.checked_sub(faces[e as usize]);
                     match edge.and_then(|k| side_map(t).get(k as usize)) {
-                        Some(&l) if (l as usize) < t.n_sides() => Ok((e, l)),
+                        Some(&l) if (l as usize) < t.n_sides() => Ok((place[e as usize], l)),
                         _ => Err(Error::io(format!(
                             "side set {}: element {} has no side {}",
                             s.id,

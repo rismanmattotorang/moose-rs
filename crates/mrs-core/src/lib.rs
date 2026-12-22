@@ -113,3 +113,26 @@ impl From<std::io::Error> for Error {
         Self::io(e.to_string())
     }
 }
+
+/// A number as the C++ streams print it: six significant digits.
+pub fn short(v: f64) -> String {
+    let e = format!("{v:.5e}");
+    match e
+        .split_once('e')
+        .and_then(|(m, x)| Some((m, x.parse::<i32>().ok()?)))
+    {
+        Some((_, x)) if (-4..6).contains(&x) => {
+            let s = format!("{v:.*}", (5 - x) as usize);
+            match s.contains('.') {
+                true => s.trim_end_matches('0').trim_end_matches('.').to_string(),
+                false => s,
+            }
+        }
+        Some((m, x)) => {
+            let m = m.trim_end_matches('0').trim_end_matches('.');
+            let sign = if x < 0 { '-' } else { '+' };
+            format!("{m}e{sign}{:02}", x.abs())
+        }
+        None => e,
+    }
+}

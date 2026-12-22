@@ -10,6 +10,7 @@
 //! Here a change builds the terms of the problem again from the changed parameters, which
 //! keeps the objects immutable and the assembly free of indirections.
 
+use crate::chain::{self, Link};
 use crate::objects::{Objects, Setting};
 use crate::{Env, Item, Reader, VarSpec};
 use mrs_core::{Error, Loc, Result};
@@ -33,7 +34,7 @@ pub(crate) const CLASSES: [&str; 7] = [
 const PARAMETER: &str = "The input parameter(s) to control. Specify a single parameter name and all parameters in all objects matching the name will be updated";
 
 pub(crate) fn schema(class: &str) -> Option<InputParameters> {
-    let p = InputParameters::new()
+    let every = InputParameters::new()
         .def(
             "enable",
             Ty::Bool,
@@ -53,6 +54,10 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         )
         .only(&[("implicit", "true")])
         .ignored(&["control_tags"]);
+    if let Some(p) = chain::schema(class, every.clone()) {
+        return Some(p);
+    }
+    let p = every;
     let enable = |p: InputParameters| {
         p.opt("disable_objects", Ty::Strs, "A list of object tags to disable.")
             .opt("enable_objects", Ty::Strs, "A list of object tags to enable.")
@@ -303,6 +308,8 @@ enum Action {
     Alias,
     Mult,
     Nothing,
+    /// A chained control, and the position of its first value.
+    Chain(Box<Link>, usize),
 }
 enum Condition {
     Function,
@@ -317,6 +324,9 @@ struct Control {
     /// Parameter that names the function it evaluates.
     function: Option<(&'static str, FunctionRef)>,
     depends_on: Vec<String>,
+    /// Positions of the values that it declares and reads.
+    declares: std::ops::Range<usize>,
+    reads: Vec<usize>,
     parameter: Option<Name>,
     action: Action,
 }
@@ -329,6 +339,10 @@ pub(crate) struct Start {
     pub mesh: Arc<Mesh>,
     pub outputs: Vec<(String, Format)>,
     pub everything: Option<Vec<String>>,
+    /// Parameters of the controls, from [`inputs`].
+    pub controls: Vec<InputParameters>,
+    /// Prints the values that chained controls pass on.
+    pub show_chain: bool,
 }
 
 /// Runs the controls of a problem.
@@ -348,15 +362,15 @@ const ALIAS: &str = "this/is/alias";
 
 /// Reads `[Controls]` and lists what can be controlled.
 pub(crate) fn read(
-    r: &Reader,
     objects: Objects,
-    start: Start,
+    mut start: Start,
     env: &mut Env,
     ex: &mut Executioner,
     (solve, error_on_warning): (bool, bool),
 ) -> Result<Controller> {
     let mut objects = objects;
     objects.activate();
+    let controls = std::mem::take(&mut start.controls);
     let mut c = Controller {
         entries: entries(&objects),
         functions: env.functions.clone(),
@@ -367,21 +381,33 @@ pub(crate) fn read(
         error_on_warning,
         stale: Vec::new(),
     };
-    for block in r.root.sections().filter(|s| s.name() == "Controls") {
+    for p in controls {
+        c.add(p, env, ex)?;
+    }
+    Ok(c)
+}
+
+/// Parameters of the enabled controls of the input file.
+pub(crate) fn inputs(r: &Reader) -> Result<Vec<InputParameters>> {
+    let mut out = Vec::new();
+    let is = |s: &&mrs_hit::Node| ["Controls", "ChainControls"].contains(&s.name());
+    for block in r.root.sections().filter(is) {
         for b in r.active(block)? {
-            let path = format!("Controls/{}", b.name());
+            let path = format!("{}/{}", block.name(), b.name());
             let class = b.str("type").ok_or_else(|| {
                 Error::input(format!("missing required parameter '{path}/type'")).at(&b.loc)
             })?;
-            let mut p = schema(&class).ok_or_else(|| unknown_object(&class, "Controls", &b.loc))?;
+            let known = chain::CLASSES.contains(&&*class) == (block.name() == "ChainControls");
+            let mut p = (schema(&class).filter(|_| known))
+                .ok_or_else(|| unknown_object(&class, block.name(), &b.loc))?;
             p.class = class;
             r.read(&mut p, b, &path)?;
             if p.bool("enable")? {
-                c.add(p, env, ex)?;
+                out.push(p);
             }
         }
     }
-    Ok(c)
+    Ok(out)
 }
 
 /// Every controllable parameter under the name of its kind and under its tags.
@@ -582,7 +608,13 @@ impl Controller {
                 function = Some((name, b.function(name)?));
             }
         }
+        let mut reads = Vec::new();
         let action = match &*class {
+            c if chain::CLASSES.contains(&c) => {
+                let (link, own, of) = chain::build(&mut b)?;
+                reads = of;
+                Action::Chain(Box::new(link), own)
+            }
             "RealFunctionControl" => Action::Real,
             "BoolFunctionControl" => Action::Bool,
             "RealVectorFunctionControl" => Action::Vector,
@@ -616,6 +648,8 @@ impl Controller {
             on,
             function,
             depends_on: p.strs("depends_on"),
+            declares: chain::owned(&p, env)?,
+            reads,
             parameter,
             action,
             params: p,
@@ -840,6 +874,14 @@ impl Controller {
                 self.put(c, &Value::Real(v * 3.0))
             }
             Action::Nothing => Ok(()),
+            Action::Chain(link, own) => {
+                let v = chain::run(link, *own, &c.params, p)?;
+                match (v, &**link) {
+                    (Some(v), Link::Set(_, true)) => self.put(c, &Value::Bool(v != 0.0)),
+                    (Some(v), _) => self.put(c, &Value::Real(v)),
+                    _ => Ok(()),
+                }
+            }
             Action::Enable(on, off, when) => {
                 const TOL: f64 = 1e-12;
                 let reverse = c.params.bool("reverse_on_false")?;
@@ -903,7 +945,7 @@ impl Controller {
         self.objects
             .drop_disabled(&mut made.physics, &mut made.aux, &mut made.pps)?;
         p.set_terms(made.physics, made.aux, made.pps)?;
-        p.dampers = made.dampers;
+        (p.dampers, p.ties) = (made.dampers, made.ties);
         if !functions {
             self.functions.clone_from(&env.functions);
             for c in &mut self.controls {
@@ -923,7 +965,13 @@ impl Controller {
         let mut needs = Vec::new();
         for &k in &all {
             let mut of = Vec::new();
-            for d in &self.controls[k].depends_on {
+            let c = &self.controls[k];
+            let from = |i: &usize| {
+                let by = self.controls.iter().find(|c| c.declares.contains(i));
+                by.map(|c| c.name.clone())
+            };
+            let through: Vec<String> = c.reads.iter().filter_map(from).collect();
+            for d in c.depends_on.iter().chain(&through) {
                 let at = all.iter().position(|&j| self.controls[j].name == *d);
                 of.push(at.ok_or_else(|| {
                     Error::input(format!("The Control \"{d}\" was not created, did you make a spelling mistake or forget to include it in your input file?"))
@@ -944,6 +992,9 @@ impl Controller {
 
 impl Steer for Controller {
     fn steer(&mut self, flag: Exec, p: &mut Problem) -> Result<()> {
+        if self.start.show_chain && [Exec::INITIAL, Exec::TIMESTEP_BEGIN].contains(&flag) {
+            p.say(chain::map(&self.start.env, &p.fields.chain).trim_end());
+        }
         for k in self.order(flag)? {
             let mut controls = std::mem::take(&mut self.controls);
             let done = self.act(&mut controls[k], p);

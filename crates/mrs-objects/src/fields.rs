@@ -1067,9 +1067,8 @@ fn p_parsed_vector() -> InputParameters {
             "enable_ad_cache",
             "enable_auto_optimize",
             "disable_fpoptimizer",
-            "evalerror_behavior",
-            "epsilon",
         ])
+        .unported(&["evalerror_behavior", "epsilon"])
         .unported(&["constant_names", "constant_expressions"])
 }
 fn parsed_vector(b: &mut Build) -> AuxR {

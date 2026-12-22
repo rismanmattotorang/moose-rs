@@ -209,6 +209,7 @@ pub(crate) fn import(p: &InputParameters, env: &Env) -> Result<Imported> {
     }
     let x = Exodus::read(&env.dir.join(&file)).map_err(|e| e.at(p.loc_of("mesh")))?;
     let mesh = x.to_mesh().map_err(|e| e.at(p.loc_of("mesh")))?;
+    let order = x.elem_order();
     let data = x.results;
     let n = data.times.len();
     if n == 0 {
@@ -290,10 +291,11 @@ pub(crate) fn import(p: &InputParameters, env: &Env) -> Result<Imported> {
             })
         })
         .collect::<Result<_>>()?;
-    let mut place = Vec::new();
+    let mut stored = Vec::new();
     for (k, b) in x.blocks.iter().enumerate() {
-        place.extend((0..b.n_elems()).map(|e| (k, e)));
+        stored.extend((0..b.n_elems()).map(|e| (k, e)));
     }
+    let place = order.iter().map(|&e| stored[e as usize]).collect();
     Ok(Imported {
         name: p.name.clone(),
         locator: ElemLocator::new(&mesh),
@@ -348,7 +350,7 @@ fn p_solution() -> InputParameters {
         .def("rotation1_angle", Ty::Real, 0, "Anticlockwise rotation angle (in degrees) to use for rotation about rotation1_vector.")
         .def("transformation_order", Ty::Multi("rotation0 translation scale rotation1 scale_multiplier"), "translation scale", "The order to perform the operations in.")
         .def("time_transformation", Ty::Str, "t", "Expression to transform from current simulation time to time at which to sample the solution.")
-        .ignored(&["enable_jit", "enable_ad_cache", "enable_auto_optimize", "disable_fpoptimizer", "epsilon"])
+        .ignored(&["enable_jit", "enable_ad_cache", "enable_auto_optimize", "disable_fpoptimizer"]).unported(&["epsilon"])
         .only(&[("evalerror_behavior", "nan")])
 }
 /// Read before all other objects by [`import`]; nothing is left to run.

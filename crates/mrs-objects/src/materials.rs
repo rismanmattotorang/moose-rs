@@ -266,13 +266,7 @@ fn p_parsed() -> InputParameters {
             Ty::Strs,
             "Vector of values for the constants in constant_names (can be an FParser expression)",
         )
-        .ignored(&[
-            "enable_jit",
-            "enable_ad_cache",
-            "enable_auto_optimize",
-            "disable_fpoptimizer",
-            "epsilon",
-        ])
+        .ignored(&["enable_jit", "enable_ad_cache", "enable_auto_optimize", "disable_fpoptimizer"]).unported(&["epsilon"])
         .only(&[("evalerror_behavior", "nan")])
         .opt("tol_names", Ty::Strs, "Vector of variable names to be protected from being 0 or 1 within a tolerance (needed for log(c) and log(1-c) terms)")
         .opt("tol_values", Ty::Reals, "Vector of tolerance values for the variables in tol_names")

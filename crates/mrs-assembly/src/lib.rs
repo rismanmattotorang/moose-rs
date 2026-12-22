@@ -19,7 +19,7 @@ pub use gaps::{GapSource, GapSpec};
 use mrs_ad::Dual;
 use mrs_core::{Error, Result};
 use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
-use mrs_fe::{FeType, QpGeom, Table};
+use mrs_fe::{FeType, QpGeom, Table, positive_rule, rule};
 pub use mrs_fe::{hmax, locate};
 use mrs_linalg::Csr;
 use mrs_mesh::{ElemType, Mesh, Point};
@@ -171,23 +171,34 @@ pub struct Parts {
     pub other: bool,
     /// Lumps the terms that ask for it.
     pub lump: bool,
+    /// Leaves out the sides of the elements and concentrated sources.
+    pub volumes: bool,
 }
 impl Parts {
     pub const ALL: Self = Self {
         time: true,
         other: true,
         lump: false,
+        volumes: false,
     };
     pub const STATIC: Self = Self {
         time: false,
         other: true,
         lump: false,
+        volumes: false,
     };
     pub const TIME: Self = Self {
         time: true,
         other: false,
         lump: false,
+        volumes: false,
     };
+}
+
+/// Contributions of the kernels, by row; see [`Assembler::volumes`].
+pub struct Volumes {
+    pub r: Vec<f64>,
+    pub j: Vec<f64>,
 }
 
 /// Tables of one element type: volume first, then every side.
@@ -349,7 +360,13 @@ impl Assembler {
         aux: DofMap,
         order: usize,
         side_order: usize,
+        negative_weights: bool,
     ) -> Result<Self> {
+        let volume_rule = if negative_weights {
+            rule
+        } else {
+            positive_rule
+        };
         let mut fes: Vec<FeType> = Vec::new();
         let fe_of = dofs
             .vars
@@ -368,7 +385,7 @@ impl Assembler {
         let tables = types
             .into_iter()
             .map(|t| {
-                let mut geo = vec![Table::volume(t, order)];
+                let mut geo = vec![Table::volume_by(t, volume_rule(t, order))];
                 geo.extend((0..t.n_sides()).map(|s| Table::side(t, s, side_order)));
                 let basis = fes
                     .iter()
@@ -838,13 +855,18 @@ impl Assembler {
             .filter(|k| k.ids.contains(&block))
             .collect();
         self.terms::<T, ABS>(ph, st, parts, self.place(e, None), &start, s, &kernels)?;
-        for &(side, id) in &self.sides[e] {
+        let sides = if parts.volumes {
+            &[]
+        } else {
+            &self.sides[e][..]
+        };
+        for &(side, id) in sides {
             let bcs: Vec<&Term> = ph.side_bcs.iter().filter(|b| b.ids.contains(&id)).collect();
             let mut at = self.place(e, Some(side as usize));
             at.boundary = id;
             self.terms::<T, ABS>(ph, st, parts, at, &start, s, &bcs)?;
         }
-        if !self.spots.is_empty() {
+        if !self.spots.is_empty() && !parts.volumes {
             for spot in self.spots.get(&(e as u32)).into_iter().flatten() {
                 let term = [&ph.points[spot.term].term];
                 self.terms::<T, ABS>(ph, st, parts, spot.place(e), &start, s, &term)?;
@@ -1280,6 +1302,88 @@ impl Assembler {
                 "problems with {n} coupled variables need a derivative capacity above 64"
             ))),
         }
+    }
+
+    /// What the kernels alone, and those of scalar variables, give to the rows of the residual
+    /// and to the diagonal of the Jacobian. With `rows`, the absolute values of the entries of
+    /// each element matrix are summed along the rows instead. `weights` are those of the terms
+    /// without a time derivative in the residual and in the matrix.
+    pub fn volumes(
+        &self,
+        ph: &Physics,
+        st: &State,
+        weights: [f64; 2],
+        rows: bool,
+    ) -> Result<Volumes> {
+        match self.dofs.vars.len() {
+            0..=1 => self.volumes_with::<Dual<4>>(ph, st, weights, rows),
+            2 => self.volumes_with::<Dual<8>>(ph, st, weights, rows),
+            3..=4 => self.volumes_with::<Dual<16>>(ph, st, weights, rows),
+            5..=8 => self.volumes_with::<Dual<32>>(ph, st, weights, rows),
+            9..=16 => self.volumes_with::<Dual<64>>(ph, st, weights, rows),
+            n => Err(Error::not_ported(format!(
+                "problems with {n} coupled variables need a derivative capacity above 64"
+            ))),
+        }
+    }
+
+    fn volumes_with<T: Datum>(
+        &self,
+        ph: &Physics,
+        st: &State,
+        weights: [f64; 2],
+        rows: bool,
+    ) -> Result<Volumes> {
+        let zero = || vec![0.0; self.dofs.n_dofs];
+        let mut out = Volumes {
+            r: zero(),
+            j: zero(),
+        };
+        let passes = match weights {
+            [1.0, 1.0] => vec![(Parts::ALL, [1.0; 2])],
+            w => vec![(Parts::TIME, [1.0; 2]), (Parts::STATIC, w)],
+        };
+        let mut s = Scratch::<T>::default();
+        for e in 0..self.mesh.n_elems() {
+            let mut ke: Vec<f64> = Vec::new();
+            for (parts, w) in &passes {
+                let parts = Parts {
+                    volumes: true,
+                    ..*parts
+                };
+                self.element::<T, false>(ph, st, parts, e, &mut s)?;
+                (s.dofs.iter().zip(&s.re)).for_each(|(&d, r)| out.r[d as usize] += w[0] * r);
+                ke.resize(s.ke.len(), 0.0);
+                (ke.iter_mut().zip(&s.ke)).for_each(|(a, b)| *a += w[1] * b);
+            }
+            let n = s.dofs.len();
+            for (i, &d) in s.dofs.iter().enumerate() {
+                let row = &ke[i * n..(i + 1) * n];
+                out.j[d as usize] += match rows {
+                    true => row.iter().map(|v| v.abs()).sum(),
+                    false => row[i],
+                };
+            }
+        }
+        if !ph.scalars.is_empty() {
+            let mut a = self.matrix();
+            for (parts, w) in passes {
+                let mut r = zero();
+                a.val.fill(0.0);
+                self.scalar_kernels::<T, false>(ph, st, parts, &mut r, Some(&mut a));
+                for d in 0..r.len() {
+                    out.r[d] += w[0] * r[d];
+                    let (col, val) = a.row(d);
+                    let own = |(c, v): (&u32, &f64)| match rows {
+                        true => v.abs(),
+                        false if *c as usize == d => *v,
+                        false => 0.0,
+                    };
+                    out.j[d] += w[1] * col.iter().zip(val).map(own).sum::<f64>();
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn jacobian_with<T: Datum, const ABS: bool>(

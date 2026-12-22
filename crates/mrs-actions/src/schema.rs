@@ -148,6 +148,7 @@ pub fn ported_classes() -> Vec<&'static str> {
         .collect();
     v.extend(crate::run::CLASSES);
     v.extend(crate::control::CLASSES);
+    v.extend(crate::chain::CLASSES);
     v.sort_unstable();
     v
 }

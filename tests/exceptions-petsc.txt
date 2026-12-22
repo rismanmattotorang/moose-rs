@@ -9,3 +9,4 @@ time_steppers/timesequence_stepper.general_restart/restart_from_steady | the sol
 time_integrators/scalar.group/scalar | an error of 1.69e-10 is compared to a relative 5.5e-6; it depends on the rounding of matrix-free products
 modules/heat_transfer/gap_heat_transfer_radiation.cylinder | the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 modules/heat_transfer/gap_heat_transfer_radiation.sphere | the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
+geomsearch/3d_penetration_locator.test | compares coordinates that are zero but for rounding, of the size 1e-17, by their ratio

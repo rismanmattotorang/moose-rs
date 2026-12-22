@@ -130,26 +130,36 @@ fn resolve_links(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies the files of other test directories that inputs name by a path with `..`.
+/// Copies the files of other test directories that inputs and specifications name by a path
+/// with `..`.
 fn copy_named(from: &Path, to: &Path) -> Result<()> {
     for e in std::fs::read_dir(from).map_err(|e| io(from, e))?.flatten() {
         let p = e.path();
         if p.is_dir() && !p.is_symlink() {
             copy_named(&p, &to.join(e.file_name()))?;
+        } else if p.extension().is_some_and(|x| x == "i") || e.file_name() == "tests" {
+            copy_from(&p, (from, to), false)?;
         }
-        if p.extension().is_none_or(|x| x != "i") {
+    }
+    Ok(())
+}
+
+/// Copies the files that `file` names. Of a file from elsewhere, also those beside it.
+fn copy_from(file: &Path, (from, to): (&Path, &Path), beside: bool) -> Result<()> {
+    let text = String::from_utf8_lossy(&std::fs::read(file).map_err(|e| io(file, e))?).into_owned();
+    let words = text.split(|c: char| c.is_whitespace() || "'\"=".contains(c));
+    for w in words.filter(|w| w.starts_with("../") || beside && w.contains('.')) {
+        let (source, copy) = (from.join(w), to.join(w));
+        if !source.is_file() || copy.exists() {
             continue;
         }
-        let text = String::from_utf8_lossy(&std::fs::read(&p).map_err(|e| io(&p, e))?).into_owned();
-        let words = text.split(|c: char| c.is_whitespace() || "'\"=".contains(c));
-        for w in words.filter(|w| w.starts_with("../")) {
-            let (source, copy) = (from.join(w), to.join(w));
-            if source.is_file() && !copy.exists() {
-                if let Some(d) = copy.parent() {
-                    std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
-                }
-                std::fs::copy(&source, &copy).map_err(|e| io(&copy, e))?;
-            }
+        let Some((d, near)) = copy.parent().zip(source.parent()) else {
+            continue;
+        };
+        std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
+        std::fs::copy(&source, &copy).map_err(|e| io(&copy, e))?;
+        if source.extension().is_some_and(|x| x == "i") {
+            copy_from(&source, (near, d), true)?;
         }
     }
     Ok(())

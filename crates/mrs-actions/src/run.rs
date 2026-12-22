@@ -49,9 +49,14 @@ pub(crate) const CLASSES: [&str; 28] = [
 pub(crate) struct Run {
     pub executioner: Executioner,
     pub solver: SolverOptions,
-    /// Quadrature order for volumes and for sides, when given.
-    pub quadrature: (Option<usize>, Option<usize>),
-    pub coverage: bool,
+    pub scaling: Option<Scales>,
+    /// Quadrature order for volumes and for sides, when given, and whether weights may be negative.
+    pub quadrature: Quadrature,
+    /// Check that blocks and variables have kernels, on these blocks.
+    pub kernel_check: bool,
+    pub kernel_coverage: Cover,
+    /// Blocks that need a material if any has one.
+    pub material_coverage: Cover,
     /// Check that interface kernels act on their whole boundary.
     pub interfaces: bool,
     /// Check that boundary objects find their variables there: at nodes, on element sides.
@@ -128,22 +133,23 @@ fn solve_params() -> InputParameters {
             1e50,
             "Nonlinear Absolute Divergence Tolerance. A negative value disables this check.",
         )
+        .opt("automatic_scaling", Ty::Bool, "Whether to use automatic scaling for the variables.")
+        .def("compute_scaling_once", Ty::Bools, 1, "Whether the scaling factors should only be computed once at the beginning of the simulation through an extra Jacobian evaluation. If this is set to false, then the scaling factors will be computed during an extra Jacobian evaluation at the beginning of every time step.")
+        .def("off_diagonals_in_auto_scaling", Ty::Bools, 0, "Whether to consider off-diagonals when determining automatic scaling factors.")
+        .def("resid_vs_jac_scaling_param", Ty::Reals, 0, "A parameter that indicates the weighting of the residual vs the Jacobian in determining variable scaling parameters. A value of 1 indicates pure residual-based scaling. A value of 0 indicates pure Jacobian-based scaling")
+        .opt("scaling_group_variables", Ty::Strs, "Name of variables that are grouped together for determining scale factors.")
+        .opt("ignore_variables_for_autoscaling", Ty::Strs, "List of variables that do not participate in autoscaling.")
+        .def("verbose", Ty::Bool, false, "Set to true to print additional information")
         .def("l_tol", Ty::Real, 1e-5, "Linear Relative Tolerance")
         .def("l_max_its", Ty::Uint, 10000, "Max Linear Iterations")
         .def("l_abs_tol", Ty::Real, 1e-50, "Linear Absolute Tolerance")
         .ignored(&[
             // libMesh does not pass it on to PETSc
             "nl_abs_step_tol",
-            "automatic_scaling",
-            "compute_scaling_once",
             "compute_initial_residual_before_preset_bcs",
             "use_pre_SMO_residual",
             "residual_and_jacobian_together",
-            "verbose",
             "snesmf_reuse_base",
-            "scaling_group_variables",
-            "off_diagonals_in_auto_scaling",
-            "resid_vs_jac_scaling_param",
             "contact_line_search_ltol",
             "contact_line_search_allowed_lambda_cuts",
             "outputs",
@@ -160,6 +166,7 @@ fn solve_params() -> InputParameters {
             "nonlinear_convergence",
             "nl_forced_its",
             "skip_exception_check",
+            "auto_preconditioning",
             "reuse_preconditioner",
             "multiapp_fixed_point_convergence",
         ])
@@ -177,6 +184,172 @@ fn smp() -> InputParameters {
         .def("trust_my_coupling", Ty::Bool, false, "Whether to trust my coupling even if the framework wants to be paranoid and create a full coupling matrix, which can happen when using global AD indexing for example.")
 }
 
+/// Parameters of automatic scaling (`FEProblemSolve`).
+pub(crate) struct Scales {
+    once: bool,
+    rows: bool,
+    residual: f64,
+    groups: Vec<Vec<String>>,
+    ignored: Vec<String>,
+    verbose: bool,
+    /// There is no matrix to compute the factors from.
+    pub without_matrix: bool,
+    by: InputParameters,
+}
+impl Scales {
+    fn read(p: &InputParameters) -> Result<Option<Self>> {
+        if !p.is_set("automatic_scaling") || !p.bool("automatic_scaling")? {
+            return Ok(None);
+        }
+        let one = |name: &str| {
+            let of = p.strs(name);
+            match &of[..] {
+                [v] => Ok(mrs_hit::to_bool(v).unwrap_or(v == "1")),
+                _ => Err(p.err(name, "one value is needed, for the only nonlinear system")),
+            }
+        };
+        let residual = match p.reals("resid_vs_jac_scaling_param")?[..] {
+            [v] if (0.0..=1.0).contains(&v) => v,
+            _ => {
+                let text = "Range check failed; expression = '0<=resid_vs_jac_scaling_param<=1'";
+                return Err(p.err("resid_vs_jac_scaling_param", text));
+            }
+        };
+        let words = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let groups: Vec<Vec<String>> = match p.is_set("scaling_group_variables") {
+            true => (p.str("scaling_group_variables")?.split(';'))
+                .map(words)
+                .collect(),
+            false => Vec::new(),
+        };
+        let ignored = p.strs("ignore_variables_for_autoscaling");
+        if groups.iter().flatten().any(|v| ignored.contains(v)) {
+            return Err(p.err(
+                "ignore_variables_for_autoscaling",
+                "Variables cannot be in a scaling grouping and also be ignored",
+            ));
+        }
+        Ok(Some(Self {
+            once: one("compute_scaling_once")?,
+            rows: one("off_diagonals_in_auto_scaling")?,
+            residual,
+            groups,
+            ignored,
+            verbose: p.bool("verbose")?,
+            without_matrix: p.is_set("solve_type") && p.option("solve_type")? == "JFNK",
+            by: p.clone(),
+        }))
+    }
+
+    /// The same with positions; `fields` names the variables with components, or all scalars.
+    pub fn resolve(
+        &self,
+        vars: &[mrs_dof::VarSpec],
+        fields: &[(String, mrs_objects::Field, std::ops::Range<usize>)],
+    ) -> Result<mrs_exec::Scaling> {
+        // the variables in the order of the input, as (name, components)
+        let mut shown = Vec::new();
+        let mut at = 0;
+        while at < vars.len() {
+            let whole = fields.iter().find(|f| f.2.start == at && !f.2.is_empty());
+            let (name, of) = match whole {
+                Some((n, _, of)) => (n.clone(), of.clone()),
+                None => (vars[at].name.clone(), at..at + 1),
+            };
+            at = of.end;
+            shown.push((name, of));
+        }
+        // the components of a vector are one variable of libMesh, those of an array are not
+        let unit = |v: usize| {
+            let whole =
+                (fields.iter()).find(|f| f.1 == mrs_objects::Field::Vector && f.2.contains(&v));
+            whole.map_or(v..v + 1, |f| f.2.clone())
+        };
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for names in &self.groups {
+            let mut group = Vec::new();
+            for n in names {
+                let Some((_, of)) = shown.iter().find(|s| s.0 == *n) else {
+                    return Err(self.by.obj_err(format_args!("'{n}', provided to the 'scaling_group_variables' parameter, does not exist in the nonlinear system.")));
+                };
+                if group.contains(&of.start) || groups.iter().flatten().any(|v| *v == of.start) {
+                    return Err(self.by.obj_err(format_args!(
+                        "Variable {n} is contained in multiple scaling grouplings"
+                    )));
+                }
+                group.extend(unit(of.start));
+            }
+            groups.push(group);
+        }
+        for v in 0..vars.len() {
+            let ignored = (shown.iter()).any(|(n, of)| of.contains(&v) && self.ignored.contains(n));
+            if !ignored && !groups.iter().flatten().any(|g| *g == v) {
+                groups.push(unit(v).collect());
+            }
+        }
+        shown.sort_by_key(|s| vars[s.1.start].fe.is_scalar());
+        if !self.verbose {
+            shown.clear();
+        }
+        Ok(mrs_exec::Scaling {
+            groups,
+            residual: self.residual,
+            rows: self.rows,
+            once: self.once,
+            shown,
+            done: false,
+        })
+    }
+}
+
+/// Blocks on which a check applies (`CoverageCheckMode`).
+#[derive(Default)]
+pub(crate) enum Cover {
+    #[default]
+    All,
+    None,
+    Except(InputParameters, &'static str),
+    Only(InputParameters, &'static str),
+}
+impl Cover {
+    fn read(p: &InputParameters, what: &str) -> Result<Self> {
+        let (check, list) = match what {
+            "kernel" => ("kernel_coverage_check", "kernel_coverage_block_list"),
+            _ => ("material_coverage_check", "material_coverage_block_list"),
+        };
+        let mode = p.option(check)?;
+        let names = p.strs(list);
+        let none = ["FALSE", "OFF"].contains(&&*mode);
+        if !none && names.len() > 1 && names.iter().any(|n| n == mrs_mesh::ANY) {
+            return Err(p.err(check, format_args!("The list of blocks used for {check} cannot contain 'ANY_BLOCK_ID' along with other blocks. ")));
+        }
+        Ok(match &*mode {
+            _ if none => Self::None,
+            "SKIP_LIST" => Self::Except(p.clone(), list),
+            "ONLY_LIST" => Self::Only(p.clone(), list),
+            _ => Self::All,
+        })
+    }
+    pub fn blocks(&self, mesh: &mrs_mesh::Mesh) -> Result<Vec<i32>> {
+        let mut all = mesh.blocks();
+        let (p, list, only) = match self {
+            Self::All => return Ok(all),
+            Self::None => return Ok(Vec::new()),
+            Self::Except(p, l) => (p, l, false),
+            Self::Only(p, l) => (p, l, true),
+        };
+        let mut ids = Vec::new();
+        for n in p.strs(list) {
+            let id = mesh.block_id(&n).filter(|b| all.contains(b));
+            ids.push(id.ok_or_else(|| {
+                p.err(list, format_args!("Subdomain \"{n}\" not found in mesh."))
+            })?);
+        }
+        all.retain(|b| ids.contains(b) == only);
+        Ok(all)
+    }
+}
+
 fn problem() -> InputParameters {
     InputParameters::new()
         .def(
@@ -187,10 +360,12 @@ fn problem() -> InputParameters {
         )
         .def(
             "kernel_coverage_check",
-            Ty::Str,
-            "true",
-            "Whether to check that blocks and variables have kernels",
+            Ty::Enum("FALSE TRUE OFF ON SKIP_LIST ONLY_LIST"),
+            "TRUE",
+            "Controls, if and how a kernel subdomain coverage check is performed.",
         )
+        .opt("kernel_coverage_block_list", Ty::Strs, "List of subdomains for kernel coverage check.")
+        .opt("material_coverage_block_list", Ty::Strs, "List of subdomains for material coverage check.")
         .def(
             "interface_kernel_integrity_check",
             Ty::Bool,
@@ -255,6 +430,11 @@ fn problem() -> InputParameters {
             "verbose_multiapps",
             "verbose_restore",
             "immediately_print_invalid_solution",
+            "identify_variable_groups_in_nl",
+            "restore_original_nonzero_pattern",
+            "num_concurrent_multiapps",
+            "parallel_barrier_messaging",
+            "fv_face_integrity_check",
         ])
         .unported(&[
             "extra_tag_vectors",
@@ -451,7 +631,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         "Transient" => transient_params(),
         c => return Err(unknown_object(c, "Executioner", &node.loc)),
     };
-    let p = r.block(p, node, "Executioner")?;
+    let p = r.block_of(&class, p, node, "Executioner")?;
     let mut solver = SolverOptions {
         nl_rel_tol: p.real("nl_rel_tol")?,
         nl_max_funcs: p.uint("nl_max_funcs")?,
@@ -465,11 +645,12 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
         l_abs_tol: p.real("l_abs_tol")?,
         ..SolverOptions::default()
     };
+    let scaling = Scales::read(&p)?;
     petsc_block(&p, &mut solver)?;
     let mut by_petsc = ByPetsc::default();
     by_petsc.block(&p)?;
 
-    let mut quadrature = (None, None);
+    let mut quadrature = (None, None, true);
     let (mut stepper, mut scheme) = (None, None);
     for s in r.active(node)? {
         let path = format!("Executioner/{}", s.name());
@@ -626,7 +807,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             by_petsc.preconditioner(&p)?;
         }
     }
-    let mut coverage = true;
+    let mut kernel_check = true;
+    let mut kernel_coverage = Cover::default();
+    let mut material_coverage = Cover::default();
     let mut interfaces = true;
     let mut boundary_variables = [true; 2];
     let mut side_properties = true;
@@ -638,7 +821,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             return Err(unknown_object(&t, "Problem", &b.loc));
         }
         let p = problem();
-        let p = r.block(p, b, "Problem")?;
+        let p = r.block_of("FEProblem", p, b, "Problem")?;
         solver.solve = p.bool("solve")?;
         check_aux_state = p.bool("check_uo_aux_state")?;
         interfaces = p.bool("interface_kernel_integrity_check")?;
@@ -647,16 +830,9 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
             p.bool("boundary_restricted_elem_integrity_check")?,
         ];
         side_properties = p.bool("side_uo_interface_mat_prop_integrity_check")?;
-        coverage = match p.option("kernel_coverage_check")?.as_str() {
-            "TRUE" | "ON" | "YES" => solver.solve,
-            "FALSE" | "OFF" | "NO" | "SKIP_LIST" => false,
-            v => {
-                return Err(p.err(
-                    "kernel_coverage_check",
-                    format_args!("invalid option '{v}'"),
-                ));
-            }
-        };
+        kernel_check = !p.bool("skip_nl_system_check")?;
+        kernel_coverage = Cover::read(&p, "kernel")?;
+        material_coverage = Cover::read(&p, "material")?;
     }
     if options.petsc.iter().any(|(n, _)| n == "-mat_type") {
         return Err(Error::input(
@@ -665,15 +841,6 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
     }
     apply_petsc(&options.petsc, &mut solver)?;
     if options.by_petsc {
-        let scaled = r
-            .root
-            .find("Executioner")
-            .and_then(|e| e.str("automatic_scaling"));
-        if scaled.is_some_and(|v| mrs_hit::to_bool(&v) == Some(true)) {
-            return Err(Error::not_ported(
-                "automatic scaling is not ported yet for the solver of PETSc",
-            ));
-        }
         // objects with automatic differentiation contribute to all columns
         if let Some(l @ ("contact" | "project")) = by_petsc.line_search.as_deref() {
             return Err(Error::not_ported(format!(
@@ -688,8 +855,11 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &Env) -> Result<Run> {
     Ok(Run {
         executioner,
         solver,
+        scaling,
         quadrature,
-        coverage,
+        kernel_check,
+        kernel_coverage,
+        material_coverage,
         interfaces,
         boundary_variables,
         side_properties,
@@ -918,7 +1088,9 @@ fn apply_petsc(options: &[(String, Option<String>)], s: &mut SolverOptions) -> R
     Ok(())
 }
 
-fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<(Option<usize>, Option<usize>)> {
+type Quadrature = (Option<usize>, Option<usize>, bool);
+
+fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<Quadrature> {
     const ORDERS: &str = "AUTO CONSTANT FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH \
          ELEVENTH TWELFTH THIRTEENTH FOURTEENTH FIFTEENTH SIXTEENTH SEVENTEENTH EIGHTTEENTH NINTEENTH TWENTIETH";
     let p = InputParameters::new()
@@ -941,7 +1113,12 @@ fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<(Option<usize>, 
             "AUTO",
             "Order of the quadrature for sides",
         )
-        .ignored(&["allow_negative_qweights"])
+        .def(
+            "allow_negative_qweights",
+            Ty::Bool,
+            true,
+            "Whether or not allow negative quadrature weights",
+        )
         .unported(&["custom_blocks", "custom_orders", "custom_types"]);
     let p = r.block(p, s, path)?;
     let t = p.option("type")?;
@@ -957,7 +1134,11 @@ fn quadrature_block(r: &Reader, s: &Node, path: &str) -> Result<(Option<usize>, 
         Ok(k.checked_sub(1))
     };
     let all = get("order")?;
-    Ok((get("element_order")?.or(all), get("side_order")?.or(all)))
+    Ok((
+        get("element_order")?.or(all),
+        get("side_order")?.or(all),
+        p.bool("allow_negative_qweights")?,
+    ))
 }
 
 fn outputs_params() -> InputParameters {

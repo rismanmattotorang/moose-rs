@@ -39,6 +39,7 @@ pub enum Base {
     DiracKernel,
     Reporter,
     Damper,
+    Constraint,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -62,6 +63,7 @@ impl Base {
             Self::DiracKernel => "DiracKernel",
             Self::Reporter => "Reporter",
             Self::Damper => "Damper",
+            Self::Constraint => "Constraint",
         }
     }
 }
@@ -207,6 +209,8 @@ pub struct Env {
     pub deprecated: Vec<String>,
     /// Dimension of the mesh.
     pub dim: usize,
+    /// Values that chained controls pass on, and whether they are truth values.
+    pub chain: Vec<(String, bool)>,
     /// Values of the real parameters of all objects, by path, if some object asks for them.
     pub numbers: BTreeMap<String, f64>,
     /// Identifiers and names of the blocks.
@@ -789,6 +793,7 @@ pub enum Builder {
     Points(Make<crate::Points>),
     Postprocessor(Make<Postprocessor>),
     Damper(Make<crate::Damper>),
+    Tie(Make<Vec<crate::Tie>>),
 }
 
 /// A ported MOOSE class.
@@ -939,6 +944,10 @@ pub fn common_params(base: Base) -> InputParameters {
             // only lifts a check of the cache that MOOSE keeps, which is not needed here
             .ignored(&["allow_moving_sources"]),
         Base::NodalBc => boundary(residual(p)).only(&[("implicit", "true")]),
+        Base::Constraint => residual(p)
+            .only(&[("implicit", "true")])
+            // how MOOSE narrows its search; the search here gives the same faces
+            .ignored(&["search_method"]),
         Base::ScalarKernel => residual(p).only(&[("implicit", "true")]),
         Base::ScalarIc => p
             .opt(
@@ -1064,6 +1073,7 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::vectors::CLASSES,
         crate::reporters::CLASSES,
         crate::dampers::CLASSES,
+        crate::constraints::CLASSES,
         crate::testapp::CLASSES,
     ]
     .into_iter()

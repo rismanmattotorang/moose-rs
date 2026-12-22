@@ -166,13 +166,26 @@ fn solve(args: &[String]) -> Result<()> {
         ));
     }
     let Some(last) = files.last().cloned() else {
-        return Err(Error::input("no input file given; use -i FILE"));
+        return Err(Error::input(
+            "No input files specified. Add -i <inputfile> to your command line.",
+        ));
     };
+    // with several files, messages name the whole path
+    if files.len() > 1 {
+        for f in &mut files {
+            *f = std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone());
+        }
+    }
     let mut root = mrs_hit::parse_file(&files[0])?;
     for f in &files[1..] {
-        mrs_hit::merge(&mrs_hit::parse_file(f)?, &mut root);
+        let next = mrs_hit::parse_file(f)?;
+        for text in mrs_hit::replaced(&next, &root) {
+            println!("*** Info ***\n{text}\n");
+        }
+        mrs_hit::merge(&next, &mut root);
     }
     mrs_hit::parse_with_overrides(&mut root, &overrides)?;
+    mrs_hit::keep_active(&mut root)?;
     let used = mrs_hit::expand(&mut root)?.used;
     if let Some(to) = mesh_only {
         print!(

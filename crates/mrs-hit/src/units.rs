@@ -2,14 +2,28 @@
 // Derived from MOOSE at the commit in PORTING.toml; see COPYRIGHT for the upstream notice.
 // Ported to Rust by the Gaussian R&D Team. Licensed under LGPL 2.1, see LICENSE.
 
-//! Unit conversion for `${units ...}` (subset of upstream `MooseUnits`).
+//! Unit conversion for `${units ...}`, ported from `MooseUnits`.
 
-/// Scale to SI, additive shift (temperatures), and exponents of m, kg, s, A, K, mol, cd.
+/// Scale to SI, additive shift (temperatures), and exponents of m, kg, s, A, K, pieces, cd.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Unit {
     scale: f64,
     shift: f64,
     dim: [i32; 7],
+}
+impl Unit {
+    /// The product with a power of another unit.
+    fn times(self, u: Unit, e: i32) -> Unit {
+        Unit {
+            scale: match e {
+                1 => self.scale * u.scale,
+                -1 => self.scale / u.scale,
+                e => self.scale * u.scale.powi(e),
+            },
+            shift: 0.0,
+            dim: std::array::from_fn(|i| self.dim[i].saturating_add(u.dim[i].saturating_mul(e))),
+        }
+    }
 }
 
 const ONE: Unit = Unit {
@@ -41,124 +55,171 @@ const PREFIXES: [(&str, f64); 20] = [
     ("y", 1e-24),
 ];
 
-fn base(name: &str) -> Option<Unit> {
-    const Q: f64 = 1.602_176_634e-19;
-    let u = |scale, dim| {
-        Some(Unit {
-            scale,
-            shift: 0.0,
-            dim,
-        })
-    };
-    match name {
-        "m" => u(1.0, [1, 0, 0, 0, 0, 0, 0]),
-        "g" => u(1e-3, [0, 1, 0, 0, 0, 0, 0]),
-        "s" => u(1.0, [0, 0, 1, 0, 0, 0, 0]),
-        "A" => u(1.0, [0, 0, 0, 1, 0, 0, 0]),
-        "K" => u(1.0, [0, 0, 0, 0, 1, 0, 0]),
-        "mol" => u(1.0, [0, 0, 0, 0, 0, 1, 0]),
-        "cd" => u(1.0, [0, 0, 0, 0, 0, 0, 1]),
-        "N" => u(1.0, [1, 1, -2, 0, 0, 0, 0]),
-        "Pa" => u(1.0, [-1, 1, -2, 0, 0, 0, 0]),
-        "J" => u(1.0, [2, 1, -2, 0, 0, 0, 0]),
-        "W" => u(1.0, [2, 1, -3, 0, 0, 0, 0]),
-        "C" => u(1.0, [0, 0, 1, 1, 0, 0, 0]),
-        "V" => u(1.0, [2, 1, -3, -1, 0, 0, 0]),
-        "F" => u(1.0, [-2, -1, 4, 2, 0, 0, 0]),
-        "Ohm" => u(1.0, [2, 1, -3, -2, 0, 0, 0]),
-        "S" => u(1.0, [-2, -1, 3, 2, 0, 0, 0]),
-        "Wb" => u(1.0, [2, 1, -2, -1, 0, 0, 0]),
-        "T" => u(1.0, [0, 1, -2, -1, 0, 0, 0]),
-        "H" => u(1.0, [2, 1, -2, -2, 0, 0, 0]),
-        "Hz" | "Bq" => u(1.0, [0, 0, -1, 0, 0, 0, 0]),
-        "eV" => u(Q, [2, 1, -2, 0, 0, 0, 0]),
-        "l" | "L" => u(1e-3, [3, 0, 0, 0, 0, 0, 0]),
-        "bar" => u(1e5, [-1, 1, -2, 0, 0, 0, 0]),
-        "Ang" => u(1e-10, [1, 0, 0, 0, 0, 0, 0]),
-        "min" => u(60.0, [0, 0, 1, 0, 0, 0, 0]),
-        "h" => u(3600.0, [0, 0, 1, 0, 0, 0, 0]),
-        "day" => u(86400.0, [0, 0, 1, 0, 0, 0, 0]),
-        "atm" => u(101_325.0, [-1, 1, -2, 0, 0, 0, 0]),
-        "Torr" | "mmHg" => u(133.322_368_421_052_63, [-1, 1, -2, 0, 0, 0, 0]),
-        "psi" => u(6_894.757_293_168_361, [-1, 1, -2, 0, 0, 0, 0]),
-        "BTU" => u(1_055.055_852_62, [2, 1, -2, 0, 0, 0, 0]),
-        "cal" => u(4.184, [2, 1, -2, 0, 0, 0, 0]),
-        "in" => u(0.0254, [1, 0, 0, 0, 0, 0, 0]),
-        "ft" => u(0.3048, [1, 0, 0, 0, 0, 0, 0]),
-        "yd" => u(0.9144, [1, 0, 0, 0, 0, 0, 0]),
-        "mile" => u(1609.344, [1, 0, 0, 0, 0, 0, 0]),
-        "lb" => u(0.453_592_37, [0, 1, 0, 0, 0, 0, 0]),
-        "lbf" => u(4.448_221_615_260_5, [1, 1, -2, 0, 0, 0, 0]),
-        "gal" => u(3.785_411_784e-3, [3, 0, 0, 0, 0, 0, 0]),
-        "degC" => Some(Unit {
-            scale: 1.0,
-            shift: 273.15,
-            dim: [0, 0, 0, 0, 1, 0, 0],
-        }),
-        "degF" => Some(Unit {
-            scale: 5.0 / 9.0,
-            shift: 459.67 * 5.0 / 9.0,
-            dim: [0, 0, 0, 0, 1, 0, 0],
-        }),
-        "R" => u(5.0 / 9.0, [0, 0, 0, 0, 1, 0, 0]),
-        "1" | "rad" | "sr" => u(1.0, [0; 7]),
-        _ => None,
-    }
-}
+/// `_unit_table`; the first name that ends a unit wins, and what is before it is the prefix.
+#[rustfmt::skip]
+const UNITS: [(&str, f64, f64, [i32; 7]); 42] = [
+    ("Ohm", 1.0, 0.0, [2, 1, -3, -2, 0, 0, 0]),
+    ("atm", 101.325e3, 0.0, [-1, 1, -2, 0, 0, 0, 0]),
+    ("eV", 1.602_176_634e-19, 0.0, [2, 1, -2, 0, 0, 0, 0]),
+    ("erg", 1e-7, 0.0, [2, 1, -2, 0, 0, 0, 0]),
+    ("degC", 1.0, 273.15, [0, 0, 0, 0, 1, 0, 0]),
+    ("degF", 5.0 / 9.0, 459.67, [0, 0, 0, 0, 1, 0, 0]),
+    ("degR", 5.0 / 9.0, 0.0, [0, 0, 0, 0, 1, 0, 0]),
+    ("Ang", 1e-10, 0.0, [1, 0, 0, 0, 0, 0, 0]),
+    ("m", 1.0, 0.0, [1, 0, 0, 0, 0, 0, 0]),
+    ("g", 0.001, 0.0, [0, 1, 0, 0, 0, 0, 0]),
+    ("s", 1.0, 0.0, [0, 0, 1, 0, 0, 0, 0]),
+    ("A", 1.0, 0.0, [0, 0, 0, 1, 0, 0, 0]),
+    ("K", 1.0, 0.0, [0, 0, 0, 0, 1, 0, 0]),
+    ("mol", 6.022_140_76e23, 0.0, [0, 0, 0, 0, 0, 1, 0]),
+    ("cd", 1.0, 0.0, [0, 0, 0, 0, 0, 0, 1]),
+    ("N", 1.0, 0.0, [1, 1, -2, 0, 0, 0, 0]),
+    ("Pa", 1.0, 0.0, [-1, 1, -2, 0, 0, 0, 0]),
+    ("J", 1.0, 0.0, [2, 1, -2, 0, 0, 0, 0]),
+    ("cal", 4.184, 0.0, [2, 1, -2, 0, 0, 0, 0]),
+    ("W", 1.0, 0.0, [2, 1, -3, 0, 0, 0, 0]),
+    ("C", 1.0, 0.0, [0, 0, 1, 1, 0, 0, 0]),
+    ("V", 1.0, 0.0, [2, 1, -3, -1, 0, 0, 0]),
+    ("F", 1.0, 0.0, [-2, -1, 4, 2, 0, 0, 0]),
+    ("S", 1.0, 0.0, [-2, -1, 3, 2, 0, 0, 0]),
+    ("Wb", 1.0, 0.0, [2, 1, -2, -1, 0, 0, 0]),
+    ("T", 1.0, 0.0, [0, 1, -2, -1, 0, 0, 0]),
+    ("H", 1.0, 0.0, [2, 1, -2, -2, 0, 0, 0]),
+    ("Ba", 0.1, 0.0, [-1, 1, -2, 0, 0, 0, 0]),
+    ("dyn", 1e-5, 0.0, [1, 1, -2, 0, 0, 0, 0]),
+    ("ft", 0.3048, 0.0, [1, 0, 0, 0, 0, 0, 0]),
+    ("in", 25.4e-3, 0.0, [1, 0, 0, 0, 0, 0, 0]),
+    ("lb", 0.453_592_37, 0.0, [0, 1, 0, 0, 0, 0, 0]),
+    ("lbf", 4.448_221_615_260_5, 0.0, [1, 1, -2, 0, 0, 0, 0]),
+    ("psi", 6.894_757e3, 0.0, [-1, 1, -2, 0, 0, 0, 0]),
+    ("BTU", 1055.06, 0.0, [2, 1, -2, 0, 0, 0, 0]),
+    ("bar", 1e5, 0.0, [-1, 1, -2, 0, 0, 0, 0]),
+    ("h", 3600.0, 0.0, [0, 0, 1, 0, 0, 0, 0]),
+    ("day", 86400.0, 0.0, [0, 0, 1, 0, 0, 0, 0]),
+    ("year", 31_557_600.0, 0.0, [0, 0, 1, 0, 0, 0, 0]),
+    ("l", 1e-3, 0.0, [3, 0, 0, 0, 0, 0, 0]),
+    ("u", 1.660_539_066_60e-27, 0.0, [0, 3, 0, 0, 0, 0, 0]),
+    ("at", 1.0, 0.0, [0, 0, 0, 0, 0, 1, 0]),
+];
 
-fn atom(name: &str) -> Option<Unit> {
-    base(name).or_else(|| {
-        PREFIXES.iter().find_map(|(p, f)| {
-            let u = base(name.strip_prefix(p)?)?;
-            (u.shift == 0.0).then_some(Unit {
-                scale: u.scale * f,
-                ..u
-            })
-        })
+/// A number, or a unit with an SI prefix or a number before it.
+fn atom(text: &str) -> Result<Unit, String> {
+    let digits = text.find(|c: char| !(c.is_ascii_digit() || ".-".contains(c)));
+    let whole = text.parse::<f64>().ok().filter(|x| x.is_finite());
+    if let Some(scale) = whole {
+        return Ok(Unit { scale, ..ONE });
+    }
+    let (number, text) = text.split_at(digits.unwrap_or(text.len()));
+    let (number, text) = match number.parse::<f64>() {
+        Ok(x) => (x, text),
+        Err(_) if number.is_empty() => (1.0, text),
+        Err(_) => return Err(format!("Unknown unit '{number}{text}'")),
+    };
+    let Some((name, scale, shift, dim)) = UNITS.iter().find(|u| text.ends_with(u.0)) else {
+        return Err(format!("Unknown unit '{text}'"));
+    };
+    let prefix = &text[..text.len() - name.len()];
+    let factor = match PREFIXES.iter().find(|p| p.0 == prefix) {
+        Some((_, f)) => *f,
+        None if prefix.is_empty() => number,
+        None => return Err(format!("Unknown SI prefix '{prefix}' on unit '{text}'")),
+    };
+    Ok(Unit {
+        scale: scale * factor,
+        shift: shift * factor,
+        dim: *dim,
     })
 }
 
-fn parse(text: &str) -> Result<Unit, String> {
-    let mut out = ONE;
-    let mut sign = 1;
-    let bad = || format!("unable to parse unit '{text}'");
-    let mut rest = text;
-    while !rest.is_empty() {
-        let end = rest.find(['*', '/']).unwrap_or(rest.len());
-        let (name, exp) = match rest[..end].split_once('^') {
-            Some((n, e)) => (n, e.parse::<i32>().map_err(|_| bad())?),
-            None => (&rest[..end], 1),
-        };
-        if exp.abs() > 20 {
-            return Err(bad());
-        }
-        let u = atom(name).ok_or_else(bad)?;
-        let e = sign * exp;
-        if u.shift != 0.0 && text == name {
-            return Ok(u);
-        }
-        out.scale *= u.scale.powi(e);
-        for (o, d) in out.dim.iter_mut().zip(u.dim) {
-            *o += d * e;
-        }
-        if end == rest.len() {
-            break;
-        }
-        sign = if rest.as_bytes()[end] == b'/' { -1 } else { 1 };
-        rest = &rest[end + 1..];
-        if rest.is_empty() {
-            return Err(bad());
+/// Reads products, quotients, powers and parentheses.
+struct Parser<'a> {
+    rest: &'a str,
+    /// Open parentheses.
+    depth: usize,
+}
+impl Parser<'_> {
+    fn next(&mut self) -> Option<char> {
+        self.rest = self.rest.trim_start_matches(' ');
+        self.rest.chars().next()
+    }
+
+    fn product(&mut self) -> Result<Unit, String> {
+        let mut out = self.power()?;
+        loop {
+            let e = match self.next() {
+                Some('*') => 1,
+                Some('/') => -1,
+                _ => return Ok(out),
+            };
+            self.rest = &self.rest[1..];
+            out = out.times(self.power()?, e);
         }
     }
-    Ok(out)
+
+    fn power(&mut self) -> Result<Unit, String> {
+        let mut out = match self.next() {
+            Some('(') if self.depth < 100 => {
+                self.rest = &self.rest[1..];
+                self.depth += 1;
+                let out = self.product()?;
+                self.depth -= 1;
+                if self.next() != Some(')') {
+                    return Err("Unit string contains unmatched parenthesis.".into());
+                }
+                self.rest = &self.rest[1..];
+                out
+            }
+            _ => {
+                let end = (self.rest)
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || ".-".contains(c)))
+                    .unwrap_or(self.rest.len());
+                let (name, rest) = self.rest.split_at(end);
+                if name.is_empty() {
+                    return Err(match rest.chars().next() {
+                        Some(c) => format!("Expected unit but found '{c}'."),
+                        None => "Expected unit but found end of string.".into(),
+                    });
+                }
+                self.rest = rest;
+                atom(name)?
+            }
+        };
+        while self.next() == Some('^') {
+            let rest = &self.rest[1..];
+            let sign = usize::from(rest.starts_with('-'));
+            let end =
+                (rest[sign..].find(|c: char| !c.is_ascii_digit())).map_or(rest.len(), |n| n + sign);
+            let e = rest[..end].parse::<i32>().ok().filter(|e| e.abs() <= 1000);
+            let Some(e) = e else {
+                return Err("Expected a number after '^'.".into());
+            };
+            self.rest = &rest[end..];
+            out = ONE.times(out, e);
+        }
+        Ok(out)
+    }
 }
 
+fn parse(text: &str) -> Result<Unit, String> {
+    let mut p = Parser {
+        rest: text,
+        depth: 0,
+    };
+    let bad = |e: String| format!("unable to parse unit '{text}': {e}");
+    let out = p.product().map_err(bad)?;
+    match p.next() {
+        None => Ok(out),
+        Some(c) => Err(bad(format!("unexpected '{c}'"))),
+    }
+}
+
+/// `MooseUnits::convert`
 pub(crate) fn convert(x: f64, from: &str, to: &str) -> Result<f64, String> {
     let (a, b) = (parse(from)?, parse(to)?);
     if a.dim != b.dim {
         return Err(format!("{from} does not convert to {to}"));
     }
-    Ok((x * a.scale + a.shift - b.shift) / b.scale)
+    Ok(((x + a.shift) * a.scale) / b.scale - b.shift)
 }
 
 #[cfg(test)]
@@ -173,5 +234,12 @@ mod tests {
         assert!((convert(1.0, "W/cm/K", "W/m/K").unwrap() - 100.0).abs() < 1e-10);
         assert!(convert(1.0, "m", "s").is_err());
         assert!(convert(1.0, "bogus", "m").is_err());
+        let q = convert(1.0, "J/mol", "eV/at").unwrap();
+        assert!((q - 1.0364e-5).abs() < 1e-9);
+        assert_eq!(convert(1.0, "psi", "Pa"), Ok(6894.757));
+        assert_eq!(convert(8.0, "m^2*kg/(N*s)^2", "s^2/kg"), Ok(8.0));
+        for wrong in ["", "m*", "(m", "m)", "m^", "^2", "m m", "qm", "m/&"] {
+            assert!(convert(1.0, wrong, "m").is_err(), "{wrong}");
+        }
     }
 }

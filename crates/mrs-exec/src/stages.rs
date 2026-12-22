@@ -236,7 +236,7 @@ impl Problem {
                 )));
             }
         }
-        let mut mass = self.asm.matrix();
+        let mut mass = self.matrix()?;
         let perm = mass.rcm(dofs.n_dofs - dofs.n_local);
         let mass_terms = Parts {
             lump: true,

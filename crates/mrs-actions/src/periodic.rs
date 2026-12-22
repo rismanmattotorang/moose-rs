@@ -41,10 +41,18 @@ pub(crate) fn read(r: &Reader, mesh: &Mesh, vars: &[VarSpec], env: &Env) -> Resu
 }
 
 fn variables(p: &InputParameters, vars: &[VarSpec], env: &Env) -> Result<Vec<usize>> {
-    if !p.is_set("variable") {
-        return Ok((0..vars.len())
+    if p.get("variable").is_none() {
+        let all: Vec<usize> = (0..vars.len())
             .filter(|&v| !vars[v].fe.is_scalar())
-            .collect());
+            .collect();
+        return match all.is_empty() {
+            true => Err(p.obj_err("There are no variables to apply periodic boundaries to")),
+            false => Ok(all),
+        };
+    }
+    if p.strs("variable").is_empty() {
+        let text = "No variables are set to apply periodic boundaries to";
+        return Err(p.err("variable", text));
     }
     let mut out = Vec::new();
     for n in p.strs("variable") {
@@ -162,6 +170,7 @@ fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u3
             step: 0,
             pps: &[],
             held: &[],
+            chain: &[],
             place: [0.0; 3],
             pps_old: &[],
             pps_older: &[],
@@ -203,7 +212,21 @@ fn opposite(mesh: &Mesh, k: usize) -> Option<(i32, i32, f64)> {
             })
             .map(|(&id, _)| id)
     };
-    Some((at(lo)?, at(hi)?, hi - lo))
+    let (a, b) = (at(lo)?, at(hi)?);
+    // the boundaries must lie opposite each other
+    let middle = |id: i32| -> Option<Point> {
+        let nodes = mesh.node_sets.get(&id)?;
+        let mean = |i: usize| {
+            nodes
+                .iter()
+                .map(|&n| mesh.nodes[n as usize][i])
+                .sum::<f64>()
+        };
+        Some(std::array::from_fn(|i| mean(i) / nodes.len() as f64))
+    };
+    let (x, y) = (middle(a)?, middle(b)?);
+    let apart = |i: usize| i != k && (x[i] - y[i]).abs() > 1e-6 * (hi - lo);
+    (!(0..3).any(apart)).then_some((a, b, hi - lo))
 }
 
 /// Pairs each node of boundary `a` with the node of `b` at its image.

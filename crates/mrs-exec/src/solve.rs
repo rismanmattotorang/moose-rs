@@ -183,6 +183,7 @@ impl Problem {
         self.update_aux_dot(sys);
         let st = self.fields.state();
         let lump = self.options.lump;
+        let whole = sys.weight == 1.0 && !(self.moves_residuals() && st.dudot != 0.0);
         let old = |r: &mut [f64]| {
             if let Some(o) = &sys.fixed {
                 r.iter_mut().zip(o).for_each(|(r, o)| *r += o);
@@ -190,12 +191,14 @@ impl Problem {
         };
         match j {
             Some(j) => {
-                if sys.weight == 1.0 {
+                if whole {
                     let all = Parts { lump, ..Parts::ALL };
                     self.asm.jacobian(&self.physics, &st, all, r, j)?;
+                    self.tie(r, Some(j), false)?;
                 } else {
-                    let (mut p, mut k) = (vec![0.0; r.len()], self.asm.matrix());
+                    let (mut p, mut k) = (vec![0.0; r.len()], self.matrix()?);
                     (self.asm).jacobian(&self.physics, &st, Parts::STATIC, &mut p, &mut k)?;
+                    self.tie(&mut p, Some(&mut k), false)?;
                     let time = Parts {
                         lump,
                         ..Parts::TIME
@@ -211,11 +214,13 @@ impl Problem {
                 self.asm.nodal_bcs(&self.physics, &st, r, Some(j));
             }
             None => {
-                if sys.weight == 1.0 {
+                if whole {
                     self.asm.residual(&self.physics, &st, Parts::ALL, r)?;
+                    self.tie(r, None, false)?;
                 } else {
                     let mut p = vec![0.0; r.len()];
                     (self.asm).residual(&self.physics, &st, Parts::STATIC, &mut p)?;
+                    self.tie(&mut p, None, false)?;
                     self.asm.residual(&self.physics, &st, Parts::TIME, r)?;
                     r.iter_mut().zip(&p).for_each(|(r, p)| *r += sys.weight * p);
                 }
@@ -286,7 +291,8 @@ impl Problem {
             }
         }
         self.preset();
-        let mut jac = self.asm.matrix();
+        self.scale_automatically(sys)?;
+        let mut jac = self.matrix()?;
         let (mut r, mut trial) = (vec![0.0; n], vec![0.0; n]);
         if opt.repeat_assembly > 0 {
             for _ in 0..opt.repeat_assembly {
@@ -479,8 +485,9 @@ impl Problem {
     fn dump(&self, file: &std::path::Path, r: &[f64], jac: &Csr) -> Result<()> {
         use std::fmt::Write;
         let st = self.fields.state();
-        let (mut sr, mut sj) = (vec![0.0; r.len()], self.asm.matrix());
+        let (mut sr, mut sj) = (vec![0.0; r.len()], self.matrix()?);
         self.asm.scales(&self.physics, &st, &mut sr, &mut sj)?;
+        self.tie(&mut sr, Some(&mut sj), true)?;
         self.add_lumped(&mut sr, Some(&mut sj), true);
         self.scale_rows(&mut sr, Some(&mut sj));
         // rows of nodal conditions hold a difference of field values
