@@ -196,6 +196,34 @@ impl Image {
     }
 }
 
+impl Image {
+    /// Values along the line between two pixels, as they are seen: on the surface, or on the cut
+    /// if the body is cut. Distances are lengths in the plane of the picture; a value is not a
+    /// number where the line leaves the body.
+    pub fn along(
+        &self,
+        scene: &Scene,
+        camera: &Camera,
+        from: [f32; 2],
+        to: [f32; 2],
+    ) -> Vec<[f64; 2]> {
+        let d = [to[0] - from[0], to[1] - from[1]];
+        let pixels = d[0].hypot(d[1]);
+        if !pixels.is_finite() {
+            return Vec::new();
+        }
+        let n = (pixels.ceil() as usize).clamp(1, LIMIT);
+        let length = f64::from(pixels) * 2.0 * f64::from(camera.half_height) / self.height as f64;
+        let point = |i: usize| {
+            let t = i as f32 / n as f32;
+            let p = self.pick(scene, camera, from[0] + t * d[0], from[1] + t * d[1]);
+            let v = p.and_then(|p| p.value).unwrap_or(f64::NAN);
+            [length * i as f64 / n as f64, v]
+        };
+        (0..=n).map(point).collect()
+    }
+}
+
 /// Draws a scene.
 pub fn render(scene: &Scene, camera: &Camera, style: &Style, width: usize, height: usize) -> Image {
     let mut img = Image::new(width, height, style.background);

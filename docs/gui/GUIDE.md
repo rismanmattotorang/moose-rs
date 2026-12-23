@@ -31,9 +31,9 @@ The server is for one user on this machine. From another one, use `ssh -L 8765:1
 | Middle: **Settings** | The parameters of the selected block: those that are set and those that are required; *All* shows the others. The star puts a parameter into the form, the flask into a study, the arrow back to its default |
 | Middle: **Text** | The input as it is in the file. Settings and text always agree |
 | Middle: **Form** | The parameters with a star, for people who only use the model. *App view* hides the rest |
-| Right: **Graphics** | Mesh and fields. Left button turns (in the plane it shifts), right button or shift shifts, the wheel zooms, a click shows the value; in an element variable it also adds its history to the curves |
+| Right: **Graphics** | Mesh and fields. Left button turns (in the plane it shifts), right button or shift shifts, the wheel zooms, a click shows the value; in an element variable it also adds its history to the curves. The ruler draws a line across the picture and plots the values along it, on the surface or on the cut. In solids, lines of equal value lie on the surface and on the cut; surfaces of equal value replace the skin |
 | Right: **Curves** | Postprocessors and vector postprocessors of all files opened |
-| Right: **Study** | Values such as `1 2 5`, `0:1:11` (eleven values from 0 to 1) or `1:1000:4 log` for each parameter |
+| Right: **Study** | Values such as `1 2 5`, `0:1:11` (eleven values from 0 to 1) or `1:1000:4 log` for each parameter; it starts with the present value and a fifth to both sides |
 | Right: **Versions** | States of the input that were kept, and what changed since |
 | Below | Messages with proposals, the log of the solver, residuals while it solves |
 
@@ -55,3 +55,14 @@ The server is for one user on this machine. From another one, use `ssh -L 8765:1
 
 Beside your input: the results of the solver, and `name.form.json` if you made a form. In
 `.moose-rs` of the folder: versions, the runs of studies, and the log of what was changed.
+
+## Driving the window from a script
+
+For tests and pictures, the feature `driver` lets a program send clicks and keys to the real window
+in the background. It is not in normal builds.
+
+```bash
+printf 'wait 1000\nclick id:run\nwait 5000\nscreenshot result.png\n' |
+  GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1440x900 \
+  cargo run -p mrs-gui --features driver -- ../examples/heat_block.i
+```

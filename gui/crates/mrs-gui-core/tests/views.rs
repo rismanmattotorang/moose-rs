@@ -137,10 +137,35 @@ fn surface_cuts_and_level_surfaces_have_the_right_area() {
         }
     }
     let s = r.scene(&Request {
-        contours: 2,
+        surfaces: 2,
         ..ask("x")
     });
-    assert!((area(&s) - 8.0).abs() < 1e-4, "{}", area(&s));
+    // two squares without the skin, and the box around them
+    assert!((area(&s) - 2.0).abs() < 1e-4, "{}", area(&s));
+    assert_eq!(s.edges.len(), 12);
+    // each line runs around the four sides of the cube
+    let length = |s: &Scene| -> f32 {
+        let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>();
+        let ends = |l: &[u32; 2]| far(s.points[l[0] as usize], s.points[l[1] as usize]).sqrt();
+        s.contours.iter().map(ends).sum()
+    };
+    let lines = Request {
+        contours: 2,
+        ..ask("x")
+    };
+    let s = r.scene(&lines);
+    assert!((area(&s) - 6.0).abs() < 1e-4, "{}", area(&s));
+    assert!((length(&s) - 8.0).abs() < 1e-3, "{}", length(&s));
+    // on a cut they run around the part that stays
+    let s = r.scene(&Request {
+        clip: Some(Clip {
+            axis: 1,
+            at: 0.4,
+            flip: false,
+        }),
+        ..lines
+    });
+    assert!((length(&s) - 2.0 * 2.8).abs() < 1e-3, "{}", length(&s));
 }
 
 #[test]
@@ -230,6 +255,18 @@ fn drawing_covers_the_solid_and_picks_the_right_point() {
     assert_eq!(img.pick(&s, &c, 1.0, 1.0), None);
     assert_eq!(img.pick(&s, &c, -5.0, 1e9), None);
     assert!(img.to_png().starts_with(b"\x89PNG"));
+
+    // the value is x, so along a level line it grows like the distance, and it ends at the sides
+    let line = img.along(&s, &c, [10.0, 100.0], [290.0, 100.0]);
+    let inside: Vec<_> = line.iter().filter(|p| p[1].is_finite()).collect();
+    assert!(line[0][1].is_nan() && line[line.len() - 1][1].is_nan());
+    let (a, b) = (inside[0], inside[inside.len() - 1]);
+    assert!(a[1] < 0.01 && b[1] > 0.99, "{a:?} {b:?}");
+    for p in &inside {
+        assert!(((p[1] - a[1]) - (p[0] - a[0])).abs() < 0.01, "{p:?}");
+    }
+    assert_eq!(img.along(&s, &c, [5.0, 5.0], [5.0, 5.0]).len(), 2);
+    assert!(img.along(&s, &c, [f32::NAN, 5.0], [5.0, 5.0]).is_empty());
 }
 
 #[test]

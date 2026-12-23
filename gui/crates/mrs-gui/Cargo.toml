@@ -19,6 +19,10 @@ crate-type = ["cdylib", "rlib"]
 name = "moose-rs-gui"
 path = "src/main.rs"
 
+[features]
+# lets a script drive the window and take pictures, in debug builds; see docs/gui/GUIDE.md
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 mrs-gui-core.workspace = true
 gpui-kit.workspace = true

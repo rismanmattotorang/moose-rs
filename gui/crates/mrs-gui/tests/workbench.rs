@@ -9,7 +9,10 @@ extern crate gpui_kit as gpui;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, TestAppContext, Window, component,
+    point, px, size,
+};
 use mrs_gui::backend::Local;
 use mrs_gui::work::{self, Bottom, Main, Middle, Purpose, Workbench};
 use mrs_gui_core::protocol::State;
@@ -83,10 +86,9 @@ impl Bench<'_> {
         self.cx.update(|cx| f(v.read(cx), cx))
     }
     fn press(&mut self, key: &str) {
-        self.window(|w, cx| {
-            w.render_frame(cx);
-            w.press(key, cx);
-        });
+        // a frame of its own, as on a screen, so that a lost focus is noticed before the key
+        self.window(|w, cx| w.render_frame(cx));
+        self.window(|w, cx| w.press(key, cx));
     }
     fn write(&mut self, text: &str) {
         self.window(|w, cx| {
@@ -115,10 +117,8 @@ impl Bench<'_> {
     }
 }
 
-#[cfg(target_os = "macos")]
-const MAIN: &str = "cmd";
-#[cfg(not(target_os = "macos"))]
-const MAIN: &str = "ctrl";
+/// The main key of the system, as GPUI names it.
+const MAIN: &str = "secondary";
 
 fn key(k: &str) -> String {
     format!("{MAIN}-{k}")
@@ -148,7 +148,7 @@ fn editing_settings_changes_the_text(cx: &mut TestAppContext) {
     b.window(|w, cx| {
         field.update(cx, |f, cx| {
             f.focus(w, cx);
-            f.select_all(&Default::default(), w, cx);
+            f.select_all(w, cx);
         })
     });
     b.write("12");
@@ -157,7 +157,7 @@ fn editing_settings_changes_the_text(cx: &mut TestAppContext) {
     // the text page shows the same
     assert_eq!(
         b.see(|b, cx| b.editor.read(cx).value().to_string()),
-        b.see(|b, _| b.doc.text().into())
+        b.text()
     );
 
     b.act(|b, w, cx| b.undo(true, w, cx));
@@ -242,6 +242,7 @@ fn the_palette_finds_commands(cx: &mut TestAppContext) {
         dark
     );
     b.press(&key("k"));
+    assert!(b.see(|b, _| b.overlay.is_some()));
     b.press("escape");
     assert!(b.see(|b, _| b.overlay.is_none()));
     // without a solver a run says what is missing, and the window goes on
@@ -287,6 +288,39 @@ fn a_model_is_solved_and_shown(cx: &mut TestAppContext) {
     });
     let triangles = b.see(|b, cx| b.stage.read(cx).scene.triangles.len());
     assert_eq!(triangles, 4 * 10 * 20);
+    // a line across the picture gives the temperature along it
+    b.window(|w, cx| w.render_frame(cx));
+    b.click("stage-line");
+    let area = b.window(|w, cx| {
+        w.render_frame(cx);
+        w.find("stage").bounds()
+    });
+    assert!(b.see(|b, cx| b.stage.read(cx).ruler));
+    let y = area.center().y;
+    b.window(|w, cx| {
+        w.drag(
+            point(area.left() + px(20.), y),
+            point(area.right() - px(20.), y),
+            cx,
+        )
+    });
+    let line = b.see(|b, _| b.line.clone()).unwrap_or_else(|| {
+        let what = b.see(|b, cx| {
+            let s = b.stage.read(cx);
+            (s.ruler, s.request.clone(), s.contents.variables.clone())
+        });
+        panic!("no line plot in {area:?}: {what:?}")
+    });
+    assert!(line.name.starts_with("T at time"), "{}", line.name);
+    let first = line.points.iter().find(|p| p[1].is_finite()).unwrap();
+    assert!(
+        (first[1] - 300.).abs() < 1.,
+        "the left side is held at 300 K: {first:?}"
+    );
+    b.act(|b, _, cx| {
+        b.line = None;
+        b.plot(cx);
+    });
     let t = b.see(|b, _| b.tables.values().next().unwrap().clone());
     assert_eq!(t.rows(), 31);
     assert!(b.see(|b, _| !b.curve_chart().series.is_empty()));

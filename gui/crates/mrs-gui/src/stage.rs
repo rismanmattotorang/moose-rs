@@ -5,11 +5,13 @@
 
 use crate::backend::Backend;
 use crate::plot::{draw_line, hue, write};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mrs_gui_core::camera::{Camera, View};
 use mrs_gui_core::chart::label;
@@ -26,6 +28,11 @@ use std::time::Duration;
 pub enum StageEvent {
     /// The history of a variable at a picked place.
     History {
+        name: String,
+        points: Vec<[f64; 2]>,
+    },
+    /// Values along a line that the user drew.
+    Line {
         name: String,
         points: Vec<[f64; 2]>,
     },
@@ -54,6 +61,9 @@ pub struct Stage {
     /// Last place of the pointer while a button is down, and whether it moved.
     drag: Option<(Point<Pixels>, bool)>,
     pub picked: Option<Picked>,
+    /// A drag draws a line for a plot instead of moving the view.
+    pub ruler: bool,
+    line: Option<[Point<Pixels>; 2]>,
     time: Entity<SliderState>,
     cut: Entity<SliderState>,
     _events: Vec<Subscription>,
@@ -106,6 +116,8 @@ impl Stage {
             drawn: None,
             drawn_size: (0, 0),
             bounds: Rc::default(),
+            ruler: false,
+            line: None,
             dirty: true,
             asking: false,
             again: false,
@@ -283,6 +295,8 @@ impl Stage {
     }
 
     pub fn redraw(&mut self, cx: &mut Context<Self>) {
+        // it belongs to the picture that is replaced
+        self.line = None;
         self.dirty = true;
         cx.notify();
     }
@@ -367,6 +381,33 @@ impl Stage {
         .detach();
     }
 
+    /// Reads the values along the line that was drawn.
+    pub fn read_line(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (Some(line), Some(d)) = (self.line, &self.drawn) else {
+            return;
+        };
+        let (o, s) = (self.bounds.get().origin, window.scale_factor());
+        let at = |p: Point<Pixels>| [f32::from(p.x - o.x) * s, f32::from(p.y - o.y) * s];
+        let points = d.along(&self.scene, &self.camera, at(line[0]), at(line[1]));
+        let Some(mut name) = self.request.variable.clone() else {
+            let m = "Choose a variable before drawing a line".to_string();
+            cx.emit(StageEvent::Problem(m));
+            return;
+        };
+        if !points.iter().any(|p| p[1].is_finite()) {
+            cx.emit(StageEvent::Problem(
+                "The line does not meet the body".into(),
+            ));
+            return;
+        }
+        if let Some(t) = self.contents.times.get(self.request.step) {
+            name += &format!(" at time {}", label(*t));
+        }
+        self.ruler = false;
+        cx.emit(StageEvent::Line { name, points });
+        cx.notify();
+    }
+
     /// Draws the scene if something changed.
     fn draw(&mut self, window: &mut Window) {
         let b = self.bounds.get().size;
@@ -380,7 +421,7 @@ impl Stage {
         }
         let drawn = render(&self.scene, &self.camera, &self.style, w, h);
         let mut bgra = drawn.pixels.clone();
-        bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        (bgra.as_chunks_mut::<4>().0.iter_mut()).for_each(|p| p.swap(0, 2));
         let old = image::RgbaImage::from_raw(w as u32, h as u32, bgra).and_then(|i| {
             let new = Arc::new(RenderImage::new(vec![image::Frame::new(i)]));
             self.image.replace(new)
@@ -432,7 +473,7 @@ impl Stage {
                 })
         };
         let colours = {
-            let (me, now) = (me.clone(), self.style.scale.clone());
+            let (me, now) = (me.clone(), self.style.scale);
             let all = self.all_times;
             small("stage-colours")
                 .icon(IconName::Palette)
@@ -449,7 +490,7 @@ impl Stage {
                         }));
                     }
                     menu = menu.separator();
-                    let mut switch = |text: &'static str, on: bool, f: fn(&mut Stage)| {
+                    let switch = |text: &'static str, on: bool, f: fn(&mut Stage)| {
                         let me = me.clone();
                         let item = PopupMenuItem::new(text).checked(on);
                         item.on_click(move |_, _, cx| {
@@ -584,10 +625,33 @@ impl Stage {
                 small("stage-contours")
                     .icon(IconName::Spline)
                     .selected(contours > 0)
-                    .tooltip("Contours")
+                    .tooltip("Lines of equal value")
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.request.contours = if s.request.contours > 0 { 0 } else { 10 };
                         s.fetch(window, cx);
+                    })),
+            )
+            .when(self.contents.dim == 3, |d| {
+                d.child(
+                    small("stage-surfaces")
+                        .icon(IconName::Blend)
+                        .selected(self.request.surfaces > 0)
+                        .tooltip("Surfaces of equal value")
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            s.request.surfaces = if s.request.surfaces > 0 { 0 } else { 6 };
+                            s.fetch(window, cx);
+                        })),
+                )
+            })
+            .child(
+                small("stage-line")
+                    .icon(IconName::Ruler)
+                    .selected(self.ruler)
+                    .tooltip("Line plot: draw a line across the picture")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.ruler = !s.ruler;
+                        s.line = None;
+                        cx.notify();
                     })),
             )
             .child(cuts)
@@ -668,14 +732,14 @@ impl Stage {
                             s.go_to(s.request.step + 1, window, cx);
                         })),
                 )
-                .child(Slider::new(&self.time).flex_1())
+                .child(Slider::new(&self.time).flex_1().mr_2())
                 .child(format!("time {} · {} of {n}", label(now), step + 1))
         })
     }
 
     fn legend(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let name = self.request.variable.clone()?;
-        let s = self.style.scale.clone();
+        let s = self.style.scale;
         if !s.min.is_finite() || !s.max.is_finite() || self.scene.triangles.is_empty() {
             return None;
         }
@@ -688,19 +752,17 @@ impl Stage {
         let theme = cx.theme();
         Some(
             div()
-                .absolute()
-                .right_3()
-                .top_3()
-                .p_2()
-                .rounded(theme.radius)
-                .bg(theme.background.opacity(0.85))
-                .border_1()
-                .border_color(theme.border)
                 .text_xs()
+                .text_color(theme.foreground)
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(name),
+                )
                 .child(
                     div()
                         .flex()
@@ -720,6 +782,7 @@ impl Render for Stage {
         let muted = theme.muted_foreground;
         let (image, bounds, axes) = (self.image.clone(), self.bounds.clone(), self.camera.axes);
         let line = hue(self.style.line);
+        let ruler = self.line.map(|l| (l, hue([214, 60, 60])));
         let me = cx.weak_entity();
         let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
             if bounds.replace(b).size != b.size {
@@ -735,6 +798,9 @@ impl Render for Stage {
             if let Some(i) = image {
                 // a picture that the renderer refuses is not shown
                 let _ = window.paint_image(b, b, Corners::default(), i, 0, false);
+            }
+            if let Some(([from, to], c)) = ruler {
+                draw_line(from, to, 2., c, window);
             }
             // directions of the axes
             let o = b.origin + point(px(38.), b.size.height - px(38.));
@@ -788,13 +854,25 @@ impl Render for Stage {
             .child(
                 div()
                     .id("stage")
+                    .role(Role::Image)
+                    .aria_label("Graphics")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
                     .bg(hue(self.style.background))
-                    .child(canvas(|_, _, _| (), paint).size_full())
-                    .children(self.legend(cx))
+                    .flex()
+                    .child(canvas(|_, _, _| (), paint).h_full().flex_1().min_w_0())
+                    // the place of the legend is always kept, so that the view does not jump
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(92.))
+                            .pt_3()
+                            .pr_2()
+                            .children(self.legend(cx)),
+                    )
                     .when(empty, |d| {
                         d.child(
                             div()
@@ -823,6 +901,7 @@ impl Render for Stage {
                         MouseButton::Left,
                         cx.listener(|s, e: &MouseDownEvent, _, _| {
                             s.drag = Some((e.position, false));
+                            s.line = s.ruler.then_some([e.position; 2]);
                         }),
                     )
                     .on_mouse_down(
@@ -845,6 +924,11 @@ impl Render for Stage {
                             return;
                         }
                         s.drag = Some((e.position, true));
+                        if let (true, Some(l)) = (s.ruler, &mut s.line) {
+                            l[1] = e.position;
+                            cx.notify();
+                            return;
+                        }
                         let h = f32::from(s.bounds.get().size.height).max(1.);
                         if button == MouseButton::Left && !e.modifiers.shift && s.contents.dim == 3
                         {
@@ -856,17 +940,17 @@ impl Render for Stage {
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|s, e: &MouseUpEvent, window, cx| {
-                            if let Some((_, false)) = s.drag.take() {
-                                s.pick(e.position, window, cx);
-                            }
+                        cx.listener(|s, e: &MouseUpEvent, window, cx| match s.drag.take() {
+                            Some((_, false)) => s.pick(e.position, window, cx),
+                            Some(_) if s.ruler => s.read_line(window, cx),
+                            _ => {}
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(|s, _: &MouseUpEvent, _, _| s.drag = None),
                     )
-                    .on_scroll_wheel(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                    .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                         let d = f32::from(e.delta.pixel_delta(px(20.)).y);
                         s.zoom_at((-d * 0.004).exp(), e.position, cx);
                     }))

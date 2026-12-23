@@ -202,8 +202,8 @@ impl Chart {
             area: [
                 64.0,
                 10.0,
-                (width - 14.0).max(65.0),
-                (height - 26.0).max(11.0),
+                (width - 22.0).max(65.0),
+                (height - 38.0).max(11.0),
             ],
             log_y: self.log_y,
             ..Plot::default()
@@ -214,7 +214,10 @@ impl Chart {
         (p.x_range, p.y_range) = (x, y);
         let across = (p.area[2] - p.area[0]) as usize;
         let down = p.area[3] - p.area[1];
+        // numbers that count something get no fractions
+        let whole = (self.series.iter().flat_map(|s| &s.points)).all(|q| q[0].fract() == 0.0);
         p.x_ticks = (ticks(x.0, x.1, (across / 90).max(2)).into_iter())
+            .filter(|v| !whole || v.fract() == 0.0)
             .map(|v| Tick {
                 at: p.x(v),
                 label: label(v),
@@ -255,7 +258,8 @@ impl Chart {
         (self.series.iter().enumerate())
             .filter_map(|(i, s)| {
                 let d = |p: &&[f64; 2]| (p[0] - v).abs();
-                let best = s.points.iter().min_by(|a, b| d(a).total_cmp(&d(b)))?;
+                let known = s.points.iter().filter(|p| p[1].is_finite());
+                let best = known.min_by(|a, b| d(a).total_cmp(&d(b)))?;
                 Some((i, *best))
             })
             .collect()

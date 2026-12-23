@@ -6,11 +6,13 @@
 use crate::backend::{Backend, Reply};
 use crate::plot::ChartView;
 use crate::stage::{Stage, StageEvent};
-use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextDecoration};
+use gpui_kit::component::input::{
+    EditorState, InputEvent, InputState, TextDecoration, TextDecorationCollection,
+};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::*;
-use mrs_gui_core::chart::{Chart, Series, Table};
+use mrs_gui_core::chart::{Chart, Series, Table, label};
 use mrs_gui_core::check::{self, Finding, Level};
 use mrs_gui_core::compare::{Difference, compare};
 use mrs_gui_core::document::{Document, leaf, parent};
@@ -159,6 +161,7 @@ pub struct Workbench {
     pub tree_filter: Entity<InputState>,
     pub param_filter: Entity<InputState>,
     pub editor: Entity<EditorState>,
+    colours: TextDecorationCollection,
     pub form: Form,
 
     pub left: Left,
@@ -190,6 +193,8 @@ pub struct Workbench {
     pub x_axis: Option<String>,
     pub log_y: bool,
     pub history: Option<Series>,
+    /// Values along a line in the graphics; shown instead of the curves over time.
+    pub line: Option<Series>,
 
     pub sweeps: Vec<SweepRow>,
     pub together: bool,
@@ -467,6 +472,7 @@ impl Workbench {
         let tree_filter = line("Filter the model", window, cx);
         let param_filter = line("Find a parameter", window, cx);
         let editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+        let colours = editor.update(cx, |e, cx| e.create_decorations_collection(Vec::new(), cx));
         let stage = cx.new(|cx| Stage::new(backend.clone(), window, cx));
         let events = vec![
             cx.subscribe(&tree_filter, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -503,6 +509,14 @@ impl Workbench {
                         });
                         this.plot(cx);
                     }
+                    StageEvent::Line { name, points } => {
+                        this.line = Some(Series {
+                            name: name.clone(),
+                            points: points.clone(),
+                        });
+                        this.main = Main::Curves;
+                        this.plot(cx);
+                    }
                     StageEvent::Problem(p) => this.problem(p, window, cx),
                 },
             ),
@@ -523,6 +537,7 @@ impl Workbench {
             tree_filter,
             param_filter,
             editor,
+            colours,
             form: Form::default(),
             left: Left::Files,
             middle: Middle::Settings,
@@ -548,6 +563,7 @@ impl Workbench {
             x_axis: None,
             log_y: false,
             history: None,
+            line: None,
             sweeps: Vec::new(),
             together: false,
             studies: Vec::new(),
@@ -557,7 +573,18 @@ impl Workbench {
             run_difference: None,
             _events: events,
         };
-        window.focus(&this.focus, cx);
+        // the root of the window takes the focus when it is made, after this; and it goes to nobody
+        // when a field that has it disappears. The keys would then reach nothing.
+        cx.defer_in(window, |this, window, cx| window.focus(&this.focus, cx));
+        let lost = cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx));
+        this._events.push(lost);
+        // the picture and the colours of the text follow the theme, also when the system changes it
+        let theme = cx.observe_global_in::<component::Theme>(window, |this, _, cx| {
+            let dark = cx.theme().is_dark();
+            this.stage.update(cx, |s, cx| s.set_dark(dark, cx));
+            this.colour_text(cx);
+        });
+        this._events.push(theme);
         this.greet(open, window, cx);
         this
     }
@@ -737,6 +764,8 @@ impl Workbench {
         self.verdict = None;
         if to_editor {
             let text = self.doc.text().to_string();
+            // placing the cursor takes the focus, also when the text is not shown
+            let focused = window.focused(cx);
             self.editor.update(cx, |e, cx| {
                 if e.value() != text.as_str() {
                     let (at, scroll) = (e.cursor_position(), e.scroll_offset());
@@ -745,6 +774,9 @@ impl Workbench {
                     e.set_scroll_offset(scroll, cx);
                 }
             });
+            if let Some(f) = focused {
+                window.focus(&f, cx);
+            }
         }
         self.colour_text(cx);
         // after a mistake in the text, the settings wait until it can be read again
@@ -800,8 +832,8 @@ impl Workbench {
             }
             at += l.len();
         }
-        all.retain(|d| d.range().start < d.range().end);
-        self.editor.update(cx, |e, cx| e.set_decorations(all, cx));
+        all.retain(|d| !d.range.is_empty());
+        self.colours.set(all, cx);
     }
 
     pub fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1311,13 +1343,22 @@ impl Workbench {
         self.next_line = f.first + f.lines.len();
         self.log.extend(f.lines.into_iter().map(SharedString::from));
         self.log_scroll.scroll_to_bottom();
+        // of a long run the last iterations tell most; all of them are in the log
+        const SHOWN: usize = 60;
+        let mut points = run.progress.residuals();
+        let x_label = if points.len() > SHOWN {
+            points.drain(..points.len() - SHOWN);
+            format!("iteration, the last {SHOWN}")
+        } else {
+            "iteration, over all steps".to_string()
+        };
         let residuals = Series {
             name: "nonlinear residual".into(),
-            points: run.progress.residuals(),
+            points,
         };
         self.convergence.update(cx, |c, cx| {
             let chart = Chart {
-                x_label: "iteration, over all steps".into(),
+                x_label,
                 series: vec![residuals],
                 log_y: true,
                 dots: true,
@@ -1403,6 +1444,14 @@ impl Workbench {
     }
 
     pub fn curve_chart(&self) -> Chart {
+        if let Some(l) = &self.line {
+            return Chart {
+                x_label: "distance along the line".into(),
+                series: vec![l.clone()],
+                log_y: self.log_y,
+                ..Chart::default()
+            };
+        }
         let mut series = Vec::new();
         let several = self
             .plotted
@@ -1482,7 +1531,21 @@ impl Workbench {
         if self.sweeps.iter().any(|s| s.path == path) {
             return;
         }
-        let now = self.doc.value(&path).unwrap_or_default();
+        let mut now = self.doc.value(&path).unwrap_or_default();
+        // a study needs more than one value; a fifth to both sides is a start
+        if let Ok(v) = now.parse::<f64>()
+            && v != 0.0
+        {
+            // counts, such as numbers of elements, stay whole
+            let near = |f: f64| match now.parse::<i64>() {
+                Ok(_) => label((v * f).round()),
+                Err(_) => label(v * f),
+            };
+            let (a, b) = (near(0.8), near(1.2));
+            if a != now && b != now {
+                now = format!("{a} {now} {b}");
+            }
+        }
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("1 2 3, or from:to:number, or from:to:number log")
@@ -1770,14 +1833,19 @@ impl Workbench {
     fn find_picks(&mut self, cx: &mut Context<Self>) {
         let Some(o) = &self.overlay else { return };
         let text = o.input.read(cx).value().trim().to_lowercase();
-        let picks = self.picks(&o.purpose, o.pending.clone(), &text);
+        let picks = self.picks(
+            &o.purpose,
+            o.pending.clone(),
+            &text,
+            cx.platform_info().is_mac(),
+        );
         if let Some(o) = &mut self.overlay {
             (o.picks, o.selected, o.error) = (picks, 0, None);
         }
         cx.notify();
     }
 
-    fn picks(&self, purpose: &Purpose, pending: Option<Act>, text: &str) -> Vec<Pick> {
+    fn picks(&self, purpose: &Purpose, pending: Option<Act>, text: &str, mac: bool) -> Vec<Pick> {
         let words: Vec<&str> = text.split_whitespace().collect();
         let fits = |s: &str| {
             let s = s.to_lowercase();
@@ -1789,7 +1857,6 @@ impl Workbench {
             note: note.into(),
             act,
         };
-        let mac = cx.platform_info().is_mac();
         let missing = |absent: bool| if absent { "not in this solver" } else { "" };
         match purpose {
             Purpose::Commands => {
@@ -1815,8 +1882,17 @@ impl Workbench {
                             Act::Select(s.path.clone()),
                         )
                     }));
-                    let found = (self.syntax.classes.iter()).filter(|(n, c)| !c.absent && fits(n));
-                    for (name, c) in found.take(30) {
+                    let mut found: Vec<_> = (self.syntax.classes.iter())
+                        .filter(|(n, c)| !c.absent && fits(n))
+                        .collect();
+                    // names that begin with the text come first, short ones before long ones
+                    found.sort_by_key(|(n, _)| {
+                        let begins = words
+                            .first()
+                            .is_some_and(|w| n.to_lowercase().starts_with(w));
+                        (!begins, n.len())
+                    });
+                    for (name, c) in found.into_iter().take(30) {
                         // the block that takes objects of this type
                         let at =
                             self.syntax.blocks.iter().find(|(p, b)| {

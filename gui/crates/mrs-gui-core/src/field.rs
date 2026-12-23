@@ -78,8 +78,12 @@ pub struct Request {
     pub variable: Option<String>,
     pub step: usize,
     pub clip: Option<Clip>,
-    /// Number of values with lines (in two dimensions) or surfaces (in three).
+    /// Number of values with lines on the surface and on the cut.
+    #[serde(default)]
     pub contours: u32,
+    /// Number of surfaces of equal value inside of solids, which are then shown without their skin.
+    #[serde(default)]
+    pub surfaces: u32,
     /// Blocks left out.
     pub hidden_blocks: Vec<i64>,
     /// Side and node sets drawn on top.
@@ -332,12 +336,14 @@ impl Results {
         });
         // positive where the solid stays
         let inside = |p: [f64; 3]| plane.map_or(1.0, |(k, at, s)| s * (at - p[k]));
-        let levels: Vec<f64> = (1..=q.contours)
-            .map(|i| {
-                let r = b.scene.range;
-                r[0] + (r[1] - r[0]) * f64::from(i) / f64::from(q.contours + 1)
-            })
-            .collect();
+        // values that divide the range evenly
+        let r = b.scene.range;
+        let divide = |n: u32| -> Vec<f64> {
+            let part = |i| f64::from(i) / f64::from(n + 1);
+            (1..=n).map(|i| r[0] + (r[1] - r[0]) * part(i)).collect()
+        };
+        let (levels, surfaces) = (divide(q.contours), divide(q.surfaces));
+        let skin = surfaces.is_empty();
 
         let mut faces: HashSet<Vec<u32>> = HashSet::new();
         if m.dim == 3 {
@@ -374,10 +380,10 @@ impl Results {
                 }
                 _ => {
                     for s in 0..t.n_sides() {
-                        if faces.contains(&side_key(m, e, s)) {
+                        if skin && faces.contains(&side_key(m, e, s)) {
                             let side = m.side_nodes(e, s);
                             let ty = t.side_type(s);
-                            b.face(ty, &side, e, owner, &inside, &[], &mut drawn_edges);
+                            b.face(ty, &side, e, owner, &inside, &levels, &mut drawn_edges);
                         }
                     }
                     b.solid(
@@ -387,7 +393,21 @@ impl Results {
                         owner,
                         plane.is_some().then_some(&inside),
                         &levels,
+                        &surfaces,
                     );
+                }
+            }
+        }
+        if !skin && m.dim == 3 {
+            // the box around the solid tells where the surfaces are
+            let corner = |i: usize| Corner {
+                x: std::array::from_fn(|k| f64::from(contents.bounds[(i >> k) & 1][k])),
+                value: f64::NAN,
+                key: None,
+            };
+            for i in 0..8usize {
+                for k in (0..3).filter(|k| (i >> k) & 1 == 0) {
+                    b.line(&corner(i), &corner(i | (1 << k)), &|_| 1.0);
                 }
             }
         }
@@ -641,13 +661,7 @@ impl Builder {
                 false => Self::cut(t, &|c| inside(c.x)),
             };
             self.polygon(&p, owner);
-            for &l in levels {
-                let ends = level_line(&p, l);
-                if let Some([a, b]) = ends {
-                    let l = [self.push(&a), self.push(&b)];
-                    self.scene.contours.push(l);
-                }
-            }
+            self.level_lines(&p, levels);
         }
         for i in 0..ring.len() {
             let j = (i + 1) % ring.len();
@@ -657,7 +671,18 @@ impl Builder {
         }
     }
 
+    /// Lines of equal value across a polygon.
+    fn level_lines(&mut self, p: &[Corner], levels: &[f64]) {
+        for &l in levels {
+            if let Some([a, b]) = level_line(p, l) {
+                let l = [self.push(&a), self.push(&b)];
+                self.scene.contours.push(l);
+            }
+        }
+    }
+
     /// Cuts an element with the plane and with the surfaces of equal value.
+    #[allow(clippy::too_many_arguments)]
     fn solid(
         &mut self,
         t: ElemType,
@@ -666,6 +691,7 @@ impl Builder {
         owner: [u32; 2],
         inside: Option<Inside>,
         levels: &[f64],
+        surfaces: &[f64],
     ) {
         let v = t.n_vertices();
         let corners: Vec<Corner> = nodes[..v].iter().map(|&n| self.corner(n, e)).collect();
@@ -677,19 +703,22 @@ impl Builder {
             });
             above && below
         };
-        let plane = inside.filter(|f| crossed(&|c| f(c.x)));
-        let levels: Vec<f64> = (levels.iter().copied())
+        // with surfaces of equal value the cut only ends them
+        let plane = inside.filter(|f| surfaces.is_empty() && crossed(&|c| f(c.x)));
+        let surfaces: Vec<f64> = (surfaces.iter().copied())
             .filter(|l| crossed(&|c| c.value - l))
             .collect();
-        if plane.is_none() && levels.is_empty() {
+        if plane.is_none() && surfaces.is_empty() {
             return;
         }
         for tet in tetrahedra(t) {
             let tet = tet.map(|i| corners[i as usize]);
             if let Some(f) = plane {
-                self.polygon(&level_face(&tet, &|c| f(c.x)), owner);
+                let p = level_face(&tet, &|c| f(c.x));
+                self.polygon(&p, owner);
+                self.level_lines(&p, levels);
             }
-            for l in &levels {
+            for l in &surfaces {
                 let mut p = level_face(&tet, &|c| c.value - l);
                 if let Some(f) = inside {
                     p = Self::cut(&p, &|c| f(c.x));

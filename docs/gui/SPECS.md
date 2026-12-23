@@ -89,7 +89,7 @@ Peacock's parts and what became of them:
 
 Beyond Peacock, after the measure of COMSOL: studies over one or more parameters with a table and a
 chart of the results; versions with notes, comparison by meaning and return to a version; comparison
-of the results of two runs; forms and the App view; residual histories while solving.
+of the results of two runs; line plots along a line drawn across the picture; forms and the App view; residual histories while solving.
 
 ## 4. Rules
 
@@ -137,6 +137,6 @@ Whoever reaches the service can write files and start the solver, so:
 ## 7. Not done
 
 Geometry and mesh editing with the mouse; guided set-up of physics; streamlines, arrows and
-several views at once; line plots through the body; runs on other machines or queues; several
+several views at once; runs on other machines or queues; several
 users; preferences that are kept; drawing on the graphics card for very large meshes; curved sides
 of higher-order elements (their corners are joined by flat sides).

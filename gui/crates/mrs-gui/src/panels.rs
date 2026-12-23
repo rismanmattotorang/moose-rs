@@ -5,6 +5,7 @@
 //! messages and the overlay.
 
 use crate::work::*;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -289,6 +290,7 @@ impl Workbench {
             .child(
                 TabBar::new("left")
                     .underline()
+                    .px_3()
                     .small()
                     .selected_index(pages.iter().position(|p| *p == self.left).unwrap_or(0))
                     .children(["Model", "Files", "Runs"].map(|n| Tab::new().label(n)))
@@ -353,6 +355,9 @@ impl Workbench {
             items.push(
                 row()
                     .id("file-up")
+                    .role(Role::Button)
+                    .aria_label("Folder above")
+                    .test_support()
                     .px_3()
                     .py_1()
                     .gap_2()
@@ -389,6 +394,9 @@ impl Workbench {
             items.push(
                 row()
                     .id(SharedString::from(format!("file:{path}")))
+                    .role(Role::Button)
+                    .aria_label(e.name.clone())
+                    .test_support()
                     .px_3()
                     .py_1()
                     .gap_2()
@@ -456,6 +464,9 @@ impl Workbench {
                 );
                 row()
                     .id(("run", id))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .test_support()
                     .px_3()
                     .py_1()
                     .gap_2()
@@ -533,6 +544,7 @@ impl Workbench {
             .child(
                 TabBar::new("middle")
                     .underline()
+                    .px_3()
                     .small()
                     .selected_index(pages.iter().position(|p| *p == self.middle).unwrap_or(0))
                     .children(["Settings", "Text", "Form"].map(|n| Tab::new().label(n)))
@@ -742,8 +754,7 @@ impl Workbench {
         );
         let in_form = self.form.entries.iter().any(|e| e.path == r.path);
         let (path, starred, varied) = (r.path.clone(), r.path.clone(), r.path.clone());
-        let numeric =
-            (r.param.as_ref()).is_some_and(|p| matches!(p.kind, Kind::Real | Kind::Integer));
+        let numeric = (r.param.as_ref()).is_some_and(|p| matches!(p.kind, Kind::Real | Kind::Int));
         column()
             .id(SharedString::from(format!("param:{}", r.path)))
             .py_1p5()
@@ -815,7 +826,7 @@ impl Workbench {
 
     /// The field for a value: a switch, or text with the possible values beside it.
     fn value_field(&self, k: usize, r: &Row, wrong: bool, cx: &mut Ctx) -> AnyElement {
-        let is_switch = |p: &Param| p.kind == Kind::Switch && !p.array;
+        let is_switch = |p: &Param| p.kind == Kind::Bool && !p.array;
         if let Some(p) = r.param.as_ref().filter(|p| is_switch(p)) {
             let now = self.doc.value(&r.path).or(p.default.clone());
             let on = matches!(now.as_deref(), Some("true" | "TRUE" | "1" | "on" | "yes"));
@@ -997,7 +1008,7 @@ impl Workbench {
         let Some(v) = self.doc.value(path).and_then(|v| v.parse::<f64>().ok()) else {
             return;
         };
-        let whole = v.fract() == 0. && self.param(path).is_some_and(|p| p.kind == Kind::Integer);
+        let whole = v.fract() == 0. && self.param(path).is_some_and(|p| p.kind == Kind::Int);
         let new = match v {
             _ if whole => v + by * (v.abs() * 0.1).round().max(1.),
             0. => by * 0.1,
@@ -1048,6 +1059,7 @@ impl Workbench {
             .child(
                 TabBar::new("main")
                     .underline()
+                    .px_3()
                     .small()
                     .selected_index(pages.iter().position(|p| *p == self.main).unwrap_or(0))
                     .children(
@@ -1144,6 +1156,18 @@ impl Workbench {
                                 w.plot(cx);
                             })),
                     )
+                    .when(self.line.is_some(), |d| {
+                        d.child(
+                            Button::new("no-line")
+                                .xsmall()
+                                .icon(IconName::X)
+                                .label("Close the line plot")
+                                .on_click(cx.listener(|w, _, _, cx| {
+                                    w.line = None;
+                                    w.plot(cx);
+                                })),
+                        )
+                    })
                     .when(self.history.is_some(), |d| {
                         d.child(
                             Button::new("no-history")
@@ -1212,6 +1236,9 @@ impl Workbench {
                 let run = c.run;
                 row()
                     .id(("case", k))
+                    .role(Role::Button)
+                    .aria_label(c.values.join(", "))
+                    .test_support()
                     .hover(|d| d.bg(cx.theme().list_hover))
                     .children(c.values.iter().cloned().map(cell))
                     .child(cell(c.state.name().into()).text_color(state_colour(c.state, cx)))
@@ -1271,7 +1298,10 @@ impl Workbench {
                             })
                             .child(div().flex_1())
                             .child(match &cases {
-                                Ok(n) => div().text_color(muted).child(format!("{n} runs")),
+                                Ok(n) => div().text_color(muted).child(match n {
+                                    1 => "1 run".to_string(),
+                                    n => format!("{n} runs"),
+                                }),
                                 Err(e) => div().text_color(danger).child(e.clone()),
                             })
                             .child(
@@ -1304,6 +1334,9 @@ impl Workbench {
             let number = v.number;
             column()
                 .id(("version", number))
+                .role(Role::Button)
+                .aria_label(format!("Version {number}"))
+                .test_support()
                 .px_3()
                 .py_1()
                 .when(now == Some(number), |d| d.bg(cx.theme().list_active))
@@ -1451,6 +1484,7 @@ impl Workbench {
             .child(
                 TabBar::new("bottom")
                     .underline()
+                    .px_3()
                     .small()
                     .selected_index(pages.iter().position(|p| *p == self.bottom).unwrap_or(0))
                     .children(names.map(|n| Tab::new().label(n)))
@@ -1479,6 +1513,9 @@ impl Workbench {
             };
             row()
                 .id(("finding", k))
+                .role(Role::Button)
+                .aria_label(f.message.clone())
+                .test_support()
                 .px_3()
                 .py_1()
                 .gap_2()
@@ -1585,14 +1622,18 @@ impl Workbench {
         let warnings = self.findings.len() - errors;
         let run = self.running().or(self.shown_run()).map(|r| {
             let part = r.progress.fraction().filter(|_| !r.state.is_over());
+            // a steady problem has no steps to count
+            let steps = match (r.progress.step(), r.progress.expected) {
+                (0, _) => String::new(),
+                (k, None) => format!(" · step {k}"),
+                (k, Some(n)) => format!(" · step {k} of {n}"),
+            };
             row()
                 .gap_2()
                 .child(div().text_color(state_colour(r.state, cx)).child(format!(
-                    "run {} {} · step {}{} · {:.1} s",
+                    "run {} {}{steps} · {:.1} s",
                     r.id,
                     r.state.name(),
-                    r.progress.step(),
-                    r.progress.expected.map_or(String::new(), |n| format!(" of {n}")),
                     r.seconds
                 )))
                 .children(part.map(|p| {
@@ -1616,6 +1657,9 @@ impl Workbench {
             .child(
                 row()
                     .id("status-findings")
+                    .role(Role::Button)
+                    .aria_label("Problems")
+                    .test_support()
                     .gap_1()
                     .child(if errors + warnings == 0 {
                         "no problems".to_string()
@@ -1661,7 +1705,11 @@ impl Workbench {
                     .map(|(k, p)| {
                         row()
                             .id(("pick", k))
+                            .role(Role::Button)
+                            .aria_label(p.title.clone())
+                            .test_support()
                             .h(px(44.))
+                            .w_full()
                             .px_4()
                             .gap_3()
                             .when(k == o.selected, |d| d.bg(active))
@@ -1679,7 +1727,13 @@ impl Workbench {
                                             .child(p.detail),
                                     ),
                             )
-                            .child(div().text_xs().text_color(muted).child(p.note))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(p.note),
+                            )
                             .on_click(cx.listener(move |w, _, win, cx| {
                                 if let Some(o) = &mut w.overlay {
                                     o.selected = k;
@@ -1767,6 +1821,9 @@ fn tree_row(me: &Entity<Workbench>, n: &Node, cx: &mut App) -> AnyElement {
     let (a, b, c) = (me.clone(), me.clone(), me.clone());
     row()
         .id(SharedString::from(format!("node:{}", n.path)))
+        .role(Role::TreeItem)
+        .aria_label(n.path.clone())
+        .test_support()
         .h(px(26.))
         .w_full()
         .pl(px(6. + 14. * n.depth as f32))
@@ -1877,11 +1934,13 @@ fn date(seconds: u64) -> String {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the pictures take the room that a larger window gives
         let body = if self.app_mode {
             h_resizable("app")
                 .child(
                     resizable_panel()
                         .size(px(400.))
+                        .fixed()
                         .size_range(px(280.)..px(640.))
                         .child(column().size_full().child(self.form_page(cx))),
                 )
@@ -1892,12 +1951,14 @@ impl Render for Workbench {
                 .child(
                     resizable_panel()
                         .size(px(260.))
+                        .fixed()
                         .size_range(px(180.)..px(480.))
                         .child(self.left_panel(cx)),
                 )
                 .child(
                     resizable_panel()
                         .size(px(390.))
+                        .fixed()
                         .size_range(px(280.)..px(800.))
                         .child(self.middle_panel(cx)),
                 )
@@ -1908,6 +1969,7 @@ impl Render for Workbench {
                             .child(
                                 resizable_panel()
                                     .size(px(210.))
+                                    .fixed()
                                     .size_range(px(80.)..px(600.))
                                     .child(self.bottom_panel(cx)),
                             ),

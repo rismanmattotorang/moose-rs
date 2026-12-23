@@ -74,6 +74,20 @@ An input is a plain text file:
 []
 ```
 
+### Use it in a window or in the browser
+
+The workbench shows an input as a tree of blocks with the documentation of every parameter, checks it
+while you type, runs it, and draws fields, curves and studies. One Rust code base on
+[GPUI](https://gpui.rs) serves the desktop and the browser.
+
+![The workbench with examples/hot_corner.i](docs/gui/workbench.png)
+
+```bash
+cd gui && cargo run --release -p mrs-gui -- ../examples/heat_block.i
+```
+
+[Guide](docs/gui/GUIDE.md) · [specification](docs/gui/SPECS.md) · [state and plan](docs/gui/ROADMAP.md)
+
 ## What we can prove today
 
 Measured on 23 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
