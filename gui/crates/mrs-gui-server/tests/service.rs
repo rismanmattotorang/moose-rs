@@ -282,7 +282,8 @@ fn a_run_is_stopped() {
     let s = Service::new(&f.0, solver).unwrap();
     let options = RunOptions {
         arguments: vec![
-            "Executioner/num_steps=1000000".into(),
+            // the input ends at 300 s, which a fast machine reaches before the stop
+            "Executioner/end_time=1e9".into(),
             "Outputs/exodus=false".into(),
         ],
         ..RunOptions::default()
