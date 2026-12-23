@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MOOSE-RS
+Comment=Workbench for multiphysics simulation
+Exec=moose-rs-gui %f
+Icon=moose-rs
+Terminal=false
+Categories=Science;Engineering;
+StartupWMClass=moose-rs

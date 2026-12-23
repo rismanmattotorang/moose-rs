@@ -143,3 +143,23 @@ gpui_kit::assets::icon_assets!(
         X,
     ]
 );
+
+/// The logo: the small drawing for the title, and the head alone for an empty page.
+/// `scripts/logo.py` draws both.
+pub fn logo(of: Logo) -> std::sync::Arc<gpui_kit::Image> {
+    use std::sync::{Arc, LazyLock};
+    static BOTH: LazyLock<[Arc<gpui_kit::Image>; 2]> = LazyLock::new(|| {
+        [
+            include_bytes!("../../../assets/title.png").to_vec(),
+            include_bytes!("../../../assets/mark.png").to_vec(),
+        ]
+        .map(|b| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b)))
+    });
+    BOTH[of as usize].clone()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Logo {
+    Title,
+    Mark,
+}

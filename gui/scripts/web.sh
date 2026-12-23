@@ -22,5 +22,5 @@ if command -v wasm-opt >/dev/null; then
   wasm-opt -Os --all-features -o dist/small.wasm dist/mrs_gui_bg.wasm
   mv dist/small.wasm dist/mrs_gui_bg.wasm
 fi
-cp web/index.html web/style.css web/start.js dist/
+cp web/index.html web/style.css web/start.js web/icon.svg dist/
 ls -l dist

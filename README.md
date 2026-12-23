@@ -76,6 +76,8 @@ An input is a plain text file:
 
 ### Use it in a window or in the browser
 
+<img src="gui/assets/logo.svg" alt="Logo of the workbench: a moose of finite elements" width="112" align="right">
+
 The workbench shows an input as a tree of blocks with the documentation of every parameter, checks it
 while you type, runs it, and draws fields, curves and studies. One Rust code base on
 [GPUI](https://gpui.rs) serves the desktop and the browser.

@@ -10,6 +10,18 @@ cd gui
 cargo run --release -p mrs-gui -- ../examples/heat_block.i     # desktop
 ```
 
+As an app for the Dock of macOS, with the solver and the examples inside:
+
+```bash
+scripts/app.sh                                                 # makes gui/dist/MOOSE-RS.app
+cp -R dist/MOOSE-RS.app /Applications/
+```
+
+Started from the Dock or the Finder, it works in the folder `MOOSE-RS` of your home, which it makes
+with the examples at the first start. For another folder: `open -a MOOSE-RS --args FOLDER`. The app
+is signed for the machine that made it only. On Linux, install `assets/moose-rs.desktop` and
+`assets/moose-rs.png` where your desktop looks for them.
+
 In the browser:
 
 ```bash
@@ -66,3 +78,8 @@ printf 'wait 1000\nclick id:run\nwait 5000\nscreenshot result.png\n' |
   GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1440x900 \
   cargo run -p mrs-gui --features driver -- ../examples/heat_block.i
 ```
+
+## The logo
+
+`gui/assets/logo.svg` is the icon, `logo-small.svg` the drawing for 32 pixels and less, `mark.svg` the
+head alone. `gui/scripts/logo.py` draws them and all pictures made from them; change it there.

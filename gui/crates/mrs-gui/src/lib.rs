@@ -46,6 +46,8 @@ pub fn open(backend: Rc<dyn Backend>, file: Option<String>, cx: &mut App) {
             cx,
         ))),
         window_min_size: Some(size(px(900.), px(600.))),
+        // desktops of Linux find name and icon by this, see assets/moose-rs.desktop
+        app_id: Some("moose-rs".into()),
         ..WindowOptions::default()
     };
     open_window(options, cx, move |window, cx| {

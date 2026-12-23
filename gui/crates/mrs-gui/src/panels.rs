@@ -4,6 +4,7 @@
 //! How the workbench looks: the command bar, the model with its settings, the results, the
 //! messages and the overlay.
 
+use crate::icons::{Logo, logo};
 use crate::work::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -197,6 +198,7 @@ impl Workbench {
             .border_color(cx.theme().border)
             .bg(cx.theme().title_bar)
             .child(menu)
+            .child(img(logo(Logo::Title)).size(px(24.)).flex_shrink_0())
             .child(div().font_weight(FontWeight::SEMIBOLD).child("MOOSE-RS"))
             .child(
                 div()

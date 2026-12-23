@@ -30,7 +30,13 @@ fn main() -> std::process::ExitCode {
             _ => place = Some(PathBuf::from(a)),
         }
     }
-    let place = place.unwrap_or_else(|| PathBuf::from("."));
+    let place = match place.map_or_else(start_folder, Ok) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let place = match place.canonicalize() {
         Ok(p) => p,
         Err(e) => {
@@ -68,6 +74,36 @@ fn main() -> std::process::ExitCode {
         });
     end.stop_all();
     ExitCode::SUCCESS
+}
+
+/// The folder to open when none is named: the present one. The Dock and the Finder start programs
+/// in the root of the disk; then it is `MOOSE-RS` in the home folder, made with the examples of the
+/// app at the first start.
+#[cfg(not(target_family = "wasm"))]
+fn start_folder() -> Result<std::path::PathBuf, String> {
+    use std::path::{Path, PathBuf};
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let (true, Some(home)) = (here == Path::new("/"), home) else {
+        return Ok(here);
+    };
+    let folder = home.join("MOOSE-RS");
+    if folder.is_dir() {
+        return Ok(folder);
+    }
+    let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
+    std::fs::create_dir(&folder).map_err(failed)?;
+    // Contents/MacOS/moose-rs-gui and Contents/Resources/examples
+    let program = std::env::current_exe().ok();
+    let examples = program.and_then(|p| Some(p.parent()?.parent()?.join("Resources/examples")));
+    for f in (examples.and_then(|e| std::fs::read_dir(e).ok()))
+        .into_iter()
+        .flatten()
+    {
+        let f = f.map_err(failed)?;
+        std::fs::copy(f.path(), folder.join(f.file_name())).map_err(failed)?;
+    }
+    Ok(folder)
 }
 
 #[cfg(target_family = "wasm")]

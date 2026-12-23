@@ -1,6 +1,5 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; color: #333; }
 body { font: 15px system-ui, sans-serif; }
-#start { position: absolute; inset: 0; display: grid; place-items: center; padding: 2em; text-align: center; }
-#start:empty { display: none; }
+#start { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; padding: 2em; text-align: center; }
 canvas { outline: none; }
 @media (prefers-color-scheme: dark) { html, body { background: #17181c; color: #ccc; } }

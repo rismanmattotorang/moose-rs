@@ -4,6 +4,7 @@
 //! The graphics: the mesh and the fields of a result file, with everything that changes the view.
 
 use crate::backend::Backend;
+use crate::icons::{Logo, logo};
 use crate::plot::{draw_line, hue, write};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -879,10 +880,13 @@ impl Render for Stage {
                                 .absolute()
                                 .inset_0()
                                 .flex()
+                                .flex_col()
+                                .gap_3()
                                 .items_center()
                                 .justify_center()
                                 .text_sm()
                                 .text_color(muted)
+                                .child(img(logo(Logo::Mark)).w(px(112.)).h(px(108.)))
                                 .child(hint),
                         )
                     })
