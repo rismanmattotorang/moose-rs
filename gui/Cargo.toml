@@ -1,0 +1,56 @@
+# The graphical front end is a workspace of its own: the solver builds and is checked without the
+# several hundred packages of a user interface.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "LGPL-2.1-only"
+repository = "https://github.com/rismanmattotorang/moose-rs"
+authors = ["Gaussian R&D Team"]
+publish = false
+
+[workspace.dependencies]
+mrs-core = { path = "../crates/mrs-core" }
+mrs-hit = { path = "../crates/mrs-hit" }
+mrs-mesh = { path = "../crates/mrs-mesh" }
+mrs-io = { path = "../crates/mrs-io" }
+mrs-gui-core = { path = "crates/mrs-gui-core" }
+mrs-gui-server = { path = "crates/mrs-gui-server" }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+neg_cmp_op_on_partial_ord = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# drawing is slow without optimisation
+[profile.dev.package.mrs-gui-core]
+opt-level = 2
+
+[profile.release]
+debug = 0
+
+# small WebAssembly
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true

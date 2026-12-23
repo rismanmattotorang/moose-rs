@@ -28,6 +28,7 @@ docs/         archived draft
 crates/       18 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
 xtask/        corpus index, bundle planner, parity tracker, schema comparison
 tests/        exceptions.txt, ported-objects.txt, upstream-specs/summary.json (generated index)
+gui/          workbench for desktop and browser: own workspace, own toolchain
 fuzz/         fuzz targets of the parsers (nightly)
 examples/     inputs that run in seconds
 scripts/      check.sh, sweep.sh, oracle-build.sh
@@ -52,6 +53,8 @@ cargo xtask parity system kernels bcs    # first residual and Jacobian against M
 cargo xtask bench 3                      # speed against ./oracle, macOS; about an hour
 scripts/oracle-build.sh                  # pinned MOOSE into ./oracle; takes hours
 cargo +nightly fuzz run hit              # also: expr, exodus, checkpoint, stl
+gui/scripts/check.sh                     # format, clippy and tests of the workbench
+gui/scripts/web.sh                       # the page for the browser, into gui/dist
 ```
 
 Not written yet: Miri runs in CI, `cargo vet`.
@@ -118,8 +121,8 @@ One unit = one object family or one bundle from the planner.
 * Rust edition 2024, stable toolchain pinned in `rust-toolchain.toml`. Errors are typed (`thiserror`) and carry input spans; no `unwrap`/`expect` outside tests and provably infallible cases with a comment.
 * Object, parameter and syntax names are identical to MOOSE (`ADHeatConduction`, `[Kernels]`); Rust type names follow them. New objects in `mrs-mod-biophysics` and `mrs-mod-cosmetics` follow MOOSE naming and get documentation with the governing equation, units and a verification case.
 * SI units throughout; temperatures in kelvin at interfaces.
-* Control-plane interfaces are defined once in the gRPC definition; WebSocket, Tauri and MCP surfaces are generated. Arrays cross process boundaries as binary buffers, never JSON.
-* Front end: one React + TypeScript code base; charts behind `ChartAdapter` (Nivo for dashboards, uPlot for live series); field rendering with vtk.js on reduced polygonal data from `mrs-viz`; WebGL2 is the baseline.
+* Control-plane interfaces are defined once in the gRPC definition; HTTP and MCP surfaces are generated. Arrays cross process boundaries as binary buffers, never JSON.
+* Front end: one GPUI workbench for desktop and browser in `gui/`, a workspace with its own toolchain (`docs/gui/SPECS.md`). What needs no window belongs into `mrs-gui-core` with a test; requests go through `Service`; edits of an input change only the bytes of their parameter.
 * Report edits: IEEEtran, TikZ figures must fit the column or page; rebuild with `tectonic` and check the log for overfull boxes and undefined references. A changed number is changed in `SPECS.md`, the report and `vendors/README.md` together.
 
 ## Gates

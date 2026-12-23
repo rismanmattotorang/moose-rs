@@ -1,0 +1,40 @@
+[package]
+name = "mrs-gui"
+description = "The workbench, for the desktop and for the browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "moose-rs-gui"
+path = "src/main.rs"
+
+[dependencies]
+mrs-gui-core.workspace = true
+gpui-kit.workspace = true
+image = { version = "0.25", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mrs-gui-server.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Blob", "Document", "Element", "Headers", "HtmlAnchorElement", "HtmlElement", "RequestInit", "Response", "Url", "Window", "console"] }
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

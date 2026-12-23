@@ -1,0 +1,5 @@
+# gpui-macros 0.3 uses a function that is newer than the toolchain of the solver.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

@@ -1,0 +1,25 @@
+[package]
+name = "mrs-gui-core"
+description = "Logic of the graphical front end, without any toolkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-hit.workspace = true
+mrs-mesh.workspace = true
+mrs-io.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+png = "0.18"
+
+[dev-dependencies]
+proptest = "1.6"

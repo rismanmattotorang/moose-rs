@@ -117,7 +117,7 @@ TIMPI → MPI
 | **MFEM integration** (30 k) | Alternative FE stack with its own problem composer, kernels, solvers | **Defer/FFI (Tier 3)** |
 | **NEML2 / libTorch** | Differentiable material models on CPU/GPU | **FFI first**; native Rust ML materials (Tier 2) |
 | **Modules** | Physics libraries (table in §1.1) | Tiered (§10.1) |
-| **Python tooling** | TestHarness, MooseDocs, pyhit, moosecontrol, mms, Peacock | **Reuse where possible**; re-implement TestHarness runner in Rust (§10.3); Peacock out of scope |
+| **Python tooling** | TestHarness, MooseDocs, pyhit, moosecontrol, mms, Peacock | **Reuse where possible**; re-implement TestHarness runner in Rust (§10.3); Peacock ported in function to `gui/` (§19.2) |
 
 ### 1.4 Observations that drive the strategy
 1. **MOOSE's contract is the input file + object semantics, not the C++ API.** Downstream MOOSE apps (e.g. fuel-performance, microstructure, reactor-physics apps, not in this repo) link against the C++ API; moose-rs does **not** try to host them (non-goal), but preserves the `.i` language so users' inputs run unchanged where objects are ported.
@@ -213,8 +213,8 @@ Field exchange uses moose-rs Transfers with **conservative** and consistent inte
 | **Secure** | No memory-safety CVE class in safe crates; every file/expression parser fuzzed; signed plugins only; capability-sandboxed agent mode; reproducible, SBOM'd builds | `#![forbid(unsafe_code)]` outside 6 audited crates; fuzzing; `cargo-vet/deny` |
 | **Agentic-ready** | All objects introspectable with typed parameter schemas; semantic input validation before run; structured diagnostics; steerable runs; physics routing across anchor/lanes | `mrs-agent` (MCP/gRPC/Python), LSP, `route_physics` |
 | **Molecular foundation models via Smiley Core** | Property queries return a value **with an interval and provenance**; three back ends (Smiley, ONNX Runtime, measured tables) behind one trait (§18) | `mrs-fm` |
-| **Admin and control panels** | One control-plane API; web + desktop panel (Tauri 2, React, Nivo), terminal panel (Ratatui); everything visible or doable in one is visible or doable in the others (§19) | `mrs-control`, `mrs-desktop`, `mrs-tui`, `web/` |
-| **Multiphysics visualisation** | Browser fields with vtk.js fed by a Rust reduction pipeline; native viewer on wgpu/egui; ParaView Catalyst for distributed data (§19) | `mrs-viz` |
+| **Admin and control panels** | One control-plane API; web + desktop workbench (GPUI, §19.2), terminal panel (Ratatui); everything visible or doable in one is visible or doable in the others (§19) | `mrs-control`, `mrs-tui`, `gui/` |
+| **Multiphysics visualisation** | Reduction and drawing of fields in Rust, the same on the desktop and in the browser; ParaView Catalyst for distributed data (§19) | `mrs-viz` |
 | **Domain focus** | Healthcare and beauty/cosmetics workloads HC1–HC5, BC1–BC6 with new modules `biophysics` and `cosmetics` (§17) | `mrs-mod-biophysics`, `mrs-mod-cosmetics` |
 | **Scientific foundation-model ready** | Data engine and verifier for PDE foundation models; ML constitutive models inside the nonlinear solve; neural initial guesses and surrogates with residual-verified fallback; differentiable solves | `mrs-data`, `mrs-ml`, `mrs-adjoint` (§7) |
 
@@ -327,9 +327,8 @@ moose-rs/
 │  ├─ mrs-test            TestHarness-compatible runner, 15 tester types
 │  ├─ mrs-py              PyO3 bindings
 │  ├─ mrs-cli             `moose-rs -i input.i` (MOOSE-compatible flags), `form`, `serve`, `test`, `tui`
-│  ├─ mrs-tui             Ratatui terminal panel
-│  └─ mrs-desktop         Tauri 2 shell for the React panel
-├─ web/                React + TypeScript panel (Nivo, uPlot, vtk.js); shared by browser and Tauri
+│  └─ mrs-tui             Ratatui terminal panel
+├─ gui/                workspace of the workbench for desktop and browser (GPUI): mrs-gui-core, mrs-gui-server, mrs-gui
 ├─ tests/              { upstream-specs (read-only mirror), golden, unit, fuzz, bench }
 ├─ xtask/              oracle builds, corpus index, bundle planner, parity tracker, A/B reports
 ├─ paper/              technical report (LaTeX, tectonic; local, not published yet)
@@ -509,7 +508,7 @@ MOOSE is large (≈ 1.2 M LOC with libMesh) but unusually **port-friendly** in f
 | **Tier 1 — production core** | AD across the object set; **`electromagnetics`, `chemical_reactions`, and the new `biophysics` and `cosmetics` modules (§17)**; `solid_mechanics` (linear/finite strain, plasticity/creep subsets, AD and non-AD, generalized plane strain, thermal strain); `contact` basics (node-face, mortar); MultiApp + Transfers + fixed-point; adaptivity (libMesh-backed); `phase_field` (Cahn–Hilliard, Allen–Cahn, grain growth); `navier_stokes` INSFV/LinearFV subset; `porous_flow` subset; `fluid_properties` basics; GPU backend for the Kokkos-capable object set; `stochastic_tools` sampling/transfer essentials; agent MVP | What drives most downstream value and corresponds to Kokkos-MOOSE's GPU scope |
 | **Tier 2 — physics breadth** | `xfem`, `geochemistry`, `peridynamics`, `ray_tracing`, `level_set`, `rdg`, `shifted_boundary_method`, `optimization`/adjoint, ML materials (NEML2-class native), native mesh features (M3), Lane F and Lane C productionisation | High value, strong dependence on Tier-1 stability |
 | **Tier 3 — long tail / on demand** | **the reactor-specific modules `thermal_hydraulics` (67 k), `subchannel` (19 k), `reactor` (25 k)** — outside the target domains although among the largest in MOOSE; `fsi`, `functional_expansion_tools`, MFEM back-end, CSG, exotic mesh generators, legacy/deprecated objects, `peridynamics` extras | Ported only with a named user |
-| **Non-goals** | Hosting downstream C++ MOOSE apps; binary-identical Exodus/checkpoints; Peacock GUI; MooseDocs port (docs generated from the Rust registry instead); features upstream marks deprecated | Explicitly out of scope |
+| **Non-goals** | Hosting downstream C++ MOOSE apps; binary-identical Exodus/checkpoints; MooseDocs port (docs generated from the Rust registry instead); features upstream marks deprecated | Explicitly out of scope |
 
 ### 10.2 Oracle infrastructure (built in P0–P1, before object porting)
 
@@ -614,7 +613,7 @@ Ordering rationale: correctness-bearing CPU code lands before GPU work, so GPU k
 | **H3** | The libMesh C shim adds < 10 % to assembly time in stage M1 | P1 | G1 | Batch element data per colour; bring M2 forward |
 | **H4** | The upstream corpus can be executed unchanged by `mrs-test` for ≥ 90 % of specs touching ported objects | C1 | G1 | Adapter layer per tester; classify tests as behavioural vs implementation-detail |
 | **H5** | Decoder-only chemical language models in GGUF form give property predictions whose validation error is small enough to be useful as intervals | M7 | G7 | ONNX encoders/potentials become the primary back end; Smiley serves the agent LLM only |
-| **H6** | One React code base serves browser and Tauri without platform-specific rendering paths (WebGL2 baseline) | U1, U5 | G3 | Native viewer becomes the primary desktop 3D path |
+| **H6** | One GPUI code base serves desktop and browser without separate views | U1, U5 | G3 | HTML front end in Leptos over the same service and core |
 
 ## 12. Validation and benchmark pipelines versus original MOOSE
 
@@ -764,8 +763,8 @@ Verification identifiers refer to §12 (P, C, W, M, A) and §19.6 (U). Tolerance
 | **F-13** | Lane F: build, sign, load and verify FFCx kernels; three-way comparison | C11 | G6 |
 | **F-14** | Lane C: file-staged and preCICE coupling with openCFS; transfers declare extensive/intensive kind | C12, T6 | G6 |
 | **F-15** | Device kernels for class D64-G generated from the host object source; hybrid placement of host-only objects | P7, T2 | G4 |
-| **F-16** | Control plane: run registry, queue, event stream, schema, provenance; gRPC, WebSocket, Tauri IPC and MCP surfaces generated from one definition | U1–U4, A1–A5 | G3 |
-| **F-17** | Web and desktop panel (React, Tauri 2, Nivo), terminal panel (Ratatui), native viewer (wgpu/egui) | U1–U6 | G3–G5 |
+| **F-16** | Control plane: run registry, queue, event stream, schema, provenance; gRPC, HTTP and MCP surfaces generated from one definition | U1–U4, A1–A5 | G3 |
+| **F-17** | Web and desktop workbench (GPUI), terminal panel (Ratatui) | U1–U6 | G3–G5 |
 | **F-18** | Visualisation pipeline: boundary surface, slice, iso-contour, glyph, streamline, deformation; VTKHDF and Exodus II output; Catalyst 2 adaptor | U5, U6 | G3–G5 |
 | **F-19** | `mrs-fm`: property queries with interval and provenance through Smiley, ONNX and Table back ends | M7, M8 | G7 |
 | **F-20** | Agent tools of §8.2; budgets; capability-scoped file access | A1–A5 | G7 |
@@ -959,15 +958,18 @@ One service owns: the **run registry** (content-addressed inputs, state, provena
 | `/runs/{id}/fields` | reduced geometry and arrays (binary), time index |
 | `/models` | list back ends and models; `predict_property` |
 
-gRPC (`tonic`) is the canonical definition; WebSocket/HTTP (`axum`), Tauri commands/channels and MCP tools (`rmcp`) are generated from it. Field payloads are binary with a fixed header (array name, components, element type, byte order, length); tabular streams are Arrow record batches. Access is capability-scoped; every mutating call is written to the audit log.
+gRPC (`tonic`) is the canonical definition; HTTP (`axum`) and MCP tools (`rmcp`) are generated from it. Field payloads are binary with a fixed header (array name, components, element type, byte order, length); tabular streams are Arrow record batches. Access is capability-scoped; every mutating call is written to the audit log.
 
-### 19.2 Web and desktop panel (`web/`, `mrs-desktop`)
+### 19.2 Web and desktop workbench (`gui/`)
 
-* **One React + TypeScript code base.** In a browser the transport is HTTP + binary WebSocket; in Tauri 2 (pin 2.13.x; 3.0 is alpha) it is Tauri commands returning raw `ipc::Response` buffers and `ipc::Channel` streams — never JSON for arrays.
-* **Security.** Tauri capability files bind each window to an explicit permission set; no remote origins; the React app has no direct file access.
-* **Views:** Runs (queue, state, budgets) · Input editor (schema-driven forms + text with language-server diagnostics) · Convergence (nonlinear/linear residual histories, time step, iteration counts) · Postprocessors · Fields (3D) · Coupling monitor (observed contraction factor $q_k$ and the a posteriori bound) · Parity (tracker status per module) · Models (`mrs-fm` registry, predictions with intervals) · Provenance.
-* **Charts.** Nivo 0.99 (MIT; SVG and canvas variants) is mandated for dashboards. Its last release is May 2025 and it has no streaming mode, so it sits behind a `ChartAdapter` interface; series updated at solver rate use **uPlot**; **ECharts 6** is the documented replacement if Nivo stalls.
-* **Decimation (proved, report Prop. 11).** The server reduces each series per pixel column to its first, minimum, maximum and last sample: at most $4W$ points and the same vertical extent per column as the raw polyline. A spike in a residual history is never hidden.
+Specification: [docs/gui/SPECS.md](docs/gui/SPECS.md). Decision D19 (December 2026) replaces the React, Tauri and Nivo panel of the first plan by one workbench in Rust.
+
+* **One GPUI code base** (`gpui` 0.3, `gpui-kit` 1.1, Apache-2.0) runs as a native program and, compiled to WebAssembly, in the browser through WebGPU or WebGL 2. The functions of MOOSE's Peacock are ported to it.
+* **A workspace of its own.** The solver is built and checked without the packages of the user interface, which also needs a newer toolchain.
+* **Transport.** The desktop program calls the service directly; the page uses HTTP with JSON for requests and binary bodies for geometry and fields. Until the control plane (section 19.1) exists, the service starts solver processes itself and reads their output.
+* **Security.** Loopback address, random token, `Host` check, content security policy without foreign sources, one folder, no shell.
+* **Views.** Model tree, settings and text of the input, checks while typing, fields, curves, convergence, studies, versions, forms. Coupling, parity, models and provenance follow with the parts of the solver that they show.
+* **Decimation (proved, report Prop. 11).** Each series is reduced per pixel column to its first, minimum, maximum and last sample: at most $4W$ points and the same vertical extent per column as the raw polyline. A spike in a residual history is never hidden.
 
 ### 19.3 Terminal panel (`mrs-tui`)
 
@@ -977,15 +979,14 @@ Ratatui 0.30 + crossterm + tokio, for clusters reached over SSH. Screens: run li
 
 | Role | Selected | Reason | Runner-up |
 |---|---|---|---|
-| Fields in the browser | **vtk.js 38** (BSD-3) | Only web library with a scientific pipeline; WebGL2 works in every Tauri web view | VTK.wasm (`@kitware/vtk-wasm` 3.0) |
-| Dashboards | **Nivo 0.99** + **uPlot 1.6** (MIT) | Mandated; uPlot for streams | ECharts 6 |
-| Native 3D viewer | **wgpu 31 + egui 0.38** (MIT/Apache-2.0), separate window/process | Current Rust GPU stack; no usable Rust VTK binding exists (`vtk-rs` declares itself unusable) | Rerun 0.47 as auxiliary viewer (meshes with vertex colours only) |
+| Fields, desktop and browser | Reduction and drawing in Rust (`mrs-gui-core`), on the processor | Same picture and picking everywhere, exact values, tests without a graphics card; no usable Rust VTK binding exists (`vtk-rs` declares itself unusable) | vtk.js 38 (BSD-3); `wgpu` once GPUI lets other render passes in |
+| Charts | Drawn with GPUI, reduced as in section 19.2 | One implementation for both front ends | `gpui-kit` charts, which have no logarithmic axis |
 | Large or distributed data | **ParaView 6.2 + Catalyst 2** (BSD-3), **trame 4** for the web | MPI-parallel filtering and headless rendering; nothing in Rust/JS matches | VisIt/libsim |
 | Files | **VTKHDF** (spec 2.8) and **Exodus II** | Unstructured, partitioned, time series | XDMF |
 
-Two findings shape the pipeline. (1) **vtk.js has no unstructured-grid data model**, so `mrs-viz` reduces on the server in Rust — boundary-surface extraction, slicing, iso-contouring, glyph and streamline seeding, deformation by a displacement field — and ships polygonal data with point/cell arrays; transfer size scales with the surface, not the volume. (2) **No web library filters MPI-distributed data**; for those cases the solver feeds Catalyst in situ and the panel embeds the remotely rendered view. WebGPU is not uniformly available in system web views (WebKitGTK unverified), so **WebGL2 is the baseline**.
+Two findings shape the pipeline. (1) Only the boundary of a body is visible, so the service reduces meshes in Rust (boundary surface, cuts, level sets; streamlines and deformation are open) and sends triangles with values: the size of a transfer grows with the surface, not the volume. (2) **No library for the browser filters MPI-distributed data**; for those cases the solver feeds Catalyst in situ and the workbench shows the remotely rendered view.
 
-MOOSE's Qt GUI (Peacock, `python/peacock` and `gui/`) is not ported. Input editing is served by `mrs-lsp`, which the existing "MOOSE Language Support" editor extension can launch.
+MOOSE's Qt interface Peacock (`python/peacock`) is ported in function; the table in docs/gui/SPECS.md says what of it is missing. Editors outside of the workbench are served by `mrs-lsp`, which the existing "MOOSE Language Support" editor extension can launch.
 
 ### 19.5 Digital-twin interfaces
 
@@ -1034,7 +1035,11 @@ No Rust MOOSE extension, no Rust binding to MOOSE or libMesh, no Exodus II crate
 | `bindgen`, `cxx` | BSD-3 / MIT/Apache-2.0 | `cxx` **adopt** with libMesh; `bindgen` not needed so far | The PETSc interface has some fifty functions. They are declared by hand, so that a build needs neither libclang nor another dependency |
 | `tower-lsp-server` | MIT/Apache-2.0 | **Adopt** | Language server (`tower-lsp` is unmaintained) |
 | `zarrs`, Arrow, `tonic`, `axum`, PyO3, `cap-std`, `proptest`, `cargo-fuzz`, `criterion` | permissive | **Adopt** | Data, transport, bindings, safety, testing |
-| Tauri 2.13, Ratatui 0.30, `wgpu` 31, `egui` 0.38 | MIT/Apache-2.0 | **Adopt** | Panels and viewer |
+| Ratatui 0.30 | MIT | **Adopt** | Terminal panel |
+| `gpui` 0.3, `gpui-kit` 1.1 | Apache-2.0 | **Adopt**, in `gui/` only | Workbench for desktop and browser from one source. Alternatives: Leptos 0.8 (HTML, browser only), egui, Tauri with React (first plan) |
+| `axum` 0.8, `tokio` 1, `getrandom` 0.4 | MIT, MIT/Apache-2.0 | **Adopt**, in `gui/` only | Server of the page and its random token |
+| `wasm-bindgen`, `web-sys`, `js-sys`, `image` 0.25 (no decoders) | MIT/Apache-2.0 | **Adopt**, in `gui/` only | Requests and downloads in the browser; pixel buffer that GPUI expects |
+| Fonts Inter, JetBrains Mono, IBM Plex Sans | OFL-1.1 | **Adopt**, in `gui/web/fonts` | A canvas has no fonts of the system |
 | `num-dual` 0.16 | MIT/Apache-2.0 | Reference | Dual-number design; `mrs-ad` adds fixed capacity and SIMD layout |
 | `petsc-rs` | BSD-2 | Reference | Binding patterns; we write `mrs-petsc-sys` |
 | `fenris` (dormant since 2023), `russell` 6.1 | MIT/Apache-2.0, MIT | Reference | Assembly API; solver wrappers (MUMPS/UMFPACK) |
@@ -1081,7 +1086,7 @@ All figures marked *measured* were produced on shallow clones under `vendors/` o
 7. Which benchmark inputs (NAFEMS-type, phase-field community set) exist in-tree and which must be authored.
 8. Validation datasets for C13 (ablation lesion sizes, skin permeation) — sources, licences, uncertainty.
 9. Smiley Core extension plan SX-1…SX-4 with its maintainers; availability and licence of GGUF chemical language models (H5).
-10. WebGPU availability in the Tauri web views of the three desktop platforms (WebGL2 is the baseline until verified).
+10. Accessibility and text selection of the workbench in the browser, where it is drawn on a canvas.
 11. The UFCx loader of Lane F calls foreign function pointers and therefore needs `unsafe`: decide whether it lives behind `mrs-backend` or `mrs-forms` becomes a seventh audited crate.
 12. Durations in §11 are estimates for a staffed team with model assistance; they are re-planned at each gate.
 
@@ -1138,7 +1143,8 @@ Every architecture decision rests on a proved statement of the technical report 
 | D16 | Min–max decimation for live charts | Prop. 11 | — | U3 |
 | D17 | Perfusion as a reaction kernel; scaled concentration for layered diffusion | Props 12, 13 | — | C6-a, C6-b |
 | D18 | Derivatives across gaps act through differences: the matrix holds the exact derivatives of each side, and Newton–Krylov adds the action of the far side as a difference of the gap terms alone, preconditioned by that matrix. The closest points are found once, since meshes do not move yet | Prop. 2 applied to a part of the residual; differences of the whole residual lose the digits of stiff bodies | DR2 | T6 (flux balance), series resistance |
-| H1–H6 | CPU throughput, device throughput, cost of the libMesh shim, corpus runs unchanged, chemical language models, one React code base | **Hypotheses** (§11.1) | — | gates G1–G7 |
+| D19 | One workbench in Rust and GPUI for desktop and browser, with the functions of Peacock, replaces React, Tauri, Nivo and vtk.js | One source for both front ends; docs/gui/SPECS.md, section 2 | — | docs/gui/ROADMAP.md |
+| H1–H6 | CPU throughput, device throughput, cost of the libMesh shim, corpus runs unchanged, chemical language models, one GPUI code base | **Hypotheses** (§11.1) | — | gates G1–G7 |
 
 ## Appendix E — Review of v1.0 against the implementation (v1.0 → v1.1)
 

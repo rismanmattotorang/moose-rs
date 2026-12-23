@@ -22,6 +22,21 @@ jobs:
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: scripts/check.sh
 
+  gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            gui/target
+          key: gui-${{ runner.os }}-${{ hashFiles('gui/Cargo.lock', 'gui/rust-toolchain.toml') }}
+      - name: Libraries for windows
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig-dev libasound2-dev
+      - run: cargo build --release -p mrs-cli
+      - run: MOOSE_RS_SOLVER="$PWD/target/release/moose-rs" gui/scripts/check.sh
+
   specs:
     runs-on: ubuntu-latest
     steps:

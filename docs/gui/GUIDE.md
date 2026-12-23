@@ -1,0 +1,57 @@
+# Using the workbench
+
+## Start
+
+Build the solver first (`cargo build --release -p mrs-cli`). The workbench finds `moose-rs` beside
+itself or on the `PATH`; `--solver FILE` names another one, also an original MOOSE program.
+
+```bash
+cd gui
+cargo run --release -p mrs-gui -- ../examples/heat_block.i     # desktop
+```
+
+In the browser:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130               # the version in gui/Cargo.lock
+scripts/web.sh                                                 # makes gui/dist
+cargo run --release -p mrs-gui-server -- ../examples --pages dist
+```
+
+Open the address that it prints. The part behind `#` is the token; without it the server refuses.
+The server is for one user on this machine. From another one, use `ssh -L 8765:127.0.0.1:8765`.
+
+## The window
+
+| Place | What it is for |
+|---|---|
+| Left: **Model** | The blocks of the input with their types. A dot marks a finding, grey a block that is switched off. The right mouse button opens a menu |
+| Left: **Files**, **Runs** | Inputs, results and tables of the folder; all runs, with threads for the next one |
+| Middle: **Settings** | The parameters of the selected block: those that are set and those that are required; *All* shows the others. The star puts a parameter into the form, the flask into a study, the arrow back to its default |
+| Middle: **Text** | The input as it is in the file. Settings and text always agree |
+| Middle: **Form** | The parameters with a star, for people who only use the model. *App view* hides the rest |
+| Right: **Graphics** | Mesh and fields. Left button turns (in the plane it shifts), right button or shift shifts, the wheel zooms, a click shows the value; in an element variable it also adds its history to the curves |
+| Right: **Curves** | Postprocessors and vector postprocessors of all files opened |
+| Right: **Study** | Values such as `1 2 5`, `0:1:11` (eleven values from 0 to 1) or `1:1000:4 log` for each parameter |
+| Right: **Versions** | States of the input that were kept, and what changed since |
+| Below | Messages with proposals, the log of the solver, residuals while it solves |
+
+## Keys
+
+`⌘` stands for the control key outside of macOS.
+
+| Key | | Key | |
+|---|---|---|---|
+| ⌘K | Search commands, blocks, object types | ⌘S | Save |
+| ⌘↩ | Run | ⌘. | Stop |
+| ⌘B | Check with the solver | ⌘M | Mesh |
+| ⇧⌘A | Add to the selected block | F2 | Rename with all references |
+| ⌘D | Duplicate | ⌘⌫ | Remove |
+| ⌘/ | Switch a block on or off | ⌘Z, ⇧⌘Z | Undo, redo |
+| ⌘1, ⌘2 | Settings, text | ⌘N | New input |
+
+## Files it writes
+
+Beside your input: the results of the solver, and `name.form.json` if you made a form. In
+`.moose-rs` of the folder: versions, the runs of studies, and the log of what was changed.

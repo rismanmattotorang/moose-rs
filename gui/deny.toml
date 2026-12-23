@@ -1,0 +1,18 @@
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+allow = [
+    "LGPL-2.1-only", "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
+    "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "BSL-1.0", "0BSD", "CC0-1.0", "MPL-2.0", "Unlicense",
+]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow" # GPUI brings many
+wildcards = "allow"         # workspace path dependencies
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
