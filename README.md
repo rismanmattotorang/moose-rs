@@ -1,46 +1,63 @@
-<p align="center"><img src="docs/assets/hero.svg" alt="moose-rs: multiphysics simulation, rebuilt in Rust. By Gaussian.id" width="100%"></p>
+<p align="center"><img src="docs/assets/hero.svg" alt="moose-rs by Gaussian.id: multiphysics simulation, rebuilt in Rust" width="100%"></p>
 
 <p align="center">
   <a href="https://github.com/rismanmattotorang/moose-rs/actions/workflows/ci.yml"><img src="https://github.com/rismanmattotorang/moose-rs/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-LGPL--2.1-blue" alt="Licence LGPL-2.1"></a>
-  <img src="https://img.shields.io/badge/Rust-2024-orange" alt="Rust edition 2024">
-  <img src="https://img.shields.io/badge/status-phases%200--1%20done%2C%202--3%20in%20progress-f08a24" alt="Phases 0 and 1 done, 2 and 3 in progress">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-LGPL--2.1-0a7564" alt="Licence LGPL-2.1"></a>
+  <img src="https://img.shields.io/badge/Rust-2024-0a7564" alt="Rust edition 2024">
+  <img src="https://img.shields.io/badge/stage-research%20software-4a5fc1" alt="Research software">
 </p>
 
-<p align="center"><b>
-<a href="#run-it-in-two-minutes">Run it</a> ·
-<a href="#what-we-can-prove-today">Evidence</a> ·
-<a href="#how-it-works">How it works</a> ·
-<a href="docs/ROADMAP.md">Roadmap</a> ·
-<a href="#build-with-us">Build with us</a>
-</b></p>
+<p align="center">
+<a href="#run-it-in-two-minutes"><b>Get started</b></a> &nbsp;·&nbsp;
+<a href="#what-we-can-prove-today"><b>Evidence</b></a> &nbsp;·&nbsp;
+<a href="#how-it-works"><b>Technology</b></a> &nbsp;·&nbsp;
+<a href="#where-it-is-going"><b>Roadmap</b></a> &nbsp;·&nbsp;
+<a href="site/paper/moose-rs.pdf"><b>Technical paper</b></a> &nbsp;·&nbsp;
+<a href="#build-with-us"><b>Work with us</b></a>
+</p>
 
-## Physics engines should be as easy to ship as any other software
+<br>
 
-Heat, stress, flow, diffusion and electromagnetics decide whether a battery, an implant or a
-coating works. The best open engine for solving them together is
-[MOOSE](https://mooseframework.inl.gov), built at Idaho National Laboratory: decades of validated
-physics, and a C++ stack that takes hours to build and an expert to extend.
+<h2 align="center">Physics engines should be as easy to ship as any other software</h2>
 
-**moose-rs brings that physics to Rust.** It reads the same input files, uses the same object
-names, and is accepted or rejected by the same tests. What changes is everything around the
-physics: one binary, no C++ dependencies, errors that point at the line, and a code base that
-engineers and AI agents can extend safely.
+<p align="center">
+Heat, stress, flow, diffusion and electromagnetics decide whether a battery, an implant or a coating works.<br>
+<a href="https://mooseframework.inl.gov">MOOSE</a>, built at Idaho National Laboratory, is a leading open engine for solving them together, with a C++ stack that takes hours to build and an expert to extend.<br>
+<b>moose-rs brings that physics to Rust:</b> the same input files, the same object names, judged by the same tests.
+</p>
+
+<br>
+
+<table>
+<tr>
+<td width="25%" align="center" valign="top"><h3>2,728</h3>MOOSE tests passing unchanged</td>
+<td width="25%" align="center" valign="top"><h3>363 / 373</h3>first linear systems equal to MOOSE within 1e-12</td>
+<td width="25%" align="center" valign="top"><h3>2.4–9.7×</h3>faster assembly on one diffusion benchmark, one thread</td>
+<td width="25%" align="center" valign="top"><h3>1 binary</h3>no MPI, PETSc or C++ libraries required</td>
+</tr>
+</table>
+
+<p align="center"><sub>Scope and commands for every number: <a href="#what-we-can-prove-today">What we can prove today</a>.</sub></p>
+
+## Why teams choose it
+
+<table>
+<tr>
+<td width="33%" valign="top"><h3>Correct by comparison</h3>Ported objects are judged by MOOSE's own test files: same inputs, same reference results, same tolerances.</td>
+<td width="33%" valign="top"><h3>Exact derivatives</h3>Write the physics as a formula. Automatic differentiation supplies the Jacobian that Newton's method needs.</td>
+<td width="33%" valign="top"><h3>Repeatable to the bit</h3>The same results on 1, 2, 3 or 7 threads, which keeps regression tests and audits simple.</td>
+</tr>
+<tr>
+<td valign="top"><h3>Honest about limits</h3>A feature that is not ported stops the run and says so by name. Nothing is silently substituted.</td>
+<td valign="top"><h3>Simple to deploy</h3>One Rust binary. Errors point at the line of the input that caused them.</td>
+<td valign="top"><h3>Built with AI agents</h3>One agent ports, a second tries to prove it wrong, and the upstream tests decide.</td>
+</tr>
+</table>
 
 ![Temperature of a plate while a heat source runs once around it](docs/assets/moving-source.png)
 
 <p align="center"><sub>Solved by moose-rs: a heat source circles a plate whose conductivity falls with temperature.
 80 × 80 elements, 100 implicit time steps. Input: <a href="examples/moving_source.i">examples/moving_source.i</a></sub></p>
-
-## Why it matters
-
-| | |
-|---|---|
-| **Correct by comparison** | Every ported object is judged by MOOSE's own test files, unchanged: same inputs, same reference results, same tolerances. |
-| **Exact derivatives, written once** | You write the physics as a formula. Its Jacobian comes from automatic differentiation, so Newton's method converges and nobody debugs hand-made derivatives. |
-| **The same answer every time** | Results are identical to the last bit on 1, 2, 3 or 7 threads. Regression tests and audits become simple. |
-| **Honest about its limits** | A feature that is not ported stops the run and says so by name. moose-rs never quietly computes something else. |
-| **Built with AI agents** | A planner ranks what to port next, one agent ports it, a second one tries to prove it wrong, and the upstream tests decide. |
 
 ## Run it in two minutes
 
@@ -74,7 +91,7 @@ An input is a plain text file:
 []
 ```
 
-### Use it in a window or in the browser
+## A workbench for desktop and browser
 
 <img src="gui/assets/logo.svg" alt="Logo of the workbench: a moose of finite elements" width="112" align="right">
 
@@ -115,6 +132,16 @@ of this repository at that date. Each line names the command that repeats it.
 machine. moose-rs runs on one machine, on CPUs, and covers a small
 part of MOOSE: the gates of Phases 2 and 3 are not met yet ([roadmap](docs/ROADMAP.md)). It is research software, not a medical device or a certified engineering tool.
 
+### Speed
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-dark.svg">
+  <img alt="Bar chart: assembly is 2.4 to 9.7 times faster than MOOSE on six element types" src="docs/assets/benchmark-light.svg" width="100%">
+</picture>
+
+The chart covers one diffusion equation on small meshes, one thread and one machine. It says nothing yet about mechanics,
+many cores or clusters. [Method and limits](docs/BENCHMARK.md).
+
 ### What works now
 
 Steady and transient problems in one, two and three dimensions; coupled nonlinear variables;
@@ -128,48 +155,47 @@ adaptivity; mortar constraints. `moose-rs --json` prints every ported class with
 
 ## How it works
 
-```mermaid
-flowchart LR
-  I[MOOSE input file] --> P[Parser and<br/>parameter checks]
-  P --> O[Kernels, materials,<br/>boundary conditions]
-  O --> A[Coloured parallel assembly<br/>with automatic differentiation]
-  A --> N[Newton and<br/>time stepping]
-  N --> R[Exodus, CSV]
-  M[Mesh and finite elements] --> A
-  T[MOOSE's own tests] -. judge .-> R
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <img alt="Pipeline from input file through set-up, assembly and solve to results, checked against MOOSE" src="docs/assets/architecture-light.svg" width="100%">
+</picture>
 
-* **One formula per physics.** A kernel is a few lines of arithmetic at a point. The same source
-  gives the residual, the exact Jacobian and, in Phase 4, the GPU version.
-* **No locks in the hot loop.** Elements are coloured so that neighbours are never assembled
-  together. That is what makes results repeatable.
-* **Small crates.** 22 crates, each depending only on lower layers. All but the assembly and the PETSc interface forbid
-  `unsafe` code.
+* **One formula per physics.** A kernel is a few lines of arithmetic at a point. The same source gives the residual and
+  the exact Jacobian; GPU kernels from that source are planned for Phase 4.
+* **No locks in the hot loop.** Elements are coloured so that neighbours are never assembled together.
+* **Small crates.** 22 crates, each depending only on its own or a lower layer. All but the assembly and the PETSc
+  interface forbid `unsafe` code.
 
-The design and its reasons are in [SPECS.md](SPECS.md).
+The design and its reasons are in [SPECS.md](SPECS.md) and the [technical paper](site/paper/moose-rs.pdf).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/porting-loop-dark.svg">
+  <img alt="Porting loop: plan, port, review, judge, then the next unit" src="docs/assets/porting-loop-light.svg" width="100%">
+</picture>
 
 ## Where it is going
 
-| Phase | You get | State |
-|---|---|---|
-| 0–1 | Input language, test runner, CPU solver | **Done** |
-| 2 | Most framework features on one machine, PETSc solvers, heat transfer module | In progress |
-| 3 | Coupled multi-app simulations, adaptivity, terminal panel, several processes, web panel | In progress |
-| 4 | GPUs from the same source | Planned |
-| 5 | Solid mechanics, phase field, electromagnetics; tissue heating and skin transport models | Planned |
-| 6–7 | FEniCSx forms, openCFS coupling, learned materials with error bars, agent server | Planned |
-| 8 | Flow, porous media, statistics: version 1.0 | Planned |
+| Phase | What you get | State |
+|:---:|---|---|
+| **0–1** | Input language, test runner, CPU solver | ✅ Done |
+| **2** | Most framework features on one machine, PETSc solvers, heat transfer module | 🟢 In progress |
+| **3** | Coupled multi-app simulations, adaptivity, terminal panel, several processes, web panel | 🟢 In progress |
+| **4** | GPUs from the same source | ⚪ Planned |
+| **5** | Solid mechanics, phase field, electromagnetics; tissue heating and skin transport models | ⚪ Planned |
+| **6–7** | FEniCSx forms, openCFS coupling, learned materials with error bars, agent server | ⚪ Planned |
+| **8** | Flow, porous media, statistics: version 1.0 | ⚪ Planned |
 
-Gates, work packages and open items: [docs/ROADMAP.md](docs/ROADMAP.md).
+Each phase ends at a gate that passes on measured evidence only. Gates and open items: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Build with us
 
-* **Engineers and researchers:** run your own MOOSE input. If it stops with *not ported*, open an
-  issue with the message; demand decides the order of work.
-* **Contributors:** read [CLAUDE.md](CLAUDE.md), the working rules for people and agents alike.
-  `scripts/check.sh` must pass. With Claude Code, `/port` takes the next unit from the planner.
-* **Industry partners:** moose-rs is built by the Gaussian R&D Team at
-  [Gaussian.id](https://gaussian.id).
+<table>
+<tr>
+<td width="33%" valign="top"><h3>Engineers and researchers</h3>Run your own MOOSE input. If it stops with <i>not ported</i>, <a href="https://github.com/rismanmattotorang/moose-rs/issues">open an issue</a> with the message; demand decides the order of work.</td>
+<td width="33%" valign="top"><h3>Contributors</h3>Read <a href="CLAUDE.md">CLAUDE.md</a>, the working rules for people and agents. <code>scripts/check.sh</code> must pass. With Claude Code, <code>/port</code> takes the next unit.</td>
+<td width="33%" valign="top"><h3>Industry partners</h3>moose-rs is built by the Gaussian R&amp;D Team at <a href="https://gaussian.id">Gaussian.id</a>.</td>
+</tr>
+</table>
 
 ## Licence and credit
 
