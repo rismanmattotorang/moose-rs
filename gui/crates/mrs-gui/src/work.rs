@@ -1431,7 +1431,8 @@ impl Workbench {
         self.ask(ask, window, cx, move |this, a, _, cx| {
             // a table that the solver has just begun may not be readable yet
             let Ok(Answer::Table(t)) = a else { return };
-            let new = !this.tables.contains_key(&file);
+            // a table read while the solver began it may have had no columns yet
+            let new = (this.tables.get(&file)).is_none_or(|old| old.names != t.names);
             if new && show {
                 let x = t.names.get(t.default_x()).cloned();
                 for n in t.names.iter().filter(|n| Some(*n) != x.as_ref()).take(8) {
