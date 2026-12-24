@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOOSE-RS: multiphysics simulation in Rust</title>
+<meta name="description" content="An open-source Rust port of the MOOSE multiphysics framework. It reads MOOSE input files, needs no C++ libraries, and is checked by MOOSE's own tests, unchanged.">
+<link rel="canonical" href="https://rismanmattotorang.github.io/moose-rs/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MOOSE-RS">
+<meta property="og:title" content="MOOSE-RS: multiphysics simulation in Rust">
+<meta property="og:description" content="An open-source Rust port of the MOOSE multiphysics framework. It reads MOOSE input files, needs no C++ libraries, and is checked by MOOSE's own tests, unchanged.">
+<meta property="og:url" content="https://rismanmattotorang.github.io/moose-rs/">
+<meta property="og:image" content="https://rismanmattotorang.github.io/moose-rs/assets/img/social.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="MOOSE-RS: multiphysics simulation, rebuilt in Rust">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="MOOSE-RS: multiphysics simulation in Rust">
+<meta name="twitter:description" content="An open-source Rust port of the MOOSE multiphysics framework. It reads MOOSE input files, needs no C++ libraries, and is checked by MOOSE's own tests, unchanged.">
+<meta name="twitter:image" content="https://rismanmattotorang.github.io/moose-rs/assets/img/social.png">
+<meta name="theme-color" content="#fafbfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b131f" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/style.css">
+<script>(function(d){d.className="js";var t;try{t=localStorage.getItem("theme")}catch(e){}d.dataset.theme=t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")})(document.documentElement)</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg class="vh" aria-hidden="true"><symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol><symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol><symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol><symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol><symbol id="play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"/></symbol><symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol><symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></symbol><symbol id="sigma" viewBox="0 0 24 24"><path d="M18 6V4H6l7 8-7 8h12v-2"/></symbol><symbol id="stop" viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M12 8v5M12 16.5v.01"/></symbol><symbol id="flame" viewBox="0 0 24 24"><path d="M12 3c1 4 5 5.500 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .5 1.500 1.500 2 2 2C12.500 9 11 6 12 3Z"/></symbol><symbol id="mesh" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M3 17l9-6 9 6"/></symbol><symbol id="wave" viewBox="0 0 24 24"><path d="M3 20V4M3 20h18M6 16c3 0 3-9 6-9s3 6 8 6"/></symbol><symbol id="link" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M9 6h6a3 3 0 0 1 3 3v6M15 18H9a3 3 0 0 1-3-3V9"/></symbol><symbol id="grid" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h18M12 3v18M12 7.500h9M16.500 3v9"/></symbol><symbol id="save" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 3-6.200L4 8M4 3v5h5M12 8v4l3 2"/></symbol><symbol id="same" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16"/></symbol><symbol id="shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 7.500-8 9-4.500-1.500-8-4-8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol><symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol><symbol id="win" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></symbol><symbol id="test" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.500 18.500A1.700 1.700 0 0 0 6 21h12a1.700 1.700 0 0 0 1.500-2.500L14 9V3M7.500 14h9"/></symbol><symbol id="book" viewBox="0 0 24 24"><path d="M12 6c-2-1.500-5-2-9-2v14c4 0 7 .5 9 2 2-1.500 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14"/></symbol><symbol id="code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol><symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol><symbol id="bug" viewBox="0 0 24 24"><rect x="8" y="7" width="8" height="13" rx="4"/><path d="M9 7a3 3 0 0 1 6 0M3 13h5M16 13h5M4 7l4 3M20 7l-4 3M4 20l4-3M20 20l-4-3"/></symbol><symbol id="git" viewBox="0 0 24 24"><path d="M9 19c-4.500 1.400-4.500-2.300-6.300-2.800M15.300 21.500v-3.500c0-1 .1-1.400-.5-2 2.800-.3 5.700-1.400 5.700-6.200a4.800 4.800 0 0 0-1.300-3.300 4.500 4.500 0 0 0-.1-3.300s-1.100-.3-3.500 1.300a12 12 0 0 0-6.300 0C6.900 2.900 5.800 3.200 5.800 3.200a4.500 4.500 0 0 0-.1 3.300 4.800 4.800 0 0 0-1.300 3.300c0 4.800 2.900 5.900 5.700 6.200-.6.600-.6 1.200-.5 2v3.500"/></symbol></svg>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#main"><img src="favicon.svg" alt="" width="32" height="32">MOOSE-RS</a>
+    <button class="iconbtn theme" type="button" aria-label="Use the dark theme"><svg class="icon sun" aria-hidden="true"><use href="#sun"/></svg><svg class="icon moon" aria-hidden="true"><use href="#moon"/></svg></button>
+    <button class="iconbtn menu" type="button" aria-label="Open the menu" aria-expanded="false" aria-controls="nav"><svg class="icon" aria-hidden="true"><use href="#menu"/></svg></button>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="#overview">Overview</a><a href="#features">Features</a><a href="#architecture">Architecture</a><a href="#results">Results</a><a href="#quick-start">Quick start</a><a href="#roadmap">Roadmap</a><a href="#resources">Docs</a><a href="paper/moose-rs.pdf">Paper</a>
+      <a class="btn small" href="https://github.com/rismanmattotorang/moose-rs"><svg class="icon" aria-hidden="true"><use href="#git"/></svg>GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+<!-- ================= Hero ================= -->
+
+<section class="hero" aria-labelledby="h-hero">
+  <div class="wrap grid">
+    <div class="hero-copy s6">
+      <span class="badge">Research software, version 0.1.0</span>
+      <h1 id="h-hero">Multiphysics simulation, rebuilt in Rust</h1>
+      <p class="lead">MOOSE-RS computes how heat, diffusion and electric current act together in a part or a material. It reads the input files of MOOSE, the open framework from Idaho National Laboratory, and MOOSE's own tests decide whether its answers are right.</p>
+      <div class="cta"><a class="btn primary" href="#quick-start">Get started</a><a class="btn" href="paper/moose-rs.pdf">Read the paper</a></div>
+      <ul class="facts">
+<li><svg class="icon" aria-hidden="true"><use href="#check"/></svg>One binary</li>
+<li><svg class="icon" aria-hidden="true"><use href="#check"/></svg>No C++ libraries needed</li>
+<li><svg class="icon" aria-hidden="true"><use href="#check"/></svg>LGPL-2.1</li></ul>
+    </div>
+    <div class="s6">
+      <div class="demo">
+        <div class="demo-cmd mono" tabindex="0" role="group" aria-label="Command"><span>$</span> cargo run --release -p mrs-cli -- -i examples/moving_source.i</div>
+        <div class="demo-body">
+<pre tabindex="0" aria-label="Part of the input file"><code><span class="k">[Kernels]</span>
+  <span class="k">[conduction]</span>
+    type = ADMatDiffusion
+    variable = T
+    diffusivity = k
+  <span class="k">[]</span>
+<span class="k">[]</span>
+
+<span class="k">[Materials]</span>
+  <span class="k">[k]</span> <span class="d"># W/(m K)</span>
+    type = ADParsedMaterial
+    property_name = k
+    coupled_variables = T
+    expression = <span class="s">'20+30*
+      exp(-(T-300)/400)'</span>
+  <span class="k">[]</span>
+<span class="k">[]</span></code></pre>
+          <figure>
+            <div class="plate" role="img" aria-label="Temperature of a square plate while a heat source runs once around it. The hot spot leaves a cooling trail."></div>
+            <div class="readout"><span>time <b id="t">20.0 s</b><br>hottest <b id="tm">470 K</b></span>
+            <button class="play" type="button" aria-pressed="false" aria-label="Play the animation"><svg class="icon i-play" aria-hidden="true"><use href="#play"/></svg><svg class="icon i-pause" aria-hidden="true"><use href="#pause"/></svg></button></div>
+          </figure>
+        </div>
+      </div>
+      <p class="demo-note">A real result: a heat source circles a plate that conducts less heat as it gets hotter. 80 by 80 elements, 100 time steps. The input is shortened here; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/examples/moving_source.i">see the whole file</a>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= Problem ================= -->
+
+<section class="section alt" id="problem" aria-labelledby="h-problem">
+  <div class="wrap">
+    <div class="head"><h2 id="h-problem">Good physics, hard to ship</h2>
+    <p>Whether a battery, an implant or a coating works depends on several kinds of physics at once. MOOSE solves them together, with decades of validated work behind it. The difficulty lies in what surrounds the physics.</p></div>
+    
+<div class="grid"><div class="pain s6 s3"><h3>Hard to build</h3><p>The MOOSE stack is C++ on top of large libraries. It takes hours to build and an expert to extend.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/README.md">README</a></p></div><div class="pain s6 s3"><h3>Physics written twice</h3><p>To run on graphics cards, MOOSE maintains a second set of physics objects beside the first.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper, Section I</a></p></div><div class="pain s6 s3"><h3>Safety rests on discipline</h3><p>In C++, the compiler does not enforce memory and thread safety. In a framework this large, people have to.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper, Section I</a></p></div><div class="pain s6 s3"><h3>No Rust alternative to adopt</h3><p>A search in December 2026 found no Rust binding to MOOSE or its mesh library, and no mature finite element stack in Rust.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper, Sections I and II</a></p></div></div>
+  </div>
+</section>
+
+<!-- ================= Overview ================= -->
+
+<section class="section" id="overview" aria-labelledby="h-overview">
+  <div class="wrap">
+    <div class="head"><h2 id="h-overview">Keep the physics. Replace what surrounds it.</h2>
+    <p>MOOSE-RS ports what users depend on, which is the input language, the objects and the tests, onto a Rust core. Three ideas carry the design.</p></div>
+    
+<div class="grid">
+<div class="card idea s4 reveal"><span class="ic"><svg class="icon" aria-hidden="true"><use href="#file"/></svg></span><h3>Keep the contract</h3><p>The same input files, the same object names, the same tests. If you know MOOSE, you know how to use MOOSE-RS.</p><p class="more">A ported object counts as correct when the MOOSE tests that use it pass unchanged, within their own tolerances.</p></div>
+<div class="card idea s4 reveal"><span class="ic"><svg class="icon" aria-hidden="true"><use href="#sigma"/></svg></span><h3>Write each formula once</h3><p>You write the physics as a formula. The program derives everything the solver needs from it, so nobody debugs derivatives by hand.</p><p class="more">Automatic differentiation gives the exact Jacobian for Newton's method. GPU versions from the same source are planned for Phase 4.</p></div>
+<div class="card idea s4 reveal"><span class="ic"><svg class="icon" aria-hidden="true"><use href="#stop"/></svg></span><h3>Never guess</h3><p>If a feature is missing, the run stops and names it. MOOSE-RS does not quietly compute something else.</p><p class="more">The message gives the line of the input, the object and the MOOSE module it belongs to.</p></div></div>
+    <div class="code" style="margin-top:28px"><pre tabindex="0" aria-label="Message for a feature that is not ported"><code><span class="d"># what "never guess" looks like: an input that asks for a flow object</span>
+*** NOT PORTED ***
+np.i:10.2: 'INSFVMomentumAdvection' ([Kernels]) is a MOOSE object of 'navier_stokes'
+that is not ported yet; `cargo xtask plan` shows its place in the porting order</code></pre></div>
+  </div>
+</section>
+
+<!-- ================= Features ================= -->
+
+<section class="section alt" id="features" aria-labelledby="h-features">
+  <div class="wrap">
+    <div class="head"><h2 id="h-features">What works today</h2>
+    <p>MOOSE-RS covers a small part of MOOSE so far. These are the parts you can use now.</p></div><div class="group"><h3>Physics and numerics</h3>
+<div class="grid">
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#flame"/></svg>Heat transfer</h4><p>Model heat as it conducts, radiates and crosses gaps.</p><p class="more">Conduction, storage, convection, radiation, Joule heating, thermal contact, and radiation between the surfaces of a cavity. The module is partly ported: 163 of its 311 upstream tests pass.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#wave"/></svg>Steady and transient problems</h4><p>Solve in one, two or three dimensions, with time steps that adapt.</p><p class="more">Fifteen implicit and explicit time integrators. Coupled nonlinear variables; vector, array and scalar variables; Lagrange elements of first and second order.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#mesh"/></svg>Meshing in the input file</h4><p>Build and change the mesh without a separate tool.</p><p class="more">76 mesh generators, among them extrusion, stitching, cuts along planes and level sets, and surfaces from STL files. Exodus meshes can be read.</p></div></div></div><div class="group"><h3>Coupling and long runs</h3>
+<div class="grid">
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#link"/></svg>Coupled applications</h4><p>Run several models together and pass fields between them.</p><p class="more">Full-solve, transient and centroid applications with sub-cycling. Fixed-point iterations report how fast they contract.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Adaptive meshes and contact</h4><p>Refine where the solution needs it, and tie parts together.</p><p class="more">Local refinement with hanging nodes, indicators and markers. Mortar constraints in 2D and 3D, and meshes that move with the solution.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#save"/></svg>Stop, recover, restart</h4><p>An interrupted run continues to the same result.</p><p class="more">For three time integrators, a run recovered from its checkpoint ends with the same bits as one without a break.</p></div></div></div><div class="group"><h3>Trust</h3>
+<div class="grid">
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#same"/></svg>The same answer every time</h4><p>Thread count does not change the result, down to the last bit.</p><p class="more">Checked on 1, 2, 3 and 7 threads. Elements are coloured so that neighbours are never assembled at the same time.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#sigma"/></svg>Exact derivatives</h4><p>Newton's method gets the Jacobian that belongs to the formula.</p><p class="more">Checked against differences of the residual and by MOOSE's own Jacobian tests.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>Careful with bad input</h4><p>Broken files give an error, with the place where it is.</p><p class="more">The parsers for inputs, expressions, Exodus files, checkpoints and STL files are fuzzed. User expressions are interpreted, never compiled.</p></div></div></div><div class="group"><h3>Tools</h3>
+<div class="grid">
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#win"/></svg>Workbench</h4><p>See the model, change it and solve it in one window.</p><p class="more">The input as a tree with documentation, checks while you type, fields, curves and parameter studies. One Rust code base for the desktop and the browser.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#term"/></svg>Terminal panel</h4><p>Watch a run and stop it cleanly.</p><p class="more">Residuals, step sizes, results and the console in the terminal. Stop after the current step or write a checkpoint.</p></div>
+<div class="card s4 reveal"><h4><svg class="icon" aria-hidden="true"><use href="#test"/></svg>MOOSE test runner</h4><p>Run MOOSE's test specifications as they are.</p><p class="more">The runner compares Exodus, CSV and JSON results by MOOSE's rules, so parity can be measured at any commit.</p></div></div></div>
+    <figure class="shot reveal"><img src="assets/img/workbench.webp" srcset="assets/img/workbench-800.webp 800w, assets/img/workbench.webp 1440w" sizes="(min-width: 1240px) 1200px, 94vw" width="1440" height="872" loading="lazy" decoding="async" alt="The workbench with a heated steel block: the tree of the model on the left, settings of the mesh in the middle, the temperature field in colour on the right and the residual curve below it.">
+    <figcaption>The workbench with <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/examples/hot_corner.i">examples/hot_corner.i</a>, a cooled block with a source in one corner. <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/gui/GUIDE.md">Read the guide</a></figcaption></figure>
+  </div>
+</section>
+
+<!-- ================= Architecture ================= -->
+
+<section class="section" id="architecture" aria-labelledby="h-arch">
+  <div class="wrap">
+    <div class="head"><h2 id="h-arch">Architecture</h2>
+    <p>22 small Rust packages, called crates, in layers. A crate depends only on its own layer or a lower one, so each part can be read, tested and replaced alone. Choose a crate to see what it does.</p></div>
+    <div class="arch">
+      <div class="stack">
+<div class="layer"><div><h3>Command and control</h3><p class="what">What you start and what you see</p></div><div class="chips"><button class="chip" type="button" aria-pressed="false" data-d="The command line program moose-rs: runs, tests, the terminal panel and the list of classes.">cli</button><button class="chip" type="button" aria-pressed="false" data-d="The terminal panel of a run: residuals, step sizes, results, console and two commands.">tui</button><button class="chip" type="button" aria-pressed="false" data-d="Runs as child processes, with a stream of typed events and the commands stop and checkpoint. Every command is logged.">control</button><button class="chip" type="button" aria-pressed="false" data-d="Runs MOOSE test specifications unchanged and compares results as MOOSE does.">test</button></div></div>
+<div class="layer"><div><h3>Physics modules</h3><p class="what">One crate for each MOOSE module</p></div><div class="chips"><button class="chip" type="button" aria-pressed="false" data-d="Physics objects of the MOOSE heat transfer module: conduction, convection, radiation, gaps and Joule heating.">mod-heat-transfer</button></div></div>
+<div class="layer"><div><h3>Engine</h3><p class="what">Builds the equations and solves them</p></div><div class="chips"><button class="chip" type="button" aria-pressed="false" data-d="Turns the blocks of an input file into a problem: mesh, variables, objects and outputs.">actions</button><button class="chip" type="button" aria-pressed="false" data-d="Physics objects of the framework and their registry: kernels, boundary conditions, materials, functions and postprocessors.">objects</button><button class="chip" type="button" aria-pressed="true" data-d="Computes residual and Jacobian over coloured elements without locks. It holds the only unsafe code outside the optional PETSc interface.">assembly</button><button class="chip" type="button" aria-pressed="false" data-d="The Newton solver, steady and transient runs, auxiliary fields, postprocessors and output.">exec</button><button class="chip" type="button" aria-pressed="false" data-d="Sub-applications of a problem and the transfers between them.">multiapp</button><button class="chip" type="button" aria-pressed="false" data-d="Several processes that share the assembly of one problem. The exchange through MPI is not yet run with more than one process.">parallel</button></div></div>
+<div class="layer"><div><h3>Numerics and files</h3><p class="what">Meshes, elements, matrices, formats</p></div><div class="chips"><button class="chip" type="button" aria-pressed="false" data-d="Unstructured meshes, structured generators and mesh modifiers.">mesh</button><button class="chip" type="button" aria-pressed="false" data-d="Reference elements, quadrature and shape functions.">fe</button><button class="chip" type="button" aria-pressed="false" data-d="Numbers the unknowns and colours the elements.">dof</button><button class="chip" type="button" aria-pressed="false" data-d="Sparse matrices with direct and Krylov solvers, in safe Rust. PETSc can be used instead.">linalg</button><button class="chip" type="button" aria-pressed="false" data-d="Exodus II and CSV files in safe Rust.">io</button><button class="chip" type="button" aria-pressed="false" data-d="Declarations of the PETSc functions in use. Empty unless PETSc is switched on.">petsc-sys</button></div></div>
+<div class="layer"><div><h3>Foundation</h3><p class="what">Input language and exact derivatives</p></div><div class="chips"><button class="chip" type="button" aria-pressed="false" data-d="The MOOSE input language: a parser that loses nothing, a writer, merging and brace expansion.">hit</button><button class="chip" type="button" aria-pressed="false" data-d="Typed, documented object parameters, with checks for unused ones.">params</button><button class="chip" type="button" aria-pressed="false" data-d="An interpreter for formulas in input files. It never compiles or runs user code.">expr</button><button class="chip" type="button" aria-pressed="false" data-d="Dual numbers that carry a value and its derivatives together.">ad</button><button class="chip" type="button" aria-pressed="false" data-d="Errors that point at the place in the input, and shared number types.">core</button></div></div>
+<div class="layer ext"><div><h3>Optional, outside</h3><p class="what">Not needed to build or run</p></div><div class="chips"><span class="chip">PETSc</span><span class="chip">MPI</span></div></div>
+      </div>
+      <div class="detail" id="crate" aria-live="polite"><h3>mrs-assembly</h3><p>Computes residual and Jacobian over coloured elements without locks. It holds the only unsafe code outside the optional PETSc interface.</p></div>
+    </div>
+    <p class="src" style="margin-top:18px">The workbench is a separate workspace in <a href="https://github.com/rismanmattotorang/moose-rs/tree/main/gui">gui/</a> that drives the solver as a child process. The paper describes a target of 49 crates; a crate is created when it has content. Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md">SPECS.md</a>, Section 4.1.</p>
+  </div>
+</section>
+
+<!-- ================= How it works ================= -->
+
+<section class="section alt" id="how-it-works" aria-labelledby="h-how">
+  <div class="wrap">
+    <div class="head"><h2 id="h-how">From input to answer</h2><p>One text file goes in. Fields and tables come out.</p></div>
+    <div class="flow"><svg class="wide" viewBox="0 0 1180 330" role="img" aria-labelledby="fw"><title id="fw">Data flow: an input file is parsed and checked, becomes a mesh and physics objects, is assembled into residual and Jacobian, solved by Newton steps, and written to Exodus and CSV files. MOOSE's own tests judge the output.</title><defs><marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><rect class="" x="5" y="100" width="170" height="78" rx="10"/><text x="90.0" y="136.0">Input file</text><text class="sub" x="90.0" y="156.0">text, MOOSE syntax</text><rect class="" x="225" y="100" width="190" height="78" rx="10"/><text x="320.0" y="136.0">Parser and checks</text><text class="sub" x="320.0" y="156.0">every parameter known</text><rect class="" x="470" y="25" width="190" height="78" rx="10"/><text x="565.0" y="61.0">Physics objects</text><text class="sub" x="565.0" y="81.0">kernels, materials, BCs</text><rect class="" x="470" y="175" width="190" height="78" rx="10"/><text x="565.0" y="211.0">Mesh and elements</text><text class="sub" x="565.0" y="231.0">generated or Exodus</text><rect class="hot" x="715" y="100" width="190" height="78" rx="10"/><text x="810.0" y="136.0">Assembly</text><text class="sub" x="810.0" y="156.0">residual and Jacobian</text><rect class="hot" x="955" y="25" width="220" height="78" rx="10"/><text x="1065.0" y="61.0">Newton, time steps</text><text class="sub" x="1065.0" y="81.0">built-in solver or PETSc</text><rect class="" x="955" y="175" width="220" height="78" rx="10"/><text x="1065.0" y="211.0">Results</text><text class="sub" x="1065.0" y="231.0">Exodus, CSV, JSON</text><path class="ln " d="M175 139H223" marker-end="url(#aw)"/><path class="ln " d="M415 128C445 128 440 64 468 64" marker-end="url(#aw)"/><path class="ln " d="M415 150C445 150 440 214 468 214" marker-end="url(#aw)"/><path class="ln " d="M660 64C690 64 685 128 713 128" marker-end="url(#aw)"/><path class="ln " d="M660 214C690 214 685 150 713 150" marker-end="url(#aw)"/><path class="ln " d="M905 122C935 122 925 75 953 75" marker-end="url(#aw)"/><path class="ln " d="M953 50C880 30 810 40 810 98" marker-end="url(#aw)"/><path class="ln " d="M1065 103V173" marker-end="url(#aw)"/><text class="lbl" x="850" y="30">next guess</text><rect class="judge" x="470" y="272" width="190" height="54" rx="10"/><text x="565.0" y="296.0"></text><text class="sub" x="565.0" y="316.0"></text><text x="565" y="304">MOOSE's own tests</text><path class="ln dash" d="M660 299H1065V255" marker-end="url(#aw)"/><text class="lbl" x="850" y="318">compare, unchanged</text></svg><svg class="narrow" viewBox="0 0 340 640" role="img" aria-labelledby="fn"><title id="fn">Data flow from the input file through parser, objects and mesh, assembly and Newton steps to the results, which MOOSE's own tests judge.</title><defs><marker id="an" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><rect class="" x="70" y="5" width="200" height="66" rx="10"/><text x="170.0" y="35.0">Input file</text><text class="sub" x="170.0" y="55.0">text, MOOSE syntax</text><rect class="" x="70" y="105" width="200" height="66" rx="10"/><text x="170.0" y="135.0">Parser and checks</text><text class="sub" x="170.0" y="155.0">every parameter known</text><rect class="" x="2" y="210" width="162" height="66" rx="10"/><text x="83.0" y="240.0">Physics objects</text><text class="sub" x="83.0" y="260.0">kernels, materials</text><rect class="" x="176" y="210" width="162" height="66" rx="10"/><text x="257.0" y="240.0">Mesh and elements</text><text class="sub" x="257.0" y="260.0">generated or Exodus</text><rect class="hot" x="70" y="315" width="200" height="66" rx="10"/><text x="170.0" y="345.0">Assembly</text><text class="sub" x="170.0" y="365.0">residual and Jacobian</text><rect class="hot" x="70" y="415" width="200" height="66" rx="10"/><text x="170.0" y="445.0">Newton, time steps</text><text class="sub" x="170.0" y="465.0">built-in or PETSc</text><rect class="" x="70" y="515" width="200" height="66" rx="10"/><text x="170.0" y="545.0">Results</text><text class="sub" x="170.0" y="565.0">Exodus, CSV, JSON</text><path class="ln " d="M170 71V103" marker-end="url(#an)"/><path class="ln " d="M140 171C140 192 83 188 83 208" marker-end="url(#an)"/><path class="ln " d="M200 171C200 192 257 188 257 208" marker-end="url(#an)"/><path class="ln " d="M83 276C83 297 140 293 140 313" marker-end="url(#an)"/><path class="ln " d="M257 276C257 297 200 293 200 313" marker-end="url(#an)"/><path class="ln " d="M170 381V413" marker-end="url(#an)"/><path class="ln " d="M270 448C318 448 318 348 272 348" marker-end="url(#an)"/><path class="ln " d="M170 481V513" marker-end="url(#an)"/><text class="lbl" x="170" y="616">judged by MOOSE's own tests, unchanged</text></svg></div>
+    <ol class="steps">
+<li><h3>Describe the problem</h3><p>You write a text file with the mesh, the unknowns, the physics, the boundary conditions and the outputs. Most MOOSE users already have one.</p></li>
+<li><h3>Check it before solving</h3><p>The parser reads the blocks and checks every parameter. Unknown names, missing values and circular dependencies stop here, with the line they came from.</p></li>
+<li><h3>Build the problem</h3><p>The blocks become a mesh with numbered unknowns, and objects that hold the physics. Elements are coloured so that no two in a colour share an unknown.</p></li>
+<li><h3>Assemble the equations</h3><p>For each element, every formula runs once on numbers that carry their derivatives. That gives the residual, which is how wrong the current guess is, and the Jacobian, which says how to correct it.</p></li>
+<li><h3>Solve, step by step</h3><p>Newton's method repeats assembly and a linear solve until the residual is small enough. For transient problems this happens in every time step.</p></li>
+<li><h3>Write the results</h3><p>Fields go to an Exodus file that opens in ParaView. Tables go to CSV or JSON. Checkpoints let the run continue later.</p></li></ol>
+  </div>
+</section>
+
+<!-- ================= Deep dive ================= -->
+
+<section class="section" id="deep-dive" aria-labelledby="h-deep">
+  <div class="wrap">
+    <div class="head"><h2 id="h-deep">Technical deep dive</h2><p>Design decisions rest on a proof in the paper or are marked as a hypothesis to be measured. Open a topic for the reasoning and the trade-off.</p></div>
+    <div class="acc">
+<details><summary><h3>Algorithms: exact derivatives<span>Each number carries its own derivatives through the calculation.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>Kernels are written once, generic over the number type. With plain numbers they return the residual. With dual numbers of fixed capacity they return the residual and the exact row of the Jacobian together. The paper proves that the result is exact and bounds the cost: at most (1 + 3n) L operations for a program of L steps with n derivatives.</p><p><strong>Trade-off:</strong> the cost grows with the number of unknowns per element. If hot kernels turn out too slow, the plan allows hand-written Jacobians for the ten hottest, each with a check against the automatic one.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper</a>, Section III, Theorem 2; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md">SPECS.md</a>, Section 3.3</p></div></details>
+<details><summary><h3>Algorithms: repeatable parallel assembly<span>Threads never write to the same place, so there is nothing to lock.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>Elements that share an unknown get different colours. All elements of one colour are assembled at the same time, and the order of summation is fixed. The result is identical to the last bit for any number of threads.</p><p>The same rule extends to processes. Three cases gave the same output files, byte for byte, with 1, 2 and 3 processes that exchanged their parts through files.</p><p><strong>Trade-off:</strong> colouring fixes the order of work and gives up some freedom in scheduling. In return, regression tests and audits can compare bits.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper</a>, Section III, Theorem 4; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PARALLEL.md">docs/PARALLEL.md</a></p></div></details>
+<details><summary><h3>Design: tolerances that mean something<span>Two correct programs still round differently. The comparison has to allow for that, and for nothing more.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>Each entry of a residual is a sum of many terms. MOOSE-RS compares entries relative to the sum of the absolute values of those terms. The paper derives this from a bound on the effect of the order of summation.</p><p>With this measure, 363 of 373 first linear systems agree with MOOSE to 1e-12. The other ten are explained one by one in the roadmap.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper</a>, Section III; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>, gate G1b</p></div></details>
+<details><summary><h3>Design: coupling that reports its own health<span>Iterating between two solvers only works if each round shrinks the error.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>A fixed-point iteration converges when its contraction factor is below one. MOOSE-RS reports the factor it observes. Transfers of fields declare their kind: amounts such as energy use a projection that conserves them, values such as temperature are interpolated.</p><p><strong>Trade-off:</strong> the user has to say what kind of quantity is passed. In return, energy does not disappear between two meshes unnoticed.</p><p class="src">Source: <a href="paper/moose-rs.pdf">paper</a>, Section III, Theorem 3; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md">SPECS.md</a>, Appendix D</p></div></details>
+<details><summary><h3>Performance<span>In the one benchmark so far, assembly takes 2.4 to 9.7 times less processor time than in MOOSE.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>Loops over quadrature points are compiled for each element type and allocate no memory. The measurement covers one diffusion equation on small meshes, with one thread on one machine. MOOSE offers far more for each element, and part of its time pays for that generality.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/BENCHMARK.md">docs/BENCHMARK.md</a></p></div></details>
+<details><summary><h3>Security<span>Input files, meshes and checkpoints are treated as untrusted data.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>All crates forbid unsafe code except the assembly and the PETSc interface. In a build without PETSc, unsafe code exists in one file, the assembly scatter.</p><p>The parsers for inputs, expressions, Exodus files, checkpoints and STL files have fuzz targets. Formulas in an input are interpreted and never compiled or run as code. The workbench server asks for a token and serves one user on one machine.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/README.md">README</a>; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md">SPECS.md</a>, Section 9; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/gui/GUIDE.md">docs/gui/GUIDE.md</a></p></div></details>
+<details><summary><h3>Scalability<span>Today MOOSE-RS runs on one machine, on CPUs.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>Assembly uses all cores. A first version with several processes shares the assembly loops, but every process holds the whole problem, so it does not help with problems that exceed the memory of one machine. The exchange through MPI compiles and has not yet been run with more than one process.</p><p>With PETSc installed, <code>--petsc</code> solves with the solvers and options that MOOSE uses, on one process. Distributed meshes and GPU kernels are open.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PARALLEL.md">docs/PARALLEL.md</a>; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PETSC.md">docs/PETSC.md</a></p></div></details>
+<details><summary><h3>Method: porting with AI agents<span>One agent ports, a second tries to prove it wrong, and MOOSE's tests decide.</span></h3><svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="in"><p>A planner ranks what to port next by the tests it unlocks. The author of a unit starts from the C++ source and writes tests first. The reviewer works without the author's context. In the first phase that review found 19 defects, all fixed.</p><p><strong>Trade-off:</strong> the method trusts the MOOSE test corpus. What the tests do not cover has to be covered by exact solutions and convergence studies.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/CLAUDE.md">CLAUDE.md</a>; <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a></p></div></details></div>
+  </div>
+</section>
+
+<!-- ================= Results ================= -->
+
+<section class="section alt" id="results" aria-labelledby="h-results">
+  <div class="wrap">
+    <div class="head"><h2 id="h-results">Measured, with the limits stated</h2>
+    <p>These numbers come from one desktop machine (Intel Core i3-8100, 4 cores, macOS) in December 2026. The project's documents name the command that repeats each one.</p></div>
+    <div class="tiles">
+      <div class="tile"><b>2,728</b><span>MOOSE tests pass unchanged, of 4,838 in the directories covered</span></div>
+      <div class="tile"><b>10,102</b><span>of 10,106 MOOSE input files are read and written back. The other 4 are invalid on purpose</span></div>
+      <div class="tile"><b>363 of 373</b><span>first linear systems agree with MOOSE entry by entry; the other 10 are explained</span></div>
+      <div class="tile"><b>13,141</b><span>parameters of 816 ported classes compared with MOOSE, no contradicting default</span></div>
+    </div>
+    <div class="panel">
+      <h3>MOOSE's own tests</h3>
+      <p>Forty-five test directories of the framework and the heat transfer module, with the built-in solver. Inputs, reference results and tolerances are MOOSE's own.</p>
+      <div class="seg" role="img" aria-label="Of 4,838 tests: 2,728 passed, 37 failed with a listed reason, 1,477 stopped as not ported, 596 skipped."><i class="c1" style="flex:2728" data-tip="Passed: 2,728 of 4,838"></i><i class="cb" style="flex:37" data-tip="Failed, each with a listed reason: 37 of 4,838"></i><i class="n1" style="flex:1477" data-tip="Stopped as not ported: 1,477 of 4,838"></i><i class="n2" style="flex:596" data-tip="Skipped: 596 of 4,838"></i></div>
+      <ul class="legend">
+<li><i class="c1"></i>Passed <b>2,728</b></li>
+<li><i class="cb"></i>Failed, each with a listed reason <b>37</b></li>
+<li><i class="n1"></i>Stopped as not ported <b>1,477</b></li>
+<li><i class="n2"></i>Skipped <b>596</b></li></ul>
+      <p class="src" style="margin-top:16px">Skipped tests need MPI, an optional library, or a test that did not pass. Repeat with <code>scripts/sweep.sh</code>. Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/README.md">README</a>, <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PARITY.md">docs/PARITY.md</a></p>
+    </div>
+    <div class="panel">
+      <h3>Assembly speed compared with MOOSE</h3>
+      <p>How many times less processor time MOOSE-RS needs for one residual and one Jacobian. One thread, least of three runs.</p>
+      <ul class="legend" style="margin-top:18px">
+<li><i class="c1"></i>Linear physics, Jacobian written by hand in MOOSE</li>
+<li><i class="c2"></i>Nonlinear physics, automatic derivatives in both</li></ul>
+      <ul class="bars">
+<li><span class="name">Triangle<small>TRI3, 28,800 elements</small></span><span class="pair"><span class="b" data-tip="TRI3, linear: MOOSE 148 ms, MOOSE-RS 50 ms"><i class="c1" style="--v:3.0"></i>3.0×</span><span class="b" data-tip="TRI3, nonlinear: MOOSE 407 ms, MOOSE-RS 127 ms"><i class="c2" style="--v:3.2"></i>3.2×</span></span></li>
+<li><span class="name">Quadrilateral<small>QUAD4, 22,500 elements</small></span><span class="pair"><span class="b" data-tip="QUAD4, linear: MOOSE 145 ms, MOOSE-RS 44 ms"><i class="c1" style="--v:3.3"></i>3.3×</span><span class="b" data-tip="QUAD4, nonlinear: MOOSE 399 ms, MOOSE-RS 104 ms"><i class="c2" style="--v:3.8"></i>3.8×</span></span></li>
+<li><span class="name">Quadrilateral, 2nd order<small>QUAD9, 8,100 elements</small></span><span class="pair"><span class="b" data-tip="QUAD9, linear: MOOSE 216 ms, MOOSE-RS 51 ms"><i class="c1" style="--v:4.2"></i>4.2×</span><span class="b" data-tip="QUAD9, nonlinear: MOOSE 594 ms, MOOSE-RS 96 ms"><i class="c2" style="--v:6.2"></i>6.2×</span></span></li>
+<li><span class="name">Tetrahedron<small>TET4, 41,472 elements</small></span><span class="pair"><span class="b" data-tip="TET4, linear: MOOSE 313 ms, MOOSE-RS 132 ms"><i class="c1" style="--v:2.4"></i>2.4×</span><span class="b" data-tip="TET4, nonlinear: MOOSE 864 ms, MOOSE-RS 261 ms"><i class="c2" style="--v:3.3"></i>3.3×</span></span></li>
+<li><span class="name">Hexahedron<small>HEX8, 13,824 elements</small></span><span class="pair"><span class="b" data-tip="HEX8, linear: MOOSE 277 ms, MOOSE-RS 76 ms"><i class="c1" style="--v:3.6"></i>3.6×</span><span class="b" data-tip="HEX8, nonlinear: MOOSE 810 ms, MOOSE-RS 141 ms"><i class="c2" style="--v:5.7"></i>5.7×</span></span></li>
+<li><span class="name">Hexahedron, 2nd order<small>HEX27, 1,000 elements</small></span><span class="pair"><span class="b" data-tip="HEX27, linear: MOOSE 377 ms, MOOSE-RS 70 ms"><i class="c1" style="--v:5.4"></i>5.4×</span><span class="b" data-tip="HEX27, nonlinear: MOOSE 844 ms, MOOSE-RS 87 ms"><i class="c2" style="--v:9.7"></i>9.7×</span></span></li></ul>
+      <details class="table"><summary>Times in milliseconds<svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary><div class="scroll" tabindex="0" role="group" aria-label="Table of assembly times"><table><thead><tr><th scope="col">Element</th><th class="n" scope="col">MOOSE, linear</th><th class="n" scope="col">MOOSE-RS, linear</th><th class="n" scope="col">MOOSE, nonlinear</th><th class="n" scope="col">MOOSE-RS, nonlinear</th></tr></thead><tbody><tr><th scope="row">TRI3</th><td class="n">148</td><td class="n">50</td><td class="n">407</td><td class="n">127</td></tr><tr><th scope="row">QUAD4</th><td class="n">145</td><td class="n">44</td><td class="n">399</td><td class="n">104</td></tr><tr><th scope="row">QUAD9</th><td class="n">216</td><td class="n">51</td><td class="n">594</td><td class="n">96</td></tr><tr><th scope="row">TET4</th><td class="n">313</td><td class="n">132</td><td class="n">864</td><td class="n">261</td></tr><tr><th scope="row">HEX8</th><td class="n">277</td><td class="n">76</td><td class="n">810</td><td class="n">141</td></tr><tr><th scope="row">HEX27</th><td class="n">377</td><td class="n">70</td><td class="n">844</td><td class="n">87</td></tr></tbody></table></div></details>
+      <p class="src" style="margin-top:16px">Measured on 22 December 2026 at commit 2904613 with <code>cargo xtask bench 3</code>. Source and method: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/BENCHMARK.md">docs/BENCHMARK.md</a></p>
+    </div>
+    <div class="panel">
+      <h3>Coupling and adaptivity: the current gate</h3>
+      <p>Phase 3 asks for at least 90 percent of the tests that are not skipped. Two of the four areas are there.</p>
+      <div class="scroll" tabindex="0" role="group" aria-label="Table of gate G3" style="margin-top:14px"><table><thead><tr><th scope="col">Area</th><th class="n" scope="col">Passed</th><th class="n" scope="col">Share</th><th scope="col">Gate</th></tr></thead><tbody>
+      <tr><th scope="row">Coupled applications</th><td class="n">178 of 194</td><td class="n">92 %</td><td>Met</td></tr><tr><th scope="row">Transfers</th><td class="n">324 of 343</td><td class="n">94 %</td><td>Met</td></tr><tr><th scope="row">Restart</th><td class="n">43 of 50</td><td class="n">86 %</td><td>Not met</td></tr><tr><th scope="row">Mesh adaptivity</th><td class="n">6 of 7</td><td class="n">86 %</td><td>Not met</td></tr></tbody></table></div>
+      <p class="src" style="margin-top:12px">Restart and mesh adaptivity tests that do not pass stop as not ported. Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a>, gate G3</p>
+    </div>
+    <div class="note"><p><strong>What we do not claim.</strong> The speed comparison covers one equation on small meshes, with one thread of one machine. MOOSE-RS runs on one machine, on CPUs, and covers a small part of MOOSE. It is research software. It is not a medical device or a certified engineering tool.</p></div>
+  </div>
+</section>
+
+<!-- ================= Quick start ================= -->
+
+<section class="section" id="quick-start" aria-labelledby="h-quick">
+  <div class="wrap">
+    <div class="head"><h2 id="h-quick">Quick start</h2><p>You need git and Rust. You do not need MPI, PETSc or C++ libraries. The first build compiles everything once; later runs start at once.</p></div>
+    
+<div class="grid">
+    <ol class="steps s7">
+      
+<li><h3>Install Rust</h3><p>Follow the instructions on <a href="https://rustup.rs">rustup.rs</a>. The repository selects the right version by itself.</p></li>
+      
+<li><h3>Get the code</h3><div class="code"><pre tabindex="0"><code>git clone https://github.com/rismanmattotorang/moose-rs
+cd moose-rs</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div></li>
+      
+<li><h3>Solve an example</h3><p>A steel block, heated from inside and cooled on two sides, over 300 seconds.</p><div class="code"><pre tabindex="0"><code>cargo run --release -p mrs-cli -- -i examples/heat_block.i</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div></li>
+      
+<li><h3>Look at the result</h3><p>The table is in <code>examples/heat_block_out.csv</code>. Open <code>examples/heat_block_out.e</code> in <a href="https://www.paraview.org">ParaView</a> to see the temperature field.</p></li>
+    </ol>
+    <div class="s5">
+<div class="card">
+      <h3>Then try</h3>
+      <p>Change a value without editing the file:</p><div class="code"><pre tabindex="0"><code>cargo run --release -p mrs-cli -- -i examples/heat_block.i BCs/cold/value=320</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div>
+      <p style="margin-top:20px">Watch the run in the terminal panel:</p><div class="code"><pre tabindex="0"><code>cargo run --release -p mrs-cli -- tui -i examples/moving_source.i</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div>
+      <p style="margin-top:20px">Open the workbench. It finds the solver you just built:</p><div class="code"><pre tabindex="0"><code>cd gui
+cargo run --release -p mrs-gui -- ../examples/heat_block.i</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div>
+      <p class="more">The workbench was tested on macOS and in Chromium. Linux and Windows desktops have not been tried. <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/gui/GUIDE.md">Guide</a></p>
+    </div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= Use cases ================= -->
+
+<section class="section alt" id="use-cases" aria-labelledby="h-cases">
+  <div class="wrap">
+    <div class="head"><h2 id="h-cases">Where it fits</h2></div>
+    
+<div class="grid">
+<div class="card case s6 reveal"><span class="badge on">Works today</span><h3>Run a MOOSE heat transfer input</h3><p>You have an input with conduction, convection and radiation, and want to run it without building the C++ stack. Run it with MOOSE-RS. If it needs something missing, the message tells you what.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md, package 2.9</a></p></div>
+<div class="card case s6 reveal"><span class="badge on">Works today</span><h3>Study a moving heat source</h3><p>Follow the temperature of a plate while a source travels over it and its conductivity changes with heat. The example has 6,400 elements and 100 time steps, and you can change the path in one formula.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/examples/moving_source.i">examples/moving_source.i</a></p></div>
+<div class="card case s6 reveal"><span class="badge on">Works today</span><h3>Couple models of different kinds</h3><p>Let a parent model drive several smaller ones, each with its own mesh and time step, and pass fields between them. The run reports whether the iteration between them converges.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md, packages 3.1 and 3.2</a></p></div>
+<div class="card case s6 reveal"><span class="badge part">Planned, Phase 5</span><h3>Heat in tissue, transport through skin</h3><p>Models of heating in perfused tissue and of substances that pass through layered skin. The equations are specified in the paper. The code is not written, and results will not be clinical evidence.</p><p class="src">Source: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md, Phase 5</a></p></div></div>
+  </div>
+</section>
+
+<!-- ================= Roadmap ================= -->
+
+<section class="section" id="roadmap" aria-labelledby="h-road">
+  <div class="wrap">
+    <div class="head"><h2 id="h-road">Status and roadmap</h2><p>MOOSE-RS is early research software. Names and features can still change, and there is no release yet. Each phase ends at a gate that passes on measured evidence only.</p></div>
+    <ol class="road">
+<li><h3>0 and 1: Foundations, CPU solver</h3><span class="badge on">Done</span><p>Input language, test runner, and real MOOSE inputs solved from file to result.</p></li>
+<li><h3>2: Framework breadth</h3><span class="badge part">In progress</span><p>Most framework features on one machine, solving with PETSc, the heat transfer module.</p></li>
+<li><h3>3: Coupling and lifecycle</h3><span class="badge part">In progress</span><p>Coupled applications, transfers, adaptive meshes, restart, terminal panel and workbench. Open: restart and adaptivity gates, runs with MPI, a service for several runs.</p></li>
+<li><h3>4: Devices</h3><span class="badge ">Planned</span><p>GPU kernels from the same source as the CPU version.</p></li>
+<li><h3>5: Domain physics</h3><span class="badge ">Planned</span><p>Solid mechanics, phase field, electromagnetics; tissue heating and skin transport.</p></li>
+<li><h3>6 and 7: Lanes, models, agents</h3><span class="badge ">Planned</span><p>Formulas from FEniCSx, coupling with openCFS, learned materials with error bars, a server for AI agents.</p></li>
+<li><h3>8: Version 1.0</h3><span class="badge ">Planned</span><p>Finite volumes, flow, porous media, statistics.</p></li></ol>
+    <p class="src" style="margin-top:20px">Gates, open items and results: <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/ROADMAP.md">docs/ROADMAP.md</a></p>
+  </div>
+</section>
+
+<!-- ================= Resources ================= -->
+
+<section class="section alt" id="resources" aria-labelledby="h-res">
+  <div class="wrap">
+    <div class="head"><h2 id="h-res">Documentation and resources</h2></div>
+    <ul class="grid res"><li class="s6 s4"><a class="card" href="paper/moose-rs.pdf"><svg class="icon" aria-hidden="true"><use href="#file"/></svg><span><b>Technical paper (PDF)</b><span>The design and its proofs. 20 pages, 20 December 2026</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md"><svg class="icon" aria-hidden="true"><use href="#book"/></svg><span><b>Specification</b><span>The normative reference for behaviour, architecture and gates</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/gui/GUIDE.md"><svg class="icon" aria-hidden="true"><use href="#win"/></svg><span><b>Workbench guide</b><span>Start it, use it, keys and files</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PANEL.md"><svg class="icon" aria-hidden="true"><use href="#term"/></svg><span><b>Runs, events and the terminal panel</b><span>The protocol for watching and stopping a run</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/blob/main/docs/PARITY.md"><svg class="icon" aria-hidden="true"><use href="#list"/></svg><span><b>Test parity</b><span>Passed, failed and missing, by directory</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/tree/main/examples"><svg class="icon" aria-hidden="true"><use href="#code"/></svg><span><b>Examples</b><span>Inputs that you can run right away</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/commits/main"><svg class="icon" aria-hidden="true"><use href="#git"/></svg><span><b>Change history</b><span>Every change on the main branch</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/issues"><svg class="icon" aria-hidden="true"><use href="#bug"/></svg><span><b>Issues</b><span>Report a problem, or ask for an object that is not ported</span></span></a></li><li class="s6 s4"><a class="card" href="https://github.com/rismanmattotorang/moose-rs/blob/main/CLAUDE.md"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span><b>Working rules</b><span>For contributors, people and AI agents alike</span></span></a></li></ul>
+    <p style="margin-top:28px;color:var(--text-2)">For the parameters of every ported class, run <code>cargo run --release -p mrs-cli -- --json</code>.</p>
+  </div>
+</section>
+
+<!-- ================= Team, citation, licence ================= -->
+
+<section class="section" id="citation" aria-labelledby="h-cite">
+  <div class="wrap grid">
+    <div class="s5" style="display:grid;gap:18px;align-content:start">
+      <h2 id="h-cite">Team, citation, licence</h2>
+      <p>MOOSE-RS is built by the Gaussian R&amp;D Team at <a href="https://gaussian.id">Gaussian.id</a> in Jakarta, Indonesia. <a href="https://github.com/rismanmattotorang/moose-rs/graphs/contributors">See the contributors</a>.</p>
+      <p>The licence is <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/LICENSE">LGPL-2.1</a>, like MOOSE. MOOSE-RS is a derivative work of MOOSE and libMesh. Their notices are in <a href="https://github.com/rismanmattotorang/moose-rs/blob/main/COPYRIGHT">COPYRIGHT</a>.</p>
+      <p>The paper describes the design before the first implementation. Where they differ, the specification and the code are current.</p>
+    </div>
+    <div class="s7"><div class="code"><pre tabindex="0"><code>@techreport{moosers2026,
+  title       = {moose-rs: A Mathematically Grounded Rust Port of the
+                 MOOSE Multiphysics Platform with Accelerator, Agentic-AI
+                 and Digital-Twin Front Ends for Healthcare and Cosmetic
+                 Science},
+  author      = {{Gaussian R\&amp;D Team}},
+  institution = {Gaussian.id},
+  address     = {Jakarta, Indonesia},
+  type        = {Technical report},
+  number      = {version 1.0},
+  year        = {2026},
+  month       = dec,
+  url         = {https://rismanmattotorang.github.io/moose-rs/paper/moose-rs.pdf}
+}</code></pre><button class="copy" type="button" aria-label="Copy the code"><svg class="icon i-cp" aria-hidden="true"><use href="#copy"/></svg><svg class="icon i-ok" aria-hidden="true"><use href="#check"/></svg></button></div></div>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="row">
+      <a class="brand" href="#main"><img src="favicon.svg" alt="" width="32" height="32" loading="lazy">MOOSE-RS</a>
+      <ul>
+<li><a href="https://github.com/rismanmattotorang/moose-rs">GitHub</a></li>
+<li><a href="paper/moose-rs.pdf">Paper</a></li>
+<li><a href="https://github.com/rismanmattotorang/moose-rs/blob/main/SPECS.md">Specification</a></li>
+<li><a href="https://github.com/rismanmattotorang/moose-rs/issues">Issues</a></li>
+<li><a href="https://github.com/rismanmattotorang/moose-rs/blob/main/LICENSE">Licence: LGPL-2.1</a></li>
+<li><a href="https://pages.github.com">Built with GitHub Pages</a></li></ul>
+    </div>
+    <p class="fine">MOOSE-RS is an independent project. It is not affiliated with or endorsed by Idaho National Laboratory, Battelle Energy Alliance or the MOOSE and libMesh developers. Fonts: Inter and JetBrains Mono, under the <a href="assets/fonts/OFL.txt">SIL Open Font License</a>. This site sets no cookies and has no trackers.</p>
+  </div>
+</footer>
+<div class="tip" aria-hidden="true"></div>
+<div class="vh" id="live" role="status"></div>
+<script src="assets/js/main.js" defer></script>
+</body>
+</html>
