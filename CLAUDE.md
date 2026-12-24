@@ -129,7 +129,7 @@ One unit = one object family or one bundle from the planner.
 
 ## Gates
 
-Work proceeds phase by phase (`SPECS.md` §11). A gate passes on measured evidence only; a failed hypothesis triggers its documented pivot, not a tolerance change. Current gate: **G2** (`docs/ROADMAP.md`), together with the open items of G0 and G1b.
+Work proceeds phase by phase (`SPECS.md` §11). A gate passes on measured evidence only; a failed hypothesis triggers its documented pivot, not a tolerance change. Current gate: **G2** (`docs/ROADMAP.md`), together with the open items of G0 and G1b, and of G3 (restart and mesh adaptivity are below 90 %).
 
 ## Known gaps to keep in mind
 

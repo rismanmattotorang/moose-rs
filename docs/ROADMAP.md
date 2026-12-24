@@ -1,6 +1,6 @@
 # Development roadmap
 
-Version 1.2, 22 December 2026. This file schedules the work; `SPECS.md` defines it. A phase ends
+Version 1.3, 24 December 2026. This file schedules the work; `SPECS.md` defines it. A phase ends
 at a gate, and a gate passes on measured evidence only. Requirement numbers (F-nn, N-nn),
 hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 
@@ -72,6 +72,13 @@ row of the *Needs* column can run at the same time, one agent per crate.
 **Gate G2.** ≥ 95 % of the specs of the directories above pass or are listed with a reason; ≥ 90 %
 of the heat transfer specs; schema parity exact for ported classes; assembly ≥ 1.2× and whole runs
 ≥ 0.95× MOOSE on one node (H1). *Pivot:* hand-written Jacobians for the ten hottest kernels.
+
+**G2 measured** (from the tables of [PARITY.md](PARITY.md) as committed on 2026-12-24, built-in
+solver, share of the tests that are not skipped): over all directories of `scripts/sweep.sh`,
+2,728 of 4,242 pass (64 %), 37 fail for listed reasons and 1,477 stop as *not ported*; in the heat
+transfer module 163 of 265 pass (62 %). The gate is **not met** in either. Schema parity is exact
+for the ported classes (G0). H1 is measured for assembly on one diffusion equation only
+([BENCHMARK.md](BENCHMARK.md)); whole runs are not measured against the 0.95 of the gate.
 
 ## Phase 3: coupling and lifecycle
 

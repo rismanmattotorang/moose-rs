@@ -4,7 +4,7 @@
   <a href="https://github.com/rismanmattotorang/moose-rs/actions/workflows/ci.yml"><img src="https://github.com/rismanmattotorang/moose-rs/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-LGPL--2.1-blue" alt="Licence LGPL-2.1"></a>
   <img src="https://img.shields.io/badge/Rust-2024-orange" alt="Rust edition 2024">
-  <img src="https://img.shields.io/badge/status-phase%201%20of%208%20done-f08a24" alt="Phase 1 of 8 done">
+  <img src="https://img.shields.io/badge/status-phases%200--1%20done%2C%202--3%20in%20progress-f08a24" alt="Phases 0 and 1 done, 2 and 3 in progress">
 </p>
 
 <p align="center"><b>
@@ -92,7 +92,7 @@ cd gui && cargo run --release -p mrs-gui -- ../examples/heat_block.i
 
 ## What we can prove today
 
-Measured on 23 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
+Measured on 22 to 24 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
 of this repository at that date. Each line names the command that repeats it.
 
 | Claim | Evidence |
@@ -113,7 +113,7 @@ of this repository at that date. Each line names the command that repeats it.
 
 **What we do not claim.** The speed comparison covers one equation on small meshes with one thread of one
 machine. moose-rs runs on one machine, on CPUs, and covers a small
-part of MOOSE. It is research software, not a medical device or a certified engineering tool.
+part of MOOSE: the gates of Phases 2 and 3 are not met yet ([roadmap](docs/ROADMAP.md)). It is research software, not a medical device or a certified engineering tool.
 
 ### What works now
 
@@ -123,7 +123,8 @@ Lagrange elements of first and second order; lines and surfaces inside a 3D mesh
 time integrators; adaptive time steps; materials with memory; heat conduction, convection,
 radiation to the surroundings and Joule heating; generated
 and Exodus meshes; parsed functions and materials; auxiliary variables; postprocessors; Exodus,
-CSV and JSON output; checkpoints, recovery and restart. `moose-rs --json` prints every ported class with its parameters.
+CSV and JSON output; checkpoints, recovery and restart; coupled applications (MultiApps) with transfers; mesh
+adaptivity; mortar constraints. `moose-rs --json` prints every ported class with its parameters.
 
 ## How it works
 
@@ -153,7 +154,7 @@ The design and its reasons are in [SPECS.md](SPECS.md).
 |---|---|---|
 | 0–1 | Input language, test runner, CPU solver | **Done** |
 | 2 | Most framework features on one machine, PETSc solvers, heat transfer module | In progress |
-| 3 | Coupled multi-app simulations, adaptivity, web panel | Planned |
+| 3 | Coupled multi-app simulations, adaptivity, terminal panel, several processes, web panel | In progress |
 | 4 | GPUs from the same source | Planned |
 | 5 | Solid mechanics, phase field, electromagnetics; tissue heating and skin transport models | Planned |
 | 6–7 | FEniCSx forms, openCFS coupling, learned materials with error bars, agent server | Planned |
