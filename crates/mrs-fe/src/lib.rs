@@ -11,11 +11,13 @@
 mod contact;
 mod locate;
 mod map;
+mod mortar;
 mod quadrature;
 
 pub use contact::{Contact, Locator};
-pub use locate::{ElemLocator, hmax, hmin, locate, locate_within, volume};
+pub use locate::{ElemLocator, hmax, hmin, locate, locate_within, loose_box, middle, volume};
 pub use map::{QpGeom, Table, eval_at, inverse_map, map_point};
+pub use mortar::{faces_at, mortar_surfaces};
 pub use quadrature::{Rule, positive_rule, rule};
 
 use mrs_ad::{Dual, Scalar};

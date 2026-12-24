@@ -67,7 +67,7 @@ impl Problem {
     pub(crate) fn matrix(&self) -> Result<Csr> {
         let a = self.asm.matrix();
         if self.ties.is_empty() {
-            return Ok(a);
+            return Ok(self.hangs[0].pattern(a));
         }
         let mut rows: Vec<Vec<u32>> = (0..a.n()).map(|i| a.row(i).0.to_vec()).collect();
         for d in self.tied()? {
@@ -91,7 +91,7 @@ impl Problem {
             col.extend(r);
             ptr.push(col.len());
         }
-        Ok(Csr::from_pattern(ptr, col))
+        Ok(self.hangs[0].pattern(Csr::from_pattern(ptr, col)))
     }
 
     /// Adds the constraints to the static residual `r` and its Jacobian. All of them see both

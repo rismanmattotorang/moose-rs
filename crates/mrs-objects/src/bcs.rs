@@ -43,6 +43,35 @@ fn neumann(b: &mut Build) -> Obj {
         p: Prop::Const(1.0),
     }))
 }
+
+/// `FunctionGradientNeumannBC`: the flux of a known solution.
+struct FluxOf {
+    exact: FunctionRef,
+    coeff: f64,
+}
+impl Weak for FluxOf {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let g = self.exact.gradient(c, &q.p);
+        let along: f64 = (0..3).map(|k| g[k] * q.normal[k]).sum();
+        Flux::source(T::cst(-self.coeff * along))
+    }
+}
+fn p_flux_of() -> InputParameters {
+    none()
+        .req("exact_solution", Ty::Str, "The exact solution.")
+        .def(
+            "coeff",
+            Ty::Real,
+            1,
+            "The diffusion, thermal conductivity, etc. coefficient",
+        )
+}
+fn flux_of(b: &mut Build) -> Obj {
+    Ok(Box::new(FluxOf {
+        exact: b.function("exact_solution")?,
+        coeff: b.p.real("coeff")?,
+    }))
+}
 fn p_function() -> InputParameters {
     none().req("function", Ty::Str, "The function.")
 }
@@ -379,6 +408,7 @@ pub(crate) const CLASSES: &[Class] = &[
     i("ADNeumannBC", p_neumann, neumann),
     i("FunctionNeumannBC", p_function, function_neumann),
     i("ADFunctionNeumannBC", p_function, function_neumann),
+    i("FunctionGradientNeumannBC", p_flux_of, flux_of),
     i("MatNeumannBC", p_mat_neumann, mat_neumann),
     i("ADMatNeumannBC", p_mat_neumann, mat_neumann),
     i("PenaltyDirichletBC", p_penalty, penalty),

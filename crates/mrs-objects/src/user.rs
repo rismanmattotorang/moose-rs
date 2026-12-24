@@ -30,6 +30,17 @@ pub struct Stop {
     pub text: String,
 }
 
+/// What a `Positions` object found.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    pub all: Vec<Point>,
+    /// Those given for the start of the run.
+    pub first: Option<Vec<Point>>,
+    /// Sub-applications whose positions these are, and whether the centres of their meshes are
+    /// added.
+    pub apps: Option<(Vec<String>, bool)>,
+}
+
 /// Results of a user object.
 #[derive(Clone, Default)]
 pub struct Held {
@@ -37,10 +48,11 @@ pub struct Held {
     pub spatial: Option<Arc<dyn Spatial>>,
     pub stop: Option<Stop>,
     /// Step and flag of the last run, and what it added to a history.
-    pub last: Option<(usize, u8)>,
+    pub last: Option<(usize, u16)>,
     pub added: Vec<usize>,
     /// Values of a reporter.
     pub reported: Vec<crate::Reported>,
+    pub places: Option<Places>,
 }
 impl std::fmt::Debug for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -88,7 +100,7 @@ pub trait World {
     fn blocks(&self) -> &[i32];
     fn boundaries(&self) -> &[i32];
     /// The execution flag of this run.
-    fn flag(&self) -> u8;
+    fn flag(&self) -> u16;
     /// Unknowns of the nonlinear and of the auxiliary system, and the nonlinear and linear
     /// iterations of the last solve.
     fn counts(&self) -> [usize; 4];
@@ -121,6 +133,8 @@ pub trait UserObject: Send + Sync {
     fn start(&self) -> Held {
         Held::default()
     }
+    /// Takes over from what all objects hold before the run.
+    fn settle(&mut self, _: &[Held]) {}
 }
 impl<F: Fn(&dyn World, &mut Held) -> Result<()> + Send + Sync> UserObject for F {
     fn run(&self, w: &dyn World, held: &mut Held) -> Result<()> {

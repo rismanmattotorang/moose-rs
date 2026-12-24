@@ -8,7 +8,8 @@ use crate::{Options, Reader, exec_flags, exec_flags_of};
 use mrs_core::{Error, Result};
 use mrs_exec::{
     Coupling, Exec, Executioner, Format, JacobianTest, Keep, Linear, Origin, Output, PetscOptions,
-    Rule, Sample, Scheme, SolverOptions, Steady, Stepper, Transient, latest, resolve,
+    Rule, Sample, Scheme, SolverOptions, Steady, Stepper, TimeStyle, TimeUnit, Transient, latest,
+    resolve,
 };
 use mrs_hit::Node;
 use mrs_mesh::Mesh;
@@ -16,7 +17,7 @@ use mrs_objects::{EXEC, Env};
 use mrs_params::{InputParameters, Ty, unknown_object};
 use std::path::Path;
 
-pub(crate) const CLASSES: [&str; 30] = [
+pub(crate) const CLASSES: [&str; 32] = [
     "Steady",
     "Transient",
     "ImplicitEuler",
@@ -38,8 +39,10 @@ pub(crate) const CLASSES: [&str; 30] = [
     "FDP",
     "FEProblem",
     "TagTestProblem",
+    "FailingProblem",
     "ReferenceResidualProblem",
     "ControlOutput",
+    "DOFMap",
     crate::properties::OUTPUT,
     "Checkpoint",
     "JSON",
@@ -68,6 +71,7 @@ pub(crate) struct Run {
     pub side_properties: bool,
     /// Runs auxiliary kernels and user objects twice to compare their results.
     pub check_aux_state: bool,
+    pub verbose_apps: bool,
     pub criteria: crate::convergence::Criteria,
     pub verbose: bool,
 }
@@ -108,7 +112,7 @@ fn solve_params() -> InputParameters {
     petsc(InputParameters::new())
         .plus(crate::convergence::nonlinear())
         .opt("nonlinear_convergence", Ty::Strs, "Name of the Convergence object(s) to use to assess convergence of the nonlinear system(s) solve. If not provided, the default Convergence associated with the Problem will be constructed internally.")
-        .opt("multiapp_fixed_point_convergence", Ty::Str, "Name of the Convergence object to use to assess convergence of the MultiApp fixed point solve. If not provided, a default Convergence will be constructed internally from the executioner parameters.")
+        .plus(crate::convergence::fixed_solve())
         .def("use_pre_SMO_residual", Ty::Bool, false, "Compute the pre-SMO residual norm and use it in the relative convergence check.")
         .opt("automatic_scaling", Ty::Bool, "Whether to use automatic scaling for the variables.")
         .def("compute_scaling_once", Ty::Bools, 1, "Whether the scaling factors should only be computed once at the beginning of the simulation through an extra Jacobian evaluation. If this is set to false, then the scaling factors will be computed during an extra Jacobian evaluation at the beginning of every time step.")
@@ -130,9 +134,6 @@ fn solve_params() -> InputParameters {
             "control_tags",
         ])
         .unported(&[
-            "fixed_point_max_its",
-            "fixed_point_min_its",
-            "fixed_point_algorithm",
             "picard_max_its",
             "num_grids",
             "splitting",
@@ -390,6 +391,7 @@ fn problem() -> InputParameters {
             Ty::Str,
             "File base name used for restart (e.g. <path>/<filebase> or <path>/LATEST to grab the latest file available)",
         )
+        .def("force_restart", Ty::Bool, false, "EXPERIMENTAL: If true, a sub_app may use a restart file instead of using of using the master backup file")
         .def(
             "allow_initial_conditions_with_restart",
             Ty::Bool,
@@ -405,6 +407,7 @@ fn problem() -> InputParameters {
         .opt("extra_tag_vectors", Ty::Strs, "Extra vectors to add to the system that can be filled by objects which compute residuals and Jacobians (Kernels, BCs, etc.) by setting tags on them.")
         .opt("extra_tag_matrices", Ty::Strs, "Extra matrices to add to the system that can be filled by objects which compute residuals and Jacobians (Kernels, BCs, etc.) by setting tags on them.")
         .opt("extra_tag_solutions", Ty::Strs, "Extra solution vectors to add to the system that can be used by objects for coupling variable values stored in them.")
+        .def("verbose_multiapps", Ty::Bool, false, "Set to True to enable verbose screen printing related to MultiApps")
         .ignored(&[
             "error_on_jacobian_nonzero_reallocation",
             "use_hash_table_matrix_assembly",
@@ -412,7 +415,6 @@ fn problem() -> InputParameters {
             "ignore_zeros_in_jacobian",
             "material_dependency_check",
             "fv_bcs_integrity_check",
-            "verbose_multiapps",
             "verbose_restore",
             "immediately_print_invalid_solution",
             "identify_variable_groups_in_nl",
@@ -431,7 +433,6 @@ fn problem() -> InputParameters {
             "null_space_dimension",
             "near_null_space_dimension",
             "transpose_null_space_dimension",
-            "force_restart",
             "allow_invalid_solution",
             "show_invalid_solution_console",
             "regard_general_exceptions_as_errors",
@@ -463,11 +464,13 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
                 Ty::Strs,
                 "Matrix tags we are going to test against",
             ),
+        "FailingProblem" => problem().req("fail_steps", Ty::Ints, "The timestep(s) to fail"),
         "ReferenceResidualProblem" => problem().plus(crate::convergence::reference()),
         "Exodus"
         | "CSV"
         | "Console"
         | "ControlOutput"
+        | "DOFMap"
         | "JSON"
         | "Checkpoint"
         | crate::properties::OUTPUT => object_params(class),
@@ -587,7 +590,7 @@ fn transient_params() -> InputParameters {
             1e-12,
             "Tolerance for the final time and the sync times",
         )
-        .ignored(&["use_multiapp_dt"])
+        .def("use_multiapp_dt", Ty::Bool, false, "If true then the dt for the simulation will be chosen by the MultiApps.  If false (the default) then the minimum over the parent dt and the MultiApps is used")
         .unported(&[
             "n_startup_steps",
             "reset_dt",
@@ -595,6 +598,42 @@ fn transient_params() -> InputParameters {
             "time_period_starts",
             "time_period_ends",
         ])
+}
+
+/// The classes that run the problem (`ConsoleUtils::outputExecutionInformation`).
+fn execution(class: &str, node: &Node, p: &InputParameters) -> Result<Vec<(&'static str, String)>> {
+    let of = |block: &str| node.find(block).and_then(|n| n.str("type"));
+    let mut out = vec![("Executioner", class.to_string())];
+    if class != "Steady" {
+        let stepper = match (of("TimeStepper"), node.find("TimeSteppers")) {
+            (Some(t), _) => t,
+            (None, Some(_)) => "CompositionDT".into(),
+            (None, None) => "ConstantDT".into(),
+        };
+        let scheme = match p.option("scheme")?.as_str() {
+            "BDF2" => "BDF2",
+            "CRANK-NICOLSON" => "CrankNicolson",
+            "EXPLICIT-EULER" => "ExplicitEuler",
+            "DIRK" => "LStableDirk2",
+            "EXPLICIT-MIDPOINT" => "ExplicitMidpoint",
+            "EXPLICIT-TVD-RK-2" => "ExplicitTVDRK2",
+            _ => "ImplicitEuler",
+        };
+        out.push(("TimeStepper", stepper));
+        let integrator = of("TimeIntegrator").unwrap_or_else(|| scheme.into());
+        out.push(("TimeIntegrator(s)", integrator));
+    }
+    let mode = match p.is_set("solve_type") {
+        true => p.option("solve_type")?,
+        false => "PJFNK".into(),
+    };
+    let mode = match mode.as_str() {
+        "PJFNK" => "Preconditioned JFNK".into(),
+        "LINEAR" => "Linear".into(),
+        _ => mode,
+    };
+    out.push(("Solver Mode", mode));
+    Ok(out)
 }
 
 pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> {
@@ -631,6 +670,8 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
         let class = s.str("type");
         match s.name() {
             "Quadrature" => quadrature = quadrature_block(r, s, &path)?,
+            // read with [Adaptivity]
+            "Adaptivity" => {}
             "TimeStepper" => stepper = Some(crate::steppers::one(r, s, &path, env)?),
             "TimeSteppers" => stepper = Some(crate::steppers::several(r, s, &path, env)?),
             "TimeIntegrator" => {
@@ -693,6 +734,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
             }
         }
     }
+    env.execution = execution(&class, node, &p)?;
     let executioner = if class == "Steady" {
         Executioner::Steady(Steady {
             time: p.real("time")?,
@@ -746,6 +788,8 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
                 }
                 _ => None,
             },
+            steady_criterion: criteria.steady,
+            by_apps: p.bool("use_multiapp_dt")?,
         }))
     };
 
@@ -784,6 +828,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
     let mut boundary_variables = [true; 2];
     let mut side_properties = true;
     let mut check_aux_state = false;
+    let mut verbose_apps = false;
     // global parameters reach the problem also without its block
     let implied = mrs_hit::parse("GlobalParams", "[Problem]\n[]")?;
     let given = (r.root.find("Problem"))
@@ -794,8 +839,15 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
         if class == "TagTestProblem" {
             (solver.no_residual, solver.matrix) = tested(&p, &r.tags)?;
         }
+        if class == "FailingProblem" {
+            solver.fail_steps = (p.ints("fail_steps")?.iter())
+                .map(|&s| s as usize)
+                .collect();
+            solver.fail_steps.sort_by(|a, b| b.cmp(a));
+        }
         solver.solve = p.bool("solve")?;
         check_aux_state = p.bool("check_uo_aux_state")?;
+        verbose_apps = p.bool("verbose_multiapps")?;
         interfaces = p.bool("interface_kernel_integrity_check")?;
         boundary_variables = [
             p.bool("boundary_restricted_node_integrity_check")?,
@@ -837,6 +889,7 @@ pub(crate) fn read(r: &Reader, options: &Options, env: &mut Env) -> Result<Run> 
         boundary_variables,
         side_properties,
         check_aux_state,
+        verbose_apps,
         criteria,
         verbose: p.bool("verbose")?,
     })
@@ -1205,6 +1258,12 @@ fn outputs_params() -> InputParameters {
             "Output the results using the default settings for Console output",
         )
         .def(
+            "dofmap",
+            Ty::Bool,
+            false,
+            "Create the dof map .json output file",
+        )
+        .def(
             "json",
             Ty::Bool,
             false,
@@ -1268,12 +1327,12 @@ fn outputs_params() -> InputParameters {
             true,
             "Enable printing of nonlinear residuals to the screen (Console)",
         )
+        .def("print_mesh_changed_info", Ty::Bool, false, "When true, each time the mesh is changed the mesh information is printed")
         .ignored(&[
             "color",
             "print_perf_log",
             "print_linear_converged_reason",
             "print_nonlinear_converged_reason",
-            "print_mesh_changed_info",
             "perf_graph_live",
             "perf_graph_live_time_limit",
             "perf_graph_live_mem_limit",
@@ -1289,7 +1348,6 @@ fn outputs_params() -> InputParameters {
             "tecplot",
             "gnuplot",
             "solution_history",
-            "dofmap",
             "output_if_base_contains",
             "append_date",
             "append_date_format",
@@ -1413,11 +1471,8 @@ fn object_params(class: &str) -> InputParameters {
             .def("time_column", Ty::Bool, true, "Whether or not the 'time' column should be written for Postprocessor CSV files")
             .def("create_latest_symlink", Ty::Bool, false, "Enable/disable the creation of a _LATEST symlink for vector postprocessor data.")
             .def("create_final_symlink", Ty::Bool, false, "Enable/disable the creation of a _FINAL symlink for vector postprocessor data with 'execute_on' includes 'FINAL'.")
-            .ignored(&["sort_columns", "align"])
-            .unported(&[
-                "new_row_tolerance",
-                "new_row_detection_columns",
-            ]),
+            .plus(new_rows())
+            .ignored(&["sort_columns", "align"]),
         "Exodus" => p
             .def("output_material_properties", Ty::Bool, false, "Flag indicating if material properties should be output")
             .opt("show_material_properties", Ty::Strs, "List of material properties that should be written to the output")
@@ -1435,6 +1490,8 @@ fn object_params(class: &str) -> InputParameters {
             .opt("sampling_blocks", Ty::Strs, "The list of blocks to restrict the mesh sampling to")
             .ignored(&[
             "write_hdf5",
+            // names always have 32 characters at most
+            "max_output_name_length",
             // there is one process
             "serialize_sampling",
         ])
@@ -1454,6 +1511,13 @@ fn object_params(class: &str) -> InputParameters {
             .def("suffix", Ty::Str, "cp", "This will be appended to the file_base to create the directory name for checkpoint files.")
             .def("wall_time_interval", Ty::Real, 3600.0, "The target wall time interval (in seconds) at which to output"),
         crate::properties::OUTPUT => p.set_default("execute_on", "INITIAL"),
+        "DOFMap" => p
+            .set_default("execute_on", "INITIAL")
+            .def("output_screen", Ty::Bool, false, "Output to the screen")
+            .def("output_file", Ty::Bool, true, "Output to the file")
+            .def("system_name", Ty::Str, "nl0", "System to output")
+            .def("nl_sys", Ty::Str, "nl0", "The nonlinear system that we should output information for.")
+            .only(&[("system_name", "nl0"), ("nl_sys", "nl0")]),
         "ControlOutput" => p
             .set_default("execute_on", "INITIAL TIMESTEP_BEGIN")
             .def("clear_after_output", Ty::Bool, true, "Clear the active control display after each output.")
@@ -1465,24 +1529,25 @@ fn object_params(class: &str) -> InputParameters {
                 15,
                 "The maximum number of postprocessor/scalar values displayed on screen during a timestep (set to 0 for unlimited)",
             )
+            .plus(new_rows())
             .def("append_restart", Ty::Bool, false, "Append existing file on restart")
+            .def("scientific_time", Ty::Bool, false, "Control the printing of time and dt in scientific notation")
+            .opt("time_precision", Ty::Uint, "The number of significant digits that are printed on time related outputs")
+            .def("time_format", Ty::Enum("plain second minute hour day dtime"), "plain", "The format for the printed times ('dtime' means a format like 1d 01:01:0.1)")
             .def("fit_mode", Ty::Str, "ENVIRONMENT", "Specifies the wrapping mode for post-processor tables that are printed to the screen")
             .def("output_screen", Ty::Bool, true, "Output to the screen")
             .def("output_file", Ty::Bool, false, "Output to the file.")
+            .def("print_mesh_changed_info", Ty::Bool, false, "When true, each time the mesh is changed the mesh information is printed")
             .def("all_variable_norms", Ty::Bool, false, "If true, all variable norms will be printed after each solve")
             .def("outlier_variable_norms", Ty::Bool, true, "If true, outlier variable norms will be printed after each solve")
             .def("outlier_multiplier", Ty::Reals, "0.8 2", "Multiplier utilized to determine if a residual norm is an outlier.")
             .ignored(&[
-                "print_mesh_changed_info",
                 "perf_log",
                 "setup_log",
                 "setup_log_early",
                 "solve_log",
                 "libmesh_log",
                 "show_multiapp_name",
-                "time_precision",
-                "time_format",
-                "scientific_time",
                 "padding",
                 "system_info",
                 "verbose",
@@ -1490,6 +1555,20 @@ fn object_params(class: &str) -> InputParameters {
             ]),
         _ => p,
     }
+}
+
+/// When a table gets a new row (`TableOutput`).
+fn new_rows() -> InputParameters {
+    InputParameters::new()
+        .def("new_row_detection_columns", Ty::Enum("time all"), "time", "Columns to check for duplicate rows; duplicate rows are not output.")
+        .def("new_row_tolerance", Ty::Real, 1e-12, "The independent variable tolerance for determining when a new row should be added to the table (Note: This value must be set independently for Postprocessor output to type=Console and type=CSV file separately.")
+}
+
+fn rows_of(p: &InputParameters) -> Result<(f64, bool)> {
+    Ok((
+        p.real("new_row_tolerance")?,
+        p.option("new_row_detection_columns")? == "ALL",
+    ))
 }
 
 fn outputs_block(r: &Reader) -> Result<Option<InputParameters>> {
@@ -1612,6 +1691,12 @@ pub(crate) fn origin(
     }
     let base = r.root.str("Problem/restart_file_base").unwrap_or_default();
     if base.is_empty() {
+        let force = r.root.str("Problem/force_restart");
+        if force.is_some_and(|v| mrs_hit::to_bool(&v) == Some(true)) {
+            return Err(Error::not_ported(
+                "'Problem/force_restart' without 'restart_file_base' is not ported yet",
+            ));
+        }
         return Ok(None);
     }
     let base = resolve(&r.dir.join(base), "restart")?;
@@ -1727,6 +1812,23 @@ fn sample(r: &Reader, p: &InputParameters, of: &Mesh) -> Result<Option<Sample>> 
     Ok(Some(s))
 }
 
+/// Beginning of the names of files with and without the name of an output.
+fn own_base(file: &Path, options: &Options) -> (String, String) {
+    if let Some(c) = &options.child {
+        let base = c.base.to_string_lossy().to_string();
+        return (base.clone(), base);
+    }
+    let text = file.with_extension("").to_string_lossy().to_string();
+    let usual = format!("{text}_out");
+    (text, usual)
+}
+
+/// Beginning of the names of all files (`MooseApp::getOutputFileBase`).
+pub(crate) fn file_base(r: &Reader, file: &Path, options: &Options) -> std::path::PathBuf {
+    let common = r.root.str("Outputs/file_base").map(|b| r.dir.join(b));
+    common.unwrap_or_else(|| own_base(file, options).1.into())
+}
+
 /// Output objects of the input file at `file`.
 pub(crate) fn outputs(
     r: &Reader,
@@ -1738,8 +1840,8 @@ pub(crate) fn outputs(
         Some(p) => p,
         None => outputs_params(),
     };
-    let stem = file.with_extension("");
-    let text = stem.to_string_lossy().to_string();
+    // a sub-application is named after its parent
+    let (text, usual) = own_base(file, options);
     let set = |o: &mut Output, p: &InputParameters| -> Result<()> {
         if p.is_set("execute_on") {
             o.on = exec_flags(p)?;
@@ -1775,13 +1877,15 @@ pub(crate) fn outputs(
         ("exodus", Format::Exodus),
         ("csv", Format::Csv),
         ("json", Format::Json),
+        ("dofmap", Format::Dofs),
     ] {
         if common.bool(name)? {
-            let base = given
-                .clone()
-                .unwrap_or_else(|| format!("{text}_out").into());
+            let base = given.clone().unwrap_or_else(|| usual.clone().into());
             let mut o = Output::new(name, format, base);
             set(&mut o, &common)?;
+            if format == Format::Dofs && !common.is_set("execute_on") {
+                o.on = Exec::INITIAL;
+            }
             shared.push(name.to_string());
             out.push(o);
         }
@@ -1791,7 +1895,7 @@ pub(crate) fn outputs(
         let mut o = Output::new(
             name,
             Format::Checkpoint,
-            base.unwrap_or_else(|| format!("{text}_out").into()),
+            base.unwrap_or_else(|| usual.clone().into()),
         );
         set(&mut o, &common)?;
         Ok(o)
@@ -1816,6 +1920,7 @@ pub(crate) fn outputs(
     let block = r.root.find("Outputs");
     if common.bool("console")? && !block.is_some_and(|b| b.sections().any(own)) {
         let mut o = Output::new("console", Format::Console, "console".into());
+        o.mesh_info = common.bool("print_mesh_changed_info")?;
         set(&mut o, &common)?;
         if !common.is_set("execute_on") {
             residuals(&mut o);
@@ -1847,6 +1952,7 @@ pub(crate) fn outputs(
                 "CSV" => Format::Csv,
                 "Console" => Format::Console,
                 "ControlOutput" => Format::Controls,
+                "DOFMap" => Format::Dofs,
                 // written before the solution starts
                 crate::properties::OUTPUT => {
                     r.block(object_params(&class), s, &path)?;
@@ -1872,6 +1978,9 @@ pub(crate) fn outputs(
                         g.clone()
                     }
                     Some(g) => format!("{}_{}", g.display(), s.name()).into(),
+                    None if p.is_set("append_object_name") && !p.bool("append_object_name")? => {
+                        usual.clone().into()
+                    }
                     None => format!("{text}_{}", s.name()).into(),
                 },
             };
@@ -1969,6 +2078,13 @@ pub(crate) fn outputs(
                     o.interval = 1;
                 }
             }
+            if format == Format::Dofs {
+                if !p.is_set("execute_on") {
+                    o.on = exec_flags(&p)?;
+                }
+                o.screen = p.bool("output_screen")?;
+                o.to_file = p.bool("output_file")?;
+            }
             if format == Format::Controls {
                 if !p.is_set("execute_on") {
                     o.on = exec_flags(&p)?;
@@ -1979,9 +2095,30 @@ pub(crate) fn outputs(
                 ];
             }
             if format == Format::Console {
+                o.mesh_info = [&common, &p]
+                    .iter()
+                    .try_fold(false, |on, p| -> Result<bool> {
+                        Ok(on || p.bool("print_mesh_changed_info")?)
+                    })?;
                 o.append = p.bool("append_restart")?;
                 o.max_rows = p.uint("max_rows")?;
+                (o.row_tolerance, o.whole_rows) = rows_of(&p)?;
                 o.width = table_width(&p)?;
+                o.clock = TimeStyle {
+                    unit: match p.option("time_format")?.as_str() {
+                        "PLAIN" => TimeUnit::Plain,
+                        "SECOND" => TimeUnit::Of(1.0, 's'),
+                        "MINUTE" => TimeUnit::Of(60.0, 'm'),
+                        "HOUR" => TimeUnit::Of(3600.0, 'h'),
+                        "DAY" => TimeUnit::Of(86400.0, 'd'),
+                        _ => TimeUnit::Split,
+                    },
+                    digits: match p.is_set("time_precision") {
+                        true => p.uint("time_precision")?,
+                        false => 0,
+                    },
+                    scientific: p.bool("scientific_time")?,
+                };
                 o.screen = p.bool("output_screen")?;
                 o.to_file = p.bool("output_file")?;
                 o.norms = [
@@ -2002,6 +2139,7 @@ pub(crate) fn outputs(
                 o.delimiter = p.get("delimiter").unwrap_or(",").to_string();
                 o.time_data = p.bool("time_data")?;
                 o.time_column = p.bool("time_column")?;
+                (o.row_tolerance, o.whole_rows) = rows_of(&p)?;
                 o.links = [
                     p.bool("create_latest_symlink")?,
                     p.bool("create_final_symlink")?,

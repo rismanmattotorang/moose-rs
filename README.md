@@ -98,14 +98,16 @@ of this repository at that date. Each line names the command that repeats it.
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **2,581 tests pass unchanged** in forty-five framework directories and the heat transfer module, 36 fail for listed reasons, 1,609 stop with "not ported" and 612 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **2,728 tests pass unchanged** in forty-five framework directories and the heat transfer module, 37 fail for listed reasons, 1,477 stop with "not ported" and 596 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Builds the same equations | 363 of 373 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 10 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |
-| Knows MOOSE's parameters | 724 ported classes, 11,312 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 816 ported classes, 13,141 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |
+| Does not depend on the number of processes | Three cases give the same output files, byte for byte, with 1, 2 and 3 processes that share the assembly. The exchange through MPI itself is not yet run, see [limits](docs/PARALLEL.md) |
+| Can be watched and stopped | A run reports steps, residuals and postprocessor values as events and takes `stop` and `checkpoint`; `moose-rs tui -i FILE` shows them in the terminal. [Protocol](docs/PANEL.md) |
 | Goes on after an interruption | A run stopped half way and recovered from its checkpoint ends with the same bits as one without a break, for three time integrators. `cargo test --release -p mrs-actions recovered` |
 | Survives bad input | The parsers for inputs, expressions, Exodus files, checkpoints and STL files are fuzzed. `unsafe` code exists in one file, the assembly scatter, and in the optional PETSc interface |
 
@@ -140,7 +142,7 @@ flowchart LR
   gives the residual, the exact Jacobian and, in Phase 4, the GPU version.
 * **No locks in the hot loop.** Elements are coloured so that neighbours are never assembled
   together. That is what makes results repeatable.
-* **Small crates.** 18 crates, each depending only on lower layers. All but the assembly and the PETSc interface forbid
+* **Small crates.** 22 crates, each depending only on lower layers. All but the assembly and the PETSc interface forbid
   `unsafe` code.
 
 The design and its reasons are in [SPECS.md](SPECS.md).

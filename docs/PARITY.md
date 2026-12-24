@@ -10,53 +10,54 @@ MPI, optional libraries, or a test that did not pass.
 | actions | 11 | 0 | 11 | 0 | 22 |
 | auxkernels | 85 | 0 | 72 | 12 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
-| bcs | 88 | 0 | 20 | 10 | 118 |
+| bcs | 88 | 1 | 19 | 10 | 118 |
 | chaincontrols | 20 | 0 | 0 | 0 | 20 |
-| constraints | 39 | 0 | 9 | 1 | 49 |
-| controls | 54 | 1 | 15 | 36 | 106 |
-| convergence | 45 | 2 | 16 | 1 | 64 |
+| constraints | 43 | 0 | 5 | 1 | 49 |
+| controls | 59 | 1 | 10 | 36 | 106 |
+| convergence | 50 | 2 | 11 | 1 | 64 |
 | coord_type | 4 | 0 | 1 | 0 | 5 |
 | dampers | 13 | 0 | 0 | 2 | 15 |
-| dgkernels | 12 | 0 | 12 | 5 | 29 |
-| dirackernels | 26 | 0 | 7 | 2 | 35 |
-| executioners | 17 | 1 | 29 | 5 | 52 |
+| dgkernels | 16 | 0 | 8 | 5 | 29 |
+| dirackernels | 28 | 0 | 5 | 2 | 35 |
+| executioners | 18 | 1 | 28 | 5 | 52 |
 | fixedbugs | 1 | 0 | 0 | 0 | 1 |
 | functions | 63 | 0 | 17 | 26 | 106 |
-| geomsearch | 64 | 4 | 10 | 2 | 80 |
-| globalparams | 1 | 0 | 2 | 0 | 3 |
+| geomsearch | 65 | 4 | 9 | 2 | 80 |
+| globalparams | 2 | 0 | 1 | 0 | 3 |
 | ics | 47 | 0 | 11 | 3 | 61 |
-| interfacekernels | 38 | 0 | 10 | 6 | 54 |
+| interfacekernels | 41 | 0 | 7 | 6 | 54 |
 | interfaces | 1 | 0 | 51 | 7 | 59 |
-| kernels | 159 | 1 | 84 | 18 | 262 |
-| materials | 141 | 0 | 108 | 17 | 266 |
-| mesh | 55 | 0 | 54 | 33 | 142 |
-| meshgenerators | 590 | 0 | 213 | 78 | 881 |
-| misc | 147 | 3 | 114 | 66 | 330 |
+| kernels | 165 | 1 | 81 | 15 | 262 |
+| materials | 143 | 0 | 106 | 17 | 266 |
+| mesh | 62 | 0 | 47 | 33 | 142 |
+| meshgenerators | 605 | 0 | 198 | 78 | 881 |
+| misc | 150 | 3 | 111 | 66 | 330 |
 | modules/heat_transfer | 163 | 2 | 100 | 46 | 311 |
 | nodalkernels | 17 | 0 | 13 | 1 | 31 |
-| outputs | 117 | 2 | 125 | 50 | 294 |
-| parser | 27 | 0 | 11 | 4 | 42 |
-| postprocessors | 105 | 14 | 112 | 10 | 241 |
-| preconditioners | 5 | 0 | 24 | 9 | 38 |
+| outputs | 152 | 1 | 92 | 49 | 294 |
+| parser | 31 | 0 | 8 | 3 | 42 |
+| postprocessors | 121 | 14 | 96 | 10 | 241 |
+| preconditioners | 7 | 0 | 22 | 9 | 38 |
 | problems | 29 | 2 | 18 | 60 | 109 |
 | quadrature | 1 | 0 | 9 | 0 | 10 |
-| reporters | 26 | 0 | 23 | 11 | 60 |
-| restart | 24 | 0 | 15 | 24 | 63 |
+| reporters | 27 | 0 | 22 | 11 | 60 |
+| restart | 43 | 0 | 7 | 13 | 63 |
 | restrictable | 1 | 0 | 18 | 0 | 19 |
 | scalar_kernels | 8 | 0 | 2 | 0 | 10 |
 | scaling | 11 | 0 | 8 | 0 | 19 |
 | tag | 19 | 0 | 11 | 1 | 31 |
-| time_integrators | 73 | 1 | 21 | 5 | 100 |
-| time_steppers | 45 | 2 | 20 | 5 | 72 |
+| time_integrators | 79 | 1 | 15 | 5 | 100 |
+| time_steppers | 48 | 2 | 17 | 5 | 72 |
 | usability | 5 | 0 | 0 | 2 | 7 |
-| userobjects | 75 | 0 | 127 | 19 | 221 |
+| userobjects | 76 | 1 | 125 | 19 | 221 |
 | utils | 6 | 1 | 16 | 19 | 42 |
 | variables | 19 | 0 | 47 | 3 | 69 |
-| vectorpostprocessors | 79 | 0 | 22 | 13 | 114 |
-| **Total** | **2581** | **36** | **1609** | **612** | **4838** |
+| vectorpostprocessors | 80 | 0 | 21 | 13 | 114 |
+| **Total** | **2728** | **37** | **1477** | **596** | **4838** |
 
 ## Known failures
 
+* `bcs/periodic.testlevel1`: where the refinement level changes along a periodic boundary, the reference is not periodic (0.030 at (0,6) and 0.007 at (20,6) after the second step); here these unknowns stay tied, as the others are
 * `controls/time_periods/dampers.control`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `convergence/reference_residual_convergence.abs_ref_acceptable`: needs the slow convergence of an inexact linear solve; the direct solver used here converges normally (passes with PETSc)
 * `convergence/reference_residual_convergence.no_ref`: the reference stops its iteration early, with 4 % error; the direct solver used here gives the exact values (passes with PETSc)
@@ -72,7 +73,6 @@ MPI, optional libraries, or a test that did not pass.
 * `modules/heat_transfer/gap_heat_transfer_radiation.cylinder`: the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/gap_heat_transfer_radiation.sphere`: the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `outputs/checkpoint.block/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
-* `outputs/checkpoint.default/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/bdf2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
@@ -92,4 +92,5 @@ MPI, optional libraries, or a test that did not pass.
 * `time_integrators/scalar.group/scalar`: the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
 * `time_steppers/iteration_adaptive.shrink_init_dt`: the step sizes follow the iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `time_steppers/postprocessor_dt.test`: the specification gives '1-e8' as a tolerance, which is not a number
+* `userobjects/toggle_mesh_adaptivity.toggle_mesh_adaptivity/toggle_mesh_adaptivity_gaussian_ic_stop_time`: the reference writes the initial values of both sides of a periodic boundary before they are tied; here both sides share their unknowns
 * `utils/mffd.mffd_test`: expects a line that the viewer of PETSc prints

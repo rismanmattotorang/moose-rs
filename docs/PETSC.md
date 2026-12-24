@@ -27,13 +27,15 @@ builds one with hypre, MUMPS and SuperLU_DIST.
 The upstream tests run with both solvers. `PETSC=1 scripts/sweep.sh` writes
 [PARITY-PETSC.md](PARITY-PETSC.md) and fails on a failure that `tests/exceptions-petsc.txt` does not
 explain. All 16 upstream tests that compare the iteration counts of time integrators pass with
-PETSc. With the change that adds meshes that move with the solution (2026-12-23, iMac, Core i3-8100,
-macOS 15.8) 2,607 tests passed and 9 failed with PETSc; with the built-in solver 2,581 passed
-and 36 failed.
+PETSc. With the change that completes Phase 3 (2026-12-24, iMac, Core i3-8100, macOS 15.8) 2,711
+tests passed and 9 failed with PETSc; with the built-in solver 2,728 passed and 37 failed. Mesh
+adaptivity together with `--petsc` stops as *not ported*: 20 upstream tests differed from their
+references with that combination, and the built-in solver passes them.
 
 ## Limits
 
-* One process. Distributed vectors and matrices belong to Phase 3.
+* No mesh adaptivity with `--petsc` yet.
+* One process. Distributed vectors and matrices are open ([PARALLEL.md](PARALLEL.md)).
 * The line searches `contact` and `project` are refused as not ported.
 * Results depend on the build of PETSc. The statement that they do not depend on the number of
   threads holds for the assembly, and for the whole program only with the built-in solver.

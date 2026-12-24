@@ -13,5 +13,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+mrs-core.workspace = true
 mrs-mesh.workspace = true
 mrs-ad.workspace = true

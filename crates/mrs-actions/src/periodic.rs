@@ -9,17 +9,27 @@
 //! of freedom, which is done here. Boundaries whose nodes do not match are refused.
 
 use crate::{InputParameters, Reader, schema};
-use mrs_core::{Error, Result};
+use mrs_core::Result;
 use mrs_dof::VarSpec;
-use mrs_mesh::{Mesh, Point};
+use mrs_mesh::{Mesh, Point, Wrap};
 use mrs_objects::{Constant, Coupled, Ctx, Env, FunctionRef};
 use std::sync::Arc;
 
 /// Pairs of nodes that share the unknowns of a variable, per variable.
 pub(crate) type Ties = Vec<Vec<(u32, u32)>>;
 
-pub(crate) fn read(r: &Reader, mesh: &Mesh, vars: &[VarSpec], env: &Env) -> Result<Ties> {
-    let mut ties = vec![Vec::new(); vars.len()];
+/// The node pairs of a mesh that may have changed since the input was read.
+pub(crate) fn ties(wraps: &[Wrap], mesh: &Mesh, n_vars: usize) -> Result<Ties> {
+    let mut ties = vec![Vec::new(); n_vars];
+    for w in wraps {
+        let pairs = w.pairs(mesh, true)?;
+        w.vars.iter().for_each(|&v| ties[v].extend(&pairs));
+    }
+    Ok(ties)
+}
+
+pub(crate) fn read(r: &Reader, mesh: &Mesh, vars: &[VarSpec], env: &Env) -> Result<Vec<Wrap>> {
+    let mut all = Vec::new();
     for bcs in r.root.sections().filter(|s| s.name() == "BCs") {
         for block in r.active(bcs)? {
             if block.name() != "Periodic" {
@@ -29,15 +39,11 @@ pub(crate) fn read(r: &Reader, mesh: &Mesh, vars: &[VarSpec], env: &Env) -> Resu
                 let path = format!("BCs/Periodic/{}", b.name());
                 let p = r.block(schema::periodic(), b, &path)?;
                 let on = variables(&p, vars, env)?;
-                for pair in pairs(&p, mesh, env)? {
-                    for &v in &on {
-                        ties[v].extend(&pair);
-                    }
-                }
+                all.extend(pairs(&p, mesh, env, &on.into())?);
             }
         }
     }
-    Ok(ties)
+    Ok(all)
 }
 
 fn variables(p: &InputParameters, vars: &[VarSpec], env: &Env) -> Result<Vec<usize>> {
@@ -78,8 +84,20 @@ fn variables(p: &InputParameters, vars: &[VarSpec], env: &Env) -> Result<Vec<usi
     Ok(out)
 }
 
-/// Node pairs of each pair of boundaries that the block names.
-fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u32)>>> {
+/// Each pair of boundaries that the block names. Their nodes must match.
+fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env, vars: &Arc<[usize]>) -> Result<Vec<Wrap>> {
+    type Image = Arc<dyn Fn(&Point) -> Point + Send + Sync>;
+    let shifted = |t: Point| -> Image { Arc::new(move |x| std::array::from_fn(|i| x[i] + t[i])) };
+    let new = |from: i32, to: i32, [image, back]: [Image; 2]| -> Result<Wrap> {
+        let w = Wrap {
+            from,
+            to,
+            image,
+            back,
+            vars: vars.clone(),
+        };
+        w.pairs(mesh, false).map(|_| w)
+    };
     if p.is_set("auto_direction") {
         for n in [
             "primary",
@@ -110,7 +128,7 @@ fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u3
                 })?;
                 let mut t = [0.0; 3];
                 t[k] = width;
-                matching(mesh, a, b, |x| std::array::from_fn(|i| x[i] + t[i]))
+                new(a, b, [shifted(t), shifted(t.map(|x| -x))])
                     .map_err(|e| e.at(p.loc_of("auto_direction")))
             })
             .collect();
@@ -134,9 +152,8 @@ fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u3
     let (a, b) = (boundary("primary")?, boundary("secondary")?);
     let found = if p.is_set("translation") {
         let t = p.point("translation")?;
-        matching(mesh, a, b, |x| std::array::from_fn(|i| x[i] + t[i]))
+        new(a, b, [shifted(t), shifted(t.map(|x| -x))])
     } else if p.is_set("transform_func") {
-        let names = p.strs("transform_func");
         if !p.is_set("inv_transform_func") {
             return Err(p.err("transform_func", "Must also specify 'inv_transform_func'"));
         }
@@ -148,38 +165,28 @@ fn pairs(p: &InputParameters, mesh: &Mesh, env: &Env) -> Result<Vec<Vec<(u32, u3
                 ));
             }
         }
-        let f: Vec<FunctionRef> = (names.iter())
-            .map(|n| {
-                (env.functions.get(n).cloned())
-                    .or_else(|| {
-                        let v = n.parse().ok()?;
-                        Some(Arc::new(Constant(v)) as FunctionRef)
-                    })
-                    .or_else(|| mrs_objects::inline_function(n))
-                    .ok_or_else(|| {
-                        p.err(
-                            "transform_func",
-                            format_args!("Function '{n}' was not found"),
-                        )
-                    })
-            })
-            .collect::<Result<_>>()?;
-        let ctx = Ctx {
-            t: 0.0,
-            dt: 0.0,
-            step: 0,
-            pps: &[],
-            held: &[],
-            chain: &[],
-            place: [0.0; 3],
-            pps_old: &[],
-            pps_older: &[],
-            pps_initial: &[],
-            scalars: [&[]; 2],
+        let image = |param: &str| -> Result<Image> {
+            let f: Vec<FunctionRef> = (p.strs(param).iter())
+                .map(|n| {
+                    (env.functions.get(n).cloned())
+                        .or_else(|| {
+                            let v = n.parse().ok()?;
+                            Some(Arc::new(Constant(v)) as FunctionRef)
+                        })
+                        .or_else(|| mrs_objects::inline_function(n))
+                        .ok_or_else(|| p.err(param, format_args!("Function '{n}' was not found")))
+                })
+                .collect::<Result<_>>()?;
+            Ok(Arc::new(move |x| {
+                let ctx = Ctx::start();
+                std::array::from_fn(|i| f.get(i).map_or(0.0, |f| f.value(&ctx, x)))
+            }))
         };
-        matching(mesh, a, b, |x| {
-            std::array::from_fn(|i| f.get(i).map_or(0.0, |f| f.value(&ctx, x)))
-        })
+        new(
+            a,
+            b,
+            [image("transform_func")?, image("inv_transform_func")?],
+        )
     } else {
         return Err(p.obj_err(
             "You need to specify either 'auto_direction', 'translation', or 'transform_func'",
@@ -227,49 +234,4 @@ fn opposite(mesh: &Mesh, k: usize) -> Option<(i32, i32, f64)> {
     let (x, y) = (middle(a)?, middle(b)?);
     let apart = |i: usize| i != k && (x[i] - y[i]).abs() > 1e-6 * (hi - lo);
     (!(0..3).any(apart)).then_some((a, b, hi - lo))
-}
-
-/// Pairs each node of boundary `a` with the node of `b` at its image.
-fn matching(
-    mesh: &Mesh,
-    a: i32,
-    b: i32,
-    image: impl Fn(&Point) -> Point,
-) -> Result<Vec<(u32, u32)>> {
-    let size = (0..3).fold(0.0f64, |m, k| {
-        let (lo, hi) = extent(mesh, k);
-        m.max(hi - lo)
-    });
-    let tol = 1e-6 * size;
-    let nodes = |id: i32| mesh.node_sets.get(&id).map_or(&[][..], |v| &v[..]);
-    let mut target: Vec<(f64, u32)> = (nodes(b).iter())
-        .map(|&n| {
-            let x = mesh.nodes[n as usize];
-            (x[0] + x[1] + x[2], n)
-        })
-        .collect();
-    target.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut out = Vec::new();
-    for &n in nodes(a) {
-        let y = image(&mesh.nodes[n as usize]);
-        let key = y[0] + y[1] + y[2];
-        let from = target.partition_point(|t| t.0 < key - 3.0 * tol);
-        let found = (target[from..].iter())
-            .take_while(|t| t.0 <= key + 3.0 * tol)
-            .find(|t| (0..3).all(|k| (mesh.nodes[t.1 as usize][k] - y[k]).abs() <= tol));
-        let Some(&(_, m)) = found else {
-            let name = |id: i32| match mesh.boundary_names.get(&id) {
-                Some(n) => format!("'{n}' ({id})"),
-                None => format!("'{id}'"),
-            };
-            return Err(Error::input(format!(
-                "Could not find a match between boundary {} and {} for the node at {:?}",
-                name(a),
-                name(b),
-                mesh.nodes[n as usize]
-            )));
-        };
-        out.push((n, m));
-    }
-    Ok(out)
 }

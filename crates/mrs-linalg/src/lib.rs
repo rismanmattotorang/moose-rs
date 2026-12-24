@@ -211,6 +211,24 @@ mod tests {
     }
 
     #[test]
+    fn singular_matrix_with_a_solution() {
+        // the third row is the sum of the others, and the last unknown is anything
+        let m = from_dense(&[
+            vec![0.0, 2.0, 1.0, 0.0],
+            vec![3.0, 0.0, 1.0, 0.0],
+            vec![3.0, 2.0, 2.0, 0.0],
+            vec![0.0, 0.0, 0.0, 0.0],
+        ]);
+        let b = [3.0, 4.0, 7.0, 0.0];
+        for perm in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]] {
+            let mut x = b;
+            assert!(Lu::new(&m, &perm).is_err());
+            Lu::deficient(&m, &perm).unwrap().solve(&mut x);
+            assert!(residual(&m, &x, &b) < 1e-14);
+        }
+    }
+
+    #[test]
     fn gmres_matches_lu_on_convection_diffusion() {
         let n = 20;
         let mut a = vec![vec![0.0; n * n]; n * n];

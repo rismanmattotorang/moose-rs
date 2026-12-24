@@ -847,6 +847,20 @@ impl Checks<'_> {
         self.near[a].contains(&Some(b as u32))
     }
 
+    /// Whether a side of `a` without a neighbour lies in the element `b`: the side of a child
+    /// whose parent is beside `b`. libMesh gives such a child the neighbour of its parent; a
+    /// mesh that was refined as a whole and then stitched has no parents here.
+    fn within(&self, a: usize, b: usize, tol: f64) -> bool {
+        let (kind, corners) = (self.m.types[b], self.points(b));
+        let inside = |&i: &u8| {
+            let x = self.m.nodes[self.m.elem(a)[usize::from(i)] as usize];
+            inverse_map(kind, &corners, x, 10.0 * tol).is_some()
+        };
+        (0..self.m.types[a].n_sides())
+            .filter(|&s| self.near[a][s].is_none())
+            .any(|s| self.m.types[a].side_vertices(s).iter().all(inside))
+    }
+
     /// The three triangles at a hanging node and a fourth one that they share a parent with.
     fn triangle(&self, n: u32, fine: &[usize], tol: f64) -> Option<Vec<usize>> {
         let count = |e: usize| {
@@ -888,7 +902,8 @@ impl Checks<'_> {
         // the coarse element beside fine ones
         let beside = |c: usize| -> BTreeSet<usize> {
             let v = around.iter().copied();
-            v.filter(|&e| self.beside(e, c)).collect()
+            v.filter(|&e| self.beside(e, c) || self.within(e, c, tol))
+                .collect()
         };
         let Some((big, mut fine)) = coarse
             .iter()

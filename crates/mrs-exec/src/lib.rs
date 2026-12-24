@@ -6,9 +6,13 @@
 //! and output.
 #![forbid(unsafe_code)]
 
+mod adapt;
 mod checkpoint;
 mod convergence;
 mod evaluate;
+mod fixed;
+mod frame;
+mod hang;
 mod initial;
 mod output;
 mod sample;
@@ -21,20 +25,26 @@ mod stepping;
 mod tags;
 mod ties;
 mod transient;
+mod watch;
 mod world;
 
-pub use checkpoint::{Keep, Origin, latest, read_mesh, resolve};
+pub use adapt::{Adaptivity, Estimate, IndicatorTerm, MarkerTerm, Rebuilt};
+pub use checkpoint::{Keep, Origin, Remembered, latest, read_mesh, resolve};
 pub use convergence::{
     Criterion, Group, Limits, Reference, SteadyState, Symbol, Test, Tolerances, Track,
 };
-pub use output::{Format, Output};
+pub use fixed::{Algorithm, Family, FixedPoint, FixedTolerances, STEP_FLAGS, Transform};
+pub use frame::Frame;
+pub use initial::spd_solve;
+pub use output::{Format, Output, TimeStyle, TimeUnit};
 pub use sample::Sample;
 pub use scaling::Scaling;
 pub use solve::{Coupling, JacobianTest, Linear, PetscOptions, SolverOptions};
 pub use stages::{Explicit, MassSolve, Tableau};
 pub use stepping::{Adaptive, Rule, Sequence, Smallest, Stepper};
 pub use tags::Save;
-pub use transient::{Executioner, Scheme, Steady, Transient};
+pub use transient::{Backup, Executioner, Scheme, Steady, Transient};
+pub use watch::{Event, Requests, Watch};
 
 use mrs_assembly::{Assembler, Physics, State};
 use mrs_objects::{Aux, Coupled, Ctx, Held, Ic, Postprocessor};
@@ -42,7 +52,7 @@ use std::io::Write as _;
 
 /// Set of execution flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Exec(pub u8);
+pub struct Exec(pub u16);
 impl Exec {
     pub const INITIAL: Self = Self(1);
     pub const TIMESTEP_BEGIN: Self = Self(2);
@@ -51,6 +61,17 @@ impl Exec {
     pub const TIMESTEP_END: Self = Self(16);
     pub const FINAL: Self = Self(32);
     pub const NONLINEAR_CONVERGENCE: Self = Self(64);
+    pub const FIXED_POINT_BEGIN: Self = Self(128);
+    pub const FIXED_POINT_END: Self = Self(256);
+    pub const FIXED_POINT_CONVERGENCE: Self = Self(512);
+    pub const FIXED_POINT_ITERATION_END: Self = Self(1024);
+    pub const FAILED: Self = Self(2048);
+    /// Outputs write whatever their schedule is.
+    pub const FORCED: Self = Self(4096);
+    /// Before a transfer reads the object.
+    pub const TRANSFER: Self = Self(8192);
+    /// After the mesh changed.
+    pub const POST_ADAPTIVITY: Self = Self(16384);
 
     /// Reads flags such as `initial timestep_end`; `None` for a flag that is not ported.
     pub fn parse(words: &[String]) -> Option<Self> {
@@ -64,6 +85,14 @@ impl Exec {
                     "TIMESTEP_END" => 16,
                     "FINAL" => 32,
                     "NONLINEAR_CONVERGENCE" => 64,
+                    "MULTIAPP_FIXED_POINT_BEGIN" => 128,
+                    "MULTIAPP_FIXED_POINT_END" => 256,
+                    "MULTIAPP_FIXED_POINT_CONVERGENCE" => 512,
+                    "MULTIAPP_FIXED_POINT_ITERATION_END" => 1024,
+                    "FAILED" => 2048,
+                    "FORCED" => 4096,
+                    "TRANSFER" => 8192,
+                    "POST_ADAPTIVITY" => 16384,
                     "ALWAYS" => 1 | 2 | 4 | 8 | 16,
                     "NONE" => 0,
                     _ => return None,
@@ -73,8 +102,8 @@ impl Exec {
     }
     /// Names of the flags of the set.
     pub fn names(self) -> Vec<&'static str> {
-        let one = |k: u8| Self(self.0 & (1 << k));
-        (0..7)
+        let one = |k: usize| Self(self.0 & (1 << k));
+        (0..Self::NAMES.len())
             .map(one)
             .filter(|f| f.0 != 0)
             .map(Self::first_name)
@@ -82,19 +111,24 @@ impl Exec {
     }
     /// Name of the first flag of the set.
     pub fn first_name(self) -> &'static str {
-        const NAMES: [&str; 7] = [
-            "INITIAL",
-            "TIMESTEP_BEGIN",
-            "LINEAR",
-            "NONLINEAR",
-            "TIMESTEP_END",
-            "FINAL",
-            "NONLINEAR_CONVERGENCE",
-        ];
-        NAMES
-            .get(self.0.trailing_zeros() as usize)
-            .unwrap_or(&"NONE")
+        (Self::NAMES.get(self.0.trailing_zeros() as usize)).unwrap_or(&"NONE")
     }
+    const NAMES: [&str; 14] = [
+        "INITIAL",
+        "TIMESTEP_BEGIN",
+        "LINEAR",
+        "NONLINEAR",
+        "TIMESTEP_END",
+        "FINAL",
+        "NONLINEAR_CONVERGENCE",
+        "MULTIAPP_FIXED_POINT_BEGIN",
+        "MULTIAPP_FIXED_POINT_END",
+        "MULTIAPP_FIXED_POINT_CONVERGENCE",
+        "MULTIAPP_FIXED_POINT_ITERATION_END",
+        "FAILED",
+        "FORCED",
+        "TRANSFER",
+    ];
     pub fn has(self, o: Self) -> bool {
         self.0 & o.0 != 0
     }
@@ -112,6 +146,9 @@ pub struct AuxTerm {
     pub on: Exec,
     /// Slots of the postprocessors it reads.
     pub pps: Vec<usize>,
+    /// Position of the mortar surfaces between which it measures the gap, and whether it adds to
+    /// the values of the last step.
+    pub mortar: Option<(usize, bool)>,
 }
 
 pub struct PpTerm {
@@ -136,6 +173,8 @@ pub struct PpTerm {
     pub history: bool,
     /// Class of a reporter.
     pub reporter: Option<&'static str>,
+    /// Defines a quantity over space.
+    pub spatial: bool,
 }
 
 pub struct IcTerm {
@@ -170,6 +209,12 @@ pub trait Steer {
     /// Text for the terminal: what can be changed (on `INITIAL`) or what was changed since the
     /// last call that asked to `clear`, and the enabled `objects`.
     fn report(&mut self, flag: Exec, clear: bool, objects: bool) -> String;
+    /// Builds all terms for another mesh.
+    fn rebuild(
+        &mut self,
+        mesh: std::sync::Arc<mrs_mesh::Mesh>,
+        problem: &Problem,
+    ) -> mrs_core::Result<Rebuilt>;
 }
 
 /// Solution vectors and time of the running problem.
@@ -202,6 +247,8 @@ pub struct Fields {
     pub remembered: Vec<f64>,
     /// Time steps whose solve failed.
     pub failures: usize,
+    /// Steps of the runs from which this one was restarted.
+    pub before: usize,
     /// First scalar unknown and first scalar auxiliary unknown.
     pub scalars: [usize; 2],
     pub t: f64,
@@ -242,14 +289,58 @@ pub struct Problem {
     /// Runs auxiliary kernels and user objects twice to find those that depend on their past.
     pub check_aux_state: bool,
     pub steer: Option<Box<dyn Steer>>,
+    /// Names of the transfers that are switched off.
+    pub idle: std::collections::BTreeSet<String>,
+    pub adaptivity: Option<Adaptivity>,
+    pub indicators: Vec<IndicatorTerm>,
+    /// Each after those that it reads.
+    pub markers: Vec<MarkerTerm>,
+    /// Sub-applications, and the iteration with them.
+    pub apps: Option<Box<dyn Family>>,
+    /// State in the checkpoint of the parent; true if the run recovers.
+    pub(crate) handed: Option<(mrs_io::Store, bool)>,
+    pub fixed: FixedPoint,
+    pub(crate) walk: transient::Walk,
+    /// Begins every line on the terminal, to tell sub-applications apart.
+    pub prefix: String,
+    /// Names of the variables with their components.
+    pub variables: Vec<(String, Vec<Coupled>)>,
+    /// Name among all applications; empty for the main one.
+    pub name: String,
+    /// Tells more about sub-applications.
+    pub verbose_apps: bool,
+    /// Names and values of the classes that run the problem, for the console.
+    pub execution: Vec<(&'static str, String)>,
+    /// Told what happens in the run, if someone watches.
+    pub watch: Option<std::sync::Arc<dyn Watch>>,
+    /// What may be asked of the run from outside.
+    pub requests: Option<std::sync::Arc<Requests>>,
+    /// Differences of times below this do not count.
+    pub step_tolerance: f64,
+    /// The next step does not take the present solution for the old one.
+    pub hold_old: bool,
+    /// Outputs are switched off, all but the terminal and the terminal.
+    pub quiet: [bool; 2],
+    /// The next output writes regardless of intervals.
+    pub force_output: bool,
+    /// Shift of the mesh in the files.
+    pub output_position: [f64; 3],
+    /// Functions and functor materials by name.
+    pub functors: std::collections::BTreeMap<String, mrs_objects::Functor>,
+    /// `[MeshDivisions]` by name.
+    pub divisions: std::collections::BTreeMap<String, std::sync::Arc<dyn mrs_objects::Division>>,
+    /// How the mesh lies in the space shared with other applications.
+    pub frame: Frame,
+    /// Added to the time of this problem to get that of the whole run.
+    pub time_offset: f64,
     /// The checkpoint to go on from.
     pub origin: Option<Origin>,
     /// Values with which variables start, by node or by element.
     pub given: Vec<(Coupled, Vec<f64>)>,
     /// The first value that a function could not give.
     pub failure: std::sync::Arc<std::sync::OnceLock<String>>,
-    /// Names of the remembered material properties.
-    pub remembered: Vec<String>,
+    /// The remembered material properties.
+    pub remembered: Vec<Remembered>,
     pub(crate) clock: checkpoint::Clock,
     /// Last update of an explicit method, where PETSc starts the next one.
     #[cfg(feature = "petsc")]
@@ -270,6 +361,8 @@ pub struct Problem {
     pub scaling: Option<Scaling>,
     /// Lumped mass: row and value.
     lumped: Vec<(usize, f64)>,
+    /// Hanging nodes of the solution and of the auxiliary variables.
+    pub(crate) hangs: [hang::Hangs; 2],
     notes: tags::Notes,
 }
 
@@ -287,9 +380,13 @@ impl Problem {
         let factors: Vec<f64> = asm.dofs().vars.iter().map(|v| v.scaling).collect();
         let row_scale = Self::row_factors(&asm, &factors);
         let lumped = lumped(&asm, &physics);
+        let frame = Frame::new(physics.coord);
         Self {
             asm,
             physics,
+            frame,
+            divisions: Default::default(),
+            functors: Default::default(),
             aux: Vec::new(),
             pps: Vec::new(),
             pp_order: Vec::new(),
@@ -319,6 +416,25 @@ impl Problem {
             error_on_warning: false,
             check_aux_state: false,
             steer: None,
+            idle: Default::default(),
+            adaptivity: None,
+            indicators: Vec::new(),
+            markers: Vec::new(),
+            apps: None,
+            handed: None,
+            fixed: FixedPoint::default(),
+            walk: Default::default(),
+            prefix: String::new(),
+            variables: Vec::new(),
+            name: String::new(),
+            verbose_apps: false,
+            execution: Vec::new(),
+            step_tolerance: 1e-13,
+            hold_old: false,
+            quiet: [false; 2],
+            force_output: false,
+            output_position: [0.0; 3],
+            time_offset: 0.0,
             origin: None,
             given: Vec::new(),
             failure: Default::default(),
@@ -327,6 +443,8 @@ impl Problem {
             #[cfg(feature = "petsc")]
             update: Vec::new(),
             end_run: false,
+            watch: None,
+            requests: None,
             fail_step: false,
             nonlinear_its: 0,
             linear_its: 0,
@@ -337,6 +455,7 @@ impl Problem {
             notes: Default::default(),
             scaling: None,
             lumped,
+            hangs: Default::default(),
         }
     }
 
@@ -403,7 +522,7 @@ impl Problem {
     }
 
     pub fn say(&self, text: impl std::fmt::Display) {
-        if !self.console {
+        if !self.console || muted() {
             return;
         }
         let screen = self.outputs.iter().any(|o| o.screen);
@@ -412,8 +531,15 @@ impl Problem {
             return;
         }
         let text = format!("{text}\n");
-        if screen {
+        if screen && self.prefix.is_empty() {
             print!("{text}");
+        } else if screen {
+            for line in text.lines() {
+                match line.trim().is_empty() {
+                    true => println!(),
+                    false => println!("{}{line}", self.prefix),
+                }
+            }
         }
         for mut log in logs() {
             // a full disk must not stop the solution
@@ -424,6 +550,7 @@ impl Problem {
     /// Some console prints on `flag`.
     pub(crate) fn shows(&self, flag: Exec) -> bool {
         self.console
+            && !self.quiet[1]
             && self
                 .outputs
                 .iter()
@@ -450,6 +577,7 @@ impl Fields {
             t: self.t,
             dt: self.dt,
             step: self.step,
+            before: self.before,
             pps: &self.pps,
             pps_old: &self.pps_old,
             pps_older: &self.pps_older,
@@ -477,6 +605,18 @@ impl Fields {
             moving: self.moving.as_ref(),
         }
     }
+}
+
+static MUTE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Makes all problems of this process silent: they write no files and print nothing. For the
+/// processes of a parallel run other than the first, which take the same steps as the first.
+pub fn mute() {
+    let _ = MUTE.set(());
+}
+
+pub(crate) fn muted() -> bool {
+    MUTE.get().is_some()
 }
 
 /// Limits the number of threads used for assembly. Results do not depend on it.

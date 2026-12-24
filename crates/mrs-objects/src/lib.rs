@@ -10,12 +10,14 @@
 //! on the quadrature-point state, so it is exact for every object (Theorem 2 of the report).
 #![forbid(unsafe_code)]
 
+mod adapt;
 mod aux;
 mod bcs;
 mod build;
 mod constraints;
 mod csv;
 mod dampers;
+mod divisions;
 mod faces;
 mod fields;
 mod functions;
@@ -28,8 +30,10 @@ mod kernels;
 mod layered;
 mod materials;
 mod matlib;
+pub mod mortar;
 mod nodal;
 mod points;
+mod positions;
 mod postprocessors;
 mod reporters;
 mod scalars;
@@ -40,6 +44,7 @@ mod trace;
 mod user;
 mod vectors;
 
+pub use adapt::{COARSEN, DO_NOTHING, DONT_MARK, Indicator, Marker, REFINE, middle};
 pub use aux::property_aux;
 pub use build::{
     Base, Build, Builder, Class, EXEC, Env, Field, Files, GapRequest, Kind, MaterialInfo, Props,
@@ -47,6 +52,7 @@ pub use build::{
 };
 pub use constraints::{Law, Tie};
 pub use dampers::{Damper, Rule};
+pub use divisions::{Division, Ground};
 pub use functions::{Constant, Function, FunctionRef, chain_function, inline_function};
 pub use functors::{Defined, Functor, combine};
 pub use further::ProjectionOf;
@@ -60,7 +66,7 @@ pub use points::{Moving, Points};
 pub use postprocessors::{Extreme, General, OnLine, Postprocessor, PpRef, Reduce, Sampler};
 pub use reporters::{Reported, ReporterRef};
 pub use tags::{TagCopy, TagNames, Tagged};
-pub use user::{Held, Place, Spatial, Stop, UserObject, Visit, World};
+pub use user::{Held, Place, Places, Spatial, Stop, UserObject, Visit, World};
 
 use mrs_ad::{Dual, Scalar};
 use mrs_mesh::Point;
@@ -99,6 +105,8 @@ pub struct Ctx<'a> {
     pub t: f64,
     pub dt: f64,
     pub step: usize,
+    /// Steps of the runs from which this one was restarted.
+    pub before: usize,
     /// Latest postprocessor values, indexed by [`PpRef::Slot`].
     pub pps: &'a [f64],
     /// Postprocessor values at the end of the previous step, of the one before, and at the start.
@@ -113,6 +121,25 @@ pub struct Ctx<'a> {
     pub held: &'a [Held],
     /// Node or centre of the element at which an auxiliary kernel is evaluated.
     pub place: Point,
+}
+impl Ctx<'_> {
+    /// Before the run, when nothing has a value.
+    pub fn start() -> Self {
+        Self {
+            t: 0.0,
+            dt: 0.0,
+            step: 0,
+            before: 0,
+            pps: &[],
+            pps_old: &[],
+            pps_older: &[],
+            pps_initial: &[],
+            scalars: [&[]; 2],
+            chain: &[],
+            held: &[],
+            place: [0.0; 3],
+        }
+    }
 }
 
 /// A field variable at a point.
@@ -352,6 +379,36 @@ pub trait FaceWeak: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, f: &Face<T>) -> [Flux<T>; 2];
 }
 
+/// The state at one point of a segment between two surfaces that face each other.
+pub struct Meeting<'a, T> {
+    /// In the elements behind the two surfaces.
+    pub secondary: Qp<'a, T>,
+    pub primary: Qp<'a, T>,
+    /// On the secondary surface itself, where Lagrange multipliers live.
+    pub lower: Qp<'a, T>,
+    /// Interpolated between the nodes of the secondary surface, pointing out of its body.
+    pub normal: Point,
+    /// Sizes of the elements on the secondary and the primary surface.
+    pub sizes: [f64; 2],
+}
+
+/// A mortar constraint (`ADMortarConstraint`): its terms in the rows of the variables on the
+/// secondary side, the primary side and the secondary surface.
+pub trait Mortar: Send + Sync {
+    fn eval<T: Scalar>(&self, c: &Ctx, m: &Meeting<T>) -> [Flux<T>; 3];
+    /// Number of rows of scalar variables that it fills (`MortarScalarBase`).
+    fn rows(&self) -> usize {
+        0
+    }
+    /// What it adds to one of them.
+    fn row<T: Scalar>(&self, _: &Ctx, _: &Meeting<T>, _: usize) -> T {
+        T::default()
+    }
+}
+
+/// Points of a segment for [`Meeting`]: the three states, the normals and the sizes.
+pub type Meetings<'a, T> = ([&'a QpBatch<T>; 3], &'a [Point], [f64; 2]);
+
 /// A material on faces between elements, whose properties belong to the first side.
 pub trait FaceMaterial: Send + Sync {
     fn eval<T: Scalar>(&self, c: &Ctx, f: &Face<T>, out: &mut [T]);
@@ -489,6 +546,22 @@ macro_rules! object_safe {
                 }
             })*
         }
+        /// Object-safe face of [`Mortar`].
+        pub trait MortarObj: Send + Sync {
+            $(fn $m(&self, c: &Ctx, s: Meetings<$t>, out: &mut Vec<[Flux<$t>; 3]>, rows: &mut Vec<$t>);)*
+        }
+        impl<K: Mortar> MortarObj for K {
+            $(fn $m(&self, c: &Ctx, ([a, b, l], normals, sizes): Meetings<$t>, out: &mut Vec<[Flux<$t>; 3]>, rows: &mut Vec<$t>) {
+                out.clear();
+                rows.clear();
+                for (q, &normal) in normals.iter().enumerate() {
+                    let (secondary, primary, lower) = (a.at(q), b.at(q), l.at(q));
+                    let m = Meeting { secondary, primary, lower, normal, sizes };
+                    out.push(self.eval(c, &m));
+                    rows.extend((0..self.rows()).map(|h| self.row(c, &m, h)));
+                }
+            })*
+        }
         /// Object-safe face of [`FaceMaterial`]; the values are appended to `out`.
         pub trait FaceMaterialObj: Send + Sync {
             $(fn $m(&self, c: &Ctx, s: Sides<$t>, n: usize, out: &mut Vec<$t>);)*
@@ -544,6 +617,7 @@ macro_rules! object_safe {
         pub trait Datum: Scalar + 'static {
             fn weak(k: &dyn WeakObj, c: &Ctx, b: &QpBatch<Self>, out: &mut [Flux<Self>]);
             fn face(k: &dyn FaceObj, c: &Ctx, s: Sides<Self>, out: &mut [[Flux<Self>; 2]]);
+            fn mortar(k: &dyn MortarObj, c: &Ctx, s: Meetings<Self>, out: &mut Vec<[Flux<Self>; 3]>, rows: &mut Vec<Self>);
             fn face_material(m: &dyn FaceMaterialObj, c: &Ctx, s: Sides<Self>, n: usize, out: &mut Vec<Self>);
             fn material(m: &dyn MaterialObj, c: &Ctx, b: &mut QpBatch<Self>, offsets: &[usize]);
             fn nodal(n: &dyn NodalObj, c: &Ctx, q: &Qp<Self>) -> Self;
@@ -554,6 +628,9 @@ macro_rules! object_safe {
             }
             fn face(k: &dyn FaceObj, c: &Ctx, s: Sides<Self>, out: &mut [[Flux<Self>; 2]]) {
                 k.$m(c, s, out)
+            }
+            fn mortar(k: &dyn MortarObj, c: &Ctx, s: Meetings<Self>, out: &mut Vec<[Flux<Self>; 3]>, rows: &mut Vec<Self>) {
+                k.$m(c, s, out, rows)
             }
             fn face_material(m: &dyn FaceMaterialObj, c: &Ctx, s: Sides<Self>, n: usize, out: &mut Vec<Self>) {
                 m.$m(c, s, n, out)

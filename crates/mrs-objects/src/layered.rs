@@ -161,6 +161,13 @@ fn extent(w: &dyn World, blocks: &[String], axis: usize) -> Result<(f64, f64)> {
     let mesh = w.mesh();
     let ids = mesh.resolve_blocks(blocks)?;
     let mut r = (f64::INFINITY, f64::NEG_INFINITY);
+    if blocks.is_empty() {
+        for e in 0..mesh.n_elems() {
+            let [a, b] = mrs_fe::loose_box(mesh, e);
+            r = (r.0.min(a[axis]), r.1.max(b[axis]));
+        }
+        return Ok(r);
+    }
     for e in (0..mesh.n_elems()).filter(|&e| ids.contains(&mesh.subdomain[e])) {
         for &n in mesh.elem(e) {
             let x = mesh.nodes[n as usize][axis];
@@ -539,7 +546,7 @@ pub(crate) fn points(p: &InputParameters, name: &str) -> Result<Vec<Point>> {
 
 /// Points of a text file, one per row.
 pub(crate) fn points_file(b: &Build, name: &str) -> Result<Vec<Point>> {
-    let file = b.env.dir.join(b.p.str(name)?);
+    let file = b.p.file(name, &b.env.dir, &b.p.str(name)?);
     let shown = file.display();
     let text = std::fs::read_to_string(&file)
         .map_err(|e| b.p.err(name, format_args!("cannot read '{shown}': {e}")))?;

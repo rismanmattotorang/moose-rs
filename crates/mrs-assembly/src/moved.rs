@@ -42,6 +42,11 @@ impl<T: Scalar> Back<T> {
             flux: std::array::from_fn(|k| row(&self.inverse[k]) * self.ratio),
         }
     }
+    /// The flux alone, for a measure that is known already.
+    pub fn flux(&self, f: [T; 3]) -> [T; 3] {
+        let i = &self.inverse;
+        std::array::from_fn(|k| i[k][0] * f[0] + i[k][1] * f[1] + i[k][2] * f[2])
+    }
     /// Gradient on the displaced mesh of one on the mesh as given.
     fn turn(&self, g: [T; 3]) -> [T; 3] {
         let i = &self.inverse;

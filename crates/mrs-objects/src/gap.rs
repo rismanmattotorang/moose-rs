@@ -170,7 +170,32 @@ fn penetration(b: &mut Build) -> Result<Box<dyn Aux>> {
     }))
 }
 
+/// `WeightedGapAux`: the assembler computes the integrals over the mortar segments.
+struct Weighted;
+impl Aux for Weighted {
+    fn value(&self, _: &Ctx, _: &Qp<f64>) -> f64 {
+        0.0
+    }
+}
+fn p_weighted() -> InputParameters {
+    crate::mortar::consumer()
+        .set_default("interpolate_normals", false)
+        .only(&[("debug_mesh", "false"), ("interpolate_normals", "false")])
+        .def(
+            "incremental",
+            Ty::Bool,
+            false,
+            "Whether to accumulate mortar auxiliary kernel value",
+        )
+}
+
 pub(crate) const CLASSES: &[Class] = &[
+    Class::new(
+        "WeightedGapAux",
+        Base::AuxKernel,
+        p_weighted,
+        Builder::Aux(|_| Ok(Box::new(Weighted))),
+    ),
     Class::new("GapValueAux", Base::AuxKernel, p_value, Builder::Aux(value)),
     Class::new(
         "PenetrationAux",

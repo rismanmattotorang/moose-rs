@@ -28,11 +28,88 @@ pub struct Origin {
     pub recover: bool,
 }
 
+/// A material property whose earlier values are kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remembered {
+    pub name: String,
+    /// Steps that the objects look back.
+    pub states: usize,
+    /// Its type in MOOSE.
+    pub kind: String,
+    /// The materials that declare it, with class and name.
+    pub by: Vec<String>,
+}
+impl Remembered {
+    fn list(text: &str) -> Option<Vec<Self>> {
+        let all: Vec<(String, usize, String, Vec<String>)> = serde_json::from_str(text).ok()?;
+        let one = |(name, states, kind, by)| Self {
+            name,
+            states,
+            kind,
+            by,
+        };
+        Some(all.into_iter().map(one).collect())
+    }
+}
+
+/// Compares the properties of a checkpoint with those of the run that starts from it, as
+/// `dataLoad` of `MaterialPropertyStorage` does.
+fn check_properties(from: &[Remembered], to: &[Remembered]) -> Result<()> {
+    let of = |all: &[Remembered], material: &str| -> Vec<String> {
+        let mut names: Vec<String> = (all.iter())
+            .filter(|p| p.by.iter().any(|b| b == material))
+            .map(|p| p.name.clone())
+            .collect();
+        names.sort();
+        names
+    };
+    let list = |names: &[String]| -> String { names.iter().map(|n| format!(" - {n}\n")).collect() };
+    let mut materials: Vec<&String> = to.iter().flat_map(|p| &p.by).collect();
+    materials.sort();
+    materials.dedup();
+    for m in materials {
+        let (old, new) = (of(from, m), of(to, m));
+        if !old.is_empty() && old != new {
+            return Err(Error::input(format!(
+                "The stateful material properties in {m} that are being restarted do not match the stored properties in the same material object from the checkpoint.\n\nCheckpointed stateful properties:\n{}\nCurrent stateful properties:\n{}",
+                list(&old),
+                list(&new)
+            )));
+        }
+    }
+    for old in from {
+        let Some(new) = to.iter().find(|p| p.name == old.name) else {
+            continue;
+        };
+        if let Some(m) = new.by.iter().find(|m| !old.by.contains(m)) {
+            return Err(Error::input(format!(
+                "The stateful material property '{}' was declared in {m} but was not declared in that object on checkpoint.\n\nThis is not currently supported due to ambiguity.",
+                old.name
+            )));
+        }
+        if old.kind != new.kind {
+            return Err(Error::input(format!(
+                "The type for the restarted stateful material property '{}' does not match",
+                old.name
+            )));
+        }
+        if old.states != new.states {
+            return Err(Error::input(format!(
+                "The number of states for the restarted stateful material property '{}' do not match.\n\nCheckpointed states: {}\nCurrent states: {}",
+                old.name, old.states, new.states
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// State of the time loop between two steps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Clock {
     pub start: f64,
     pub time: f64,
+    /// Beginning of the last step.
+    pub time_old: f64,
     pub dt: f64,
     pub dt_old: f64,
     pub asked: f64,
@@ -191,11 +268,15 @@ impl Problem {
 
     fn state(&self, outputs: &[Output]) -> Result<Store> {
         let mut s = Store::default();
-        let (f, c, mesh) = (&self.fields, &self.clock, self.asm.mesh());
+        let (f, c, mesh) = (&self.fields, &self.present(), self.asm.mesh());
         s.put_reals("time", [f.t, f.t_old, f.dt, f.dudot]);
-        s.put_reals("clock", [c.start, c.time, c.dt, c.dt_old, c.asked]);
+        s.put_reals(
+            "clock",
+            [c.start, c.time, c.dt, c.dt_old, c.asked, c.time_old],
+        );
         s.put_reals("stepper", &c.stepper[..]);
-        let counts = [f.step, self.nonlinear_its, self.linear_its, f.failures];
+        let its = [self.nonlinear_its, self.linear_its];
+        let counts = [f.step, its[0], its[1], f.failures, f.before];
         s.put_ints("counts", counts.map(|n| n as i64));
         s.put_ints("flags", [c.at_sync.into(), c.steady.into()]);
         for (name, aux, v) in self.variables() {
@@ -225,6 +306,12 @@ impl Problem {
             let has = i64::from(h.spatial.is_some());
             let head = [h.columns.len() as i64, has, step, flag];
             s.put_ints(format!("{name}/head"), head);
+            if let Some(p) = &h.places {
+                s.put_reals(format!("{name}/places"), p.all.as_flattened());
+                if let Some(first) = &p.first {
+                    s.put_reals(format!("{name}/places/first"), first.as_flattened());
+                }
+            }
             s.put_ints(format!("{name}/added"), h.added.iter().map(|&a| a as i64));
             let reported: Vec<_> = (h.reported.iter())
                 .map(|r| serde_json::json!([r.name, r.kind, r.value]))
@@ -235,7 +322,10 @@ impl Problem {
             );
         }
         if let Some(h) = &f.history {
-            s.put_text("properties", self.remembered.join(" "));
+            let all: Vec<_> = (self.remembered.iter())
+                .map(|p| serde_json::json!([p.name, p.states, p.kind, p.by]))
+                .collect();
+            s.put_text("properties", serde_json::Value::from(all).to_string());
             s.put_reals("properties/0", &f.remembered[..]);
             s.put_reals("properties/1", &h.past[0][..]);
             s.put_reals("properties/2", &h.past[1][..]);
@@ -243,11 +333,36 @@ impl Problem {
         for o in outputs {
             o.store(&mut s)?;
         }
+        if let Some(a) = &self.apps {
+            a.store(&mut s)?;
+        }
         Ok(s)
+    }
+
+    /// The state of a sub-application with its mesh, for the checkpoint of the parent.
+    pub fn whole_state(&self) -> Result<Store> {
+        let mut s = self.state(&self.outputs)?;
+        s.nest("mesh/", mrs_io::store_mesh(self.asm.mesh()));
+        Ok(s)
+    }
+    /// A state of [`Self::whole_state`] with which this problem will begin.
+    pub fn hand_over(&mut self, state: Store, recover: bool) {
+        self.handed = Some((state, recover));
+    }
+    /// The mesh of this problem, or of one below it, changes during the run.
+    pub fn remeshes(&self) -> bool {
+        self.adaptivity.is_some() || self.apps.as_ref().is_some_and(|a| a.remeshes())
     }
 
     /// Writes a checkpoint with the state of all `outputs`, and removes the oldest.
     pub(crate) fn write_checkpoint(&self, outputs: &mut [Output], k: usize) -> Result<()> {
+        if self.remeshes() {
+            // the state would lack the levels of the mesh
+            println!(
+                "*** Warning ***\nNo checkpoint is written for a mesh that changes: this is not ported yet\n"
+            );
+            return Ok(());
+        }
         let state = self.state(outputs)?;
         let o = &mut outputs[k];
         let Some(keep) = &mut o.keep else {
@@ -296,7 +411,12 @@ impl Problem {
     }
 
     /// Reads the checkpoint this run goes on from, and checks that its mesh is ours.
-    pub(crate) fn saved(&self) -> Result<Option<Saved>> {
+    pub(crate) fn saved(&mut self) -> Result<Option<Saved>> {
+        if let Some((state, recover)) = self.handed.take() {
+            let mesh = mrs_io::mesh_of(&state.nested("mesh/"))?;
+            let to = same_elements(&mesh, self.asm.mesh())?;
+            return Ok(Some(Saved { recover, state, to }));
+        }
         let Some(o) = &self.origin else {
             return Ok(None);
         };
@@ -389,9 +509,21 @@ impl Problem {
                 let values = s.state.reals(&format!("{key}/{n}/values"))?;
                 held.columns.push((column.to_string(), values.to_vec()));
             }
+            held.places = self.fields.held[i].places.take();
+            let points = |key: String| -> Result<Option<Vec<[f64; 3]>>> {
+                if !s.state.has(&key) {
+                    return Ok(None);
+                }
+                Ok(Some(s.state.reals(&key)?.as_chunks().0.to_vec()))
+            };
+            if let Some(all) = points(format!("{key}/places"))? {
+                let places = held.places.get_or_insert_default();
+                places.all = all;
+                places.first = points(format!("{key}/places/first"))?;
+            }
             // another run counts its steps anew
             let last = usize::try_from(step).ok().filter(|_| s.recover);
-            held.last = last.map(|s| (s, flag as u8));
+            held.last = last.map(|s| (s, flag as u16));
             let added = s.state.ints(&format!("{key}/added"))?;
             held.added = added.iter().map(|&a| a.max(0) as usize).collect();
             let text = s.state.text(&format!("{key}/reported"))?;
@@ -412,26 +544,51 @@ impl Problem {
         if !s.recover && !s.state.has("properties") {
             return Ok(());
         }
+        let few = || Error::io("the checkpoint has too few material properties");
+        let from = Remembered::list(s.state.text("properties")?).ok_or_else(few)?;
+        let to = &self.remembered;
+        check_properties(&from, to)?;
         let in_order = s.to.iter().enumerate().all(|(a, &b)| a == b);
-        let values = s.state.reals("properties/0")?;
-        let fits = in_order
-            && s.state.text("properties")? == self.remembered.join(" ")
-            && (h.past.iter()).all(|p| p.len() == values.len());
-        if !fits {
+        let (n, m) = (from.len(), to.len());
+        let points = h.past[0].len() / m.max(1);
+        if !in_order || s.state.reals("properties/0")?.len() != points * n {
             return Err(Error::not_ported(
-                "going on from a checkpoint with other stateful material properties, or with the elements in another order, is not ported yet",
+                "going on from a checkpoint with stateful material properties at other points, or with the elements in another order, is not ported yet",
             ));
         }
-        for (k, p) in h.past.iter_mut().enumerate() {
-            let old = s.state.reals(&format!("properties/{}", k + 1))?;
-            if old.len() != values.len() {
-                return Err(Error::io(
-                    "the checkpoint has too few material properties".to_string(),
-                ));
-            }
-            *p = old.to_vec();
+        if s.recover && from != *to {
+            return Err(Error::input(
+                "The stateful material properties are not those of the interrupted run",
+            ));
         }
-        self.fields.remembered = values.to_vec();
+        // the place that every property of this run has in the checkpoint
+        let place: Vec<Option<usize>> = (to.iter())
+            .map(|p| from.iter().position(|q| q.name == p.name))
+            .collect();
+        self.fields.remembered.resize(points * m, 0.0);
+        let [one, two] = &mut h.past;
+        for (k, now) in [&mut self.fields.remembered, one, two]
+            .into_iter()
+            .enumerate()
+        {
+            let old = s.state.reals(&format!("properties/{k}"))?;
+            if old.len() != points * n {
+                return Err(few());
+            }
+            for (i, y) in now.iter_mut().enumerate() {
+                if let Some(j) = place[i % m] {
+                    *y = old[i / m * n + j];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts the steps of the run that wrote the checkpoint.
+    pub(crate) fn load_steps(&mut self, s: &Saved) -> Result<()> {
+        let counts = s.state.ints("counts")?;
+        let of = |i: usize| counts.get(i).map_or(0, |&n: &i64| n.max(0) as usize);
+        self.fields.before = of(0) + of(4);
         Ok(())
     }
 
@@ -441,21 +598,22 @@ impl Problem {
         let &[t, t_old, dt, dudot] = s.state.reals("time")? else {
             return Err(short());
         };
-        let &[start, time, step_size, dt_old, asked] = s.state.reals("clock")? else {
+        let &[start, time, step_size, dt_old, asked, time_old] = s.state.reals("clock")? else {
             return Err(short());
         };
         let counts = s.state.ints("counts")?.iter().map(|&n| n.max(0) as usize);
-        let &[step, nonlinear, linear, failures] = &counts.collect::<Vec<_>>()[..] else {
+        let &[step, nonlinear, linear, failures, before] = &counts.collect::<Vec<_>>()[..] else {
             return Err(short());
         };
         let flags = s.state.ints("flags")?;
         let f = &mut self.fields;
         (f.t, f.t_old, f.dt, f.dudot) = (t, t_old, dt, dudot);
-        (f.step, f.failures) = (step, failures);
+        (f.step, f.failures, f.before) = (step, failures, before);
         (self.nonlinear_its, self.linear_its) = (nonlinear, linear);
         self.clock = Clock {
             start,
             time,
+            time_old,
             dt: step_size,
             dt_old,
             asked,

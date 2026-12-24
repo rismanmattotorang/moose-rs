@@ -41,6 +41,12 @@ pub enum Base {
     Constraint,
     NodalKernel,
     FunctorMaterial,
+    Positions,
+    MeshDivision,
+    Indicator,
+    Marker,
+    /// A constraint on the segments between two surfaces.
+    Mortar,
 }
 impl Base {
     pub fn name(self) -> &'static str {
@@ -66,7 +72,11 @@ impl Base {
             Self::DiracKernel => "DiracKernel",
             Self::Reporter => "Reporter",
             Self::Damper => "Damper",
-            Self::Constraint => "Constraint",
+            Self::Constraint | Self::Mortar => "Constraint",
+            Self::Positions => "Positions",
+            Self::MeshDivision => "MeshDivision",
+            Self::Indicator => "Indicator",
+            Self::Marker => "Marker",
         }
     }
 }
@@ -216,8 +226,12 @@ pub struct Env {
     pub props: Props,
     /// Offsets of the properties whose earlier values some object reads.
     pub remembered: Vec<usize>,
+    /// The most steps that some object looks back at each of them.
+    pub ages: Vec<usize>,
     /// Warnings, and uses of deprecated input.
     pub warnings: Vec<String>,
+    /// Warnings are errors.
+    pub strict: bool,
     pub deprecated: Vec<String>,
     /// Remarks where MOOSE says nothing, which are never errors.
     pub remarks: Vec<String>,
@@ -233,7 +247,14 @@ pub struct Env {
     pub files: Files,
     /// The first value that a function could not give. It has no other way to report this.
     pub failure: Arc<std::sync::OnceLock<String>>,
+    /// Names and values of the classes that run the problem, for the console.
+    pub execution: Vec<(&'static str, String)>,
     pub mesh: Option<Arc<mrs_mesh::Mesh>>,
+    /// What the objects made so far hold before the run, by slot.
+    pub started: Vec<crate::Held>,
+    pub divisions: BTreeMap<String, Arc<dyn crate::Division>>,
+    /// Element matrices after which a residual is infinite (`NanAtCountKernel`).
+    pub infinite_after: Option<usize>,
     /// Directory of the input file, for relative data files.
     pub dir: std::path::PathBuf,
 }
@@ -678,6 +699,8 @@ impl<'a> Build<'a> {
             all.push(slot);
             all.len() - 1
         });
+        self.env.ages.resize(self.env.remembered.len(), 0);
+        self.env.ages[k] = self.env.ages[k].max(age + 1);
         Ok(Prop::Past(age, k))
     }
     /// Properties that must exist where the object is.
@@ -823,6 +846,10 @@ pub enum Builder {
     Damper(Make<crate::Damper>),
     Tie(Make<Vec<crate::Tie>>),
     Functors(Make<Vec<(String, crate::Functor)>>),
+    Division(Make<Arc<dyn crate::Division>>),
+    Indicator(Make<crate::Indicator>),
+    Marker(Make<crate::Marker>),
+    Mortar(Make<Box<dyn crate::MortarObj>>),
 }
 
 /// A ported MOOSE class.
@@ -984,6 +1011,9 @@ pub fn common_params(base: Base) -> InputParameters {
             .only(&[("implicit", "true")])
             // how MOOSE narrows its search; the search here gives the same faces
             .ignored(&["search_method"]),
+        Base::Mortar => residual(p)
+            .only(&[("implicit", "true")])
+            .plus(crate::mortar::constraint()),
         Base::ScalarKernel => residual(p).only(&[("implicit", "true")]),
         Base::ScalarIc => p
             .opt(
@@ -1057,7 +1087,25 @@ pub fn common_params(base: Base) -> InputParameters {
             .def("check_boundary_restricted", Bool, true, "Whether to check for multiple element sides on the boundary in the case of a boundary restricted, element aux variable.")
             .ignored(&["seed"])
             .only(&[("implicit", "true")]),
-        Base::Postprocessor | Base::UserObject | Base::VectorPostprocessor | Base::Reporter => {
+        Base::MeshDivision => p,
+        Base::Indicator | Base::Marker => {
+            let p = block(p).opt(
+                "outputs",
+                Strs,
+                "Vector of output names where you would like to restrict the output of variables(s) associated with this object",
+            );
+            match base {
+                Base::Indicator => {
+                    displaced(p).ignored(&["prop_getter_suffix", "use_interpolated_state"])
+                }
+                _ => p.private("use_displaced_mesh"),
+            }
+        }
+        Base::Postprocessor
+        | Base::UserObject
+        | Base::VectorPostprocessor
+        | Base::Reporter
+        | Base::Positions => {
             let p = boundary(block(displaced(p)))
             .def(
                 "execute_on",
@@ -1091,7 +1139,7 @@ pub fn common_params(base: Base) -> InputParameters {
 /// Execution flags of the framework.
 pub const EXEC: &str = "NONE INITIAL LINEAR LINEAR_CONVERGENCE NONLINEAR NONLINEAR_CONVERGENCE \
      TIMESTEP_END TIMESTEP_BEGIN MULTIAPP_FIXED_POINT_END MULTIAPP_FIXED_POINT_BEGIN \
-     MULTIAPP_FIXED_POINT_CONVERGENCE FINAL CUSTOM FAILED ALWAYS POSTCHECK";
+     MULTIAPP_FIXED_POINT_ITERATION_END MULTIAPP_FIXED_POINT_CONVERGENCE FINAL CUSTOM FAILED ALWAYS POSTCHECK TRANSFER";
 
 /// Every ported class, in a fixed order.
 pub fn registry() -> impl Iterator<Item = &'static Class> {
@@ -1119,8 +1167,12 @@ pub fn registry() -> impl Iterator<Item = &'static Class> {
         crate::layered::CLASSES,
         crate::vectors::CLASSES,
         crate::reporters::CLASSES,
+        crate::positions::CLASSES,
+        crate::divisions::CLASSES,
         crate::dampers::CLASSES,
+        crate::adapt::CLASSES,
         crate::constraints::CLASSES,
+        crate::mortar::CLASSES,
         crate::testapp::CLASSES,
     ]
     .into_iter()

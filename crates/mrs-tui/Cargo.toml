@@ -1,0 +1,19 @@
+[package]
+name = "mrs-tui"
+description = "Terminal panel of a run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-exec.workspace = true
+mrs-control.workspace = true
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }

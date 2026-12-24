@@ -269,6 +269,7 @@ pub(crate) fn show(
             fe: FeType::P0,
             blocks: None,
             vector: false,
+            dual: false,
             scaling: 1.0,
         });
     }

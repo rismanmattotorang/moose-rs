@@ -66,6 +66,7 @@ pub struct InputParameters {
     decls: Vec<Param>,
     /// Old names of parameters, and their present names.
     renamed: Vec<(&'static str, &'static str)>,
+    private: Vec<&'static str>,
     /// Defaults for parameters of the base class, which [`Self::plus`] applies.
     defaults: Vec<(String, String)>,
     values: BTreeMap<String, (String, Loc)>,
@@ -153,6 +154,14 @@ impl InputParameters {
             });
         }
         self
+    }
+    /// A parameter that upstream sets itself and refuses in the input (`suppressParameter`).
+    pub fn private(mut self, name: &'static str) -> Self {
+        self.private.push(name);
+        self
+    }
+    pub fn is_private(&self, name: &str) -> bool {
+        self.private.contains(&name)
     }
     /// An old name under which a parameter is still accepted.
     pub fn renamed(mut self, old: &'static str, new: &'static str) -> Self {
@@ -267,6 +276,13 @@ impl InputParameters {
 
     /// Error about a parameter that is not declared.
     pub fn unused(&self, name: &str, loc: &Loc) -> Error {
+        if self.is_private(name) {
+            let text = format!(
+                "parameter '{}/{name}' is private and cannot be set",
+                self.path
+            );
+            return Error::input(text).at(loc);
+        }
         let known = upstream_params(&self.class).unwrap_or_default();
         if known.iter().any(|u| u.trim_end_matches(MARKS) == name) {
             return Error::not_ported(format!(
@@ -346,6 +362,13 @@ impl InputParameters {
     }
     pub fn loc_of(&self, name: &str) -> &Loc {
         self.values.get(name).map_or(&self.loc, |(_, l)| l)
+    }
+    /// The file `name` that a parameter gives: relative to the input file with the parameter, which
+    /// may be an included one, or to `dir` if the command line gives it.
+    pub fn file(&self, param: &str, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let input = std::path::Path::new(&*self.loc_of(param).file);
+        let own = input.parent().filter(|d| !d.as_os_str().is_empty());
+        own.unwrap_or(dir).join(name)
     }
     /// Error about a parameter, located where the user wrote it.
     pub fn err(&self, name: &str, msg: impl std::fmt::Display) -> Error {

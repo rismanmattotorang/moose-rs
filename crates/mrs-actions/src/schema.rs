@@ -113,8 +113,13 @@ pub(crate) fn variable() -> InputParameters {
             "Specifies a scaling factor to apply to this variable",
         )
         .opt("outputs", Ty::Strs, "Vector of output names where you would like to restrict the output of variables(s) associated with this object")
-        .ignored(&[
+        .def(
             "use_dual",
+            Ty::Bool,
+            false,
+            "True to use dual basis for Lagrange multipliers",
+        )
+        .ignored(&[
             "implicit",
             "eigen",
             "p_refinement",
@@ -134,6 +139,8 @@ pub fn schema(class: &str) -> Option<InputParameters> {
         .or_else(|| crate::run::schema(class))
         .or_else(|| crate::control::schema(class))
         .or_else(|| crate::convergence::schema(class))
+        .or_else(|| crate::multiapps::schema(class))
+        .or_else(|| crate::transfers::schema(class))
 }
 
 /// Names of all ported classes, sorted.
@@ -148,6 +155,7 @@ pub fn ported_classes() -> Vec<&'static str> {
         .chain(crate::quadrilateral::CLASSES)
         .chain(crate::numbering::CLASSES)
         .chain(crate::splitting::CLASSES)
+        .chain(crate::refining::CLASSES)
         .chain(crate::surfaces::CLASSES)
         .chain(crate::curved::CLASSES)
         .chain([
@@ -161,6 +169,8 @@ pub fn ported_classes() -> Vec<&'static str> {
     v.extend(crate::control::CLASSES);
     v.extend(crate::chain::CLASSES);
     v.extend(crate::convergence::CLASSES);
+    v.extend(crate::multiapps::CLASSES);
+    v.extend(crate::transfers::CLASSES);
     v.sort_unstable();
     v
 }

@@ -20,6 +20,7 @@ pub use expand::{Expansion, expand};
 pub use merge::{keep_active, merge, parse_with_overrides, replaced};
 pub use parse::{ParseOptions, parse, parse_file, parse_with};
 pub use render::format;
+pub use units::length;
 
 use mrs_core::{Error, Loc, Result};
 

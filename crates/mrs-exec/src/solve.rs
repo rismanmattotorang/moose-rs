@@ -88,6 +88,10 @@ pub struct SolverOptions {
     pub matrix: u8,
     /// Leaves the residual zero, as a `TagTestProblem` may do.
     pub no_residual: bool,
+    /// Element matrices after which a residual is infinite (`NanAtCountKernel`).
+    pub infinite_after: Option<usize>,
+    /// Time steps whose next solve counts as failed (`FailingProblem`), the last one first.
+    pub fail_steps: Vec<usize>,
 }
 impl Default for SolverOptions {
     fn default() -> Self {
@@ -111,6 +115,8 @@ impl Default for SolverOptions {
             solve: true,
             matrix: 0,
             no_residual: false,
+            infinite_after: None,
+            fail_steps: Vec::new(),
         }
     }
 }
@@ -179,6 +185,7 @@ impl Problem {
         r: &mut [f64],
         j: Option<&mut Csr>,
     ) -> Result<()> {
+        self.hangs[0].enforce(&mut self.fields.u);
         self.update_dot(sys);
         self.execute(Exec::LINEAR)?;
         self.move_points()?;
@@ -213,6 +220,8 @@ impl Problem {
                 old(r);
                 self.add_lumped(r, Some(j), false);
                 self.scale_rows(r, Some(j));
+                self.hangs[0].residual(r, false);
+                self.hangs[0].matrix(j, false)?;
                 if self.separate() {
                     self.asm.nodal_bcs(&self.physics, &st, r, None);
                     let (ph, pick) = (&self.physics, Pick::Matrix(self.options.matrix));
@@ -236,13 +245,27 @@ impl Problem {
                 old(r);
                 self.add_lumped(r, None, false);
                 self.scale_rows(r, None);
+                self.hangs[0].residual(r, false);
                 self.asm.nodal_bcs(&self.physics, &st, r, None);
             }
         }
         if self.options.no_residual {
             r.fill(0.0);
         }
+        if self.options.infinite_after == Some(0) {
+            self.options.infinite_after = None;
+            r.fill(f64::INFINITY);
+        }
         self.check_functions()
+    }
+
+    /// Counts the element matrices of one more Jacobian that a linear solve uses
+    /// (`NanAtCountKernel`). True if the next residual is infinite.
+    pub(crate) fn count_matrices(&mut self) -> bool {
+        let n = self.asm.mesh().n_elems();
+        let left = self.options.infinite_after.map(|l| l.checked_sub(n));
+        self.options.infinite_after = left.flatten();
+        self.options.infinite_after == Some(0)
     }
 
     /// The residual and the Jacobian do not consist of the same terms.
@@ -387,6 +410,10 @@ impl Problem {
             if !opt.linear_problem && self.shows(Exec::NONLINEAR) {
                 self.say(format_args!("{it:2} Nonlinear |R| = {}", scientific(rnorm)));
             }
+            self.tell_watch(|| crate::Event::Nonlinear {
+                iteration: it,
+                norm: rnorm,
+            });
             if opt.jacobian_test != JacobianTest::Off {
                 self.test_jacobian(sys, &jac)?;
                 if opt.jacobian_test == JacobianTest::Only {
@@ -421,6 +448,11 @@ impl Problem {
                 self.evaluate(sys, &mut trial, Some(&mut jac))?;
             }
             self.note_diagonals()?;
+            if self.count_matrices() {
+                self.options.infinite_after = None;
+                self.say("Linear solve failed: the residual is infinite");
+                return Ok(false);
+            }
             let mut dx = r.clone();
             let solved = if across {
                 self.solve_across(sys, &jac, &perm, &mut dx)
@@ -550,6 +582,8 @@ impl Problem {
         self.tie(&mut sr, Some(&mut sj), true)?;
         self.add_lumped(&mut sr, Some(&mut sj), true);
         self.scale_rows(&mut sr, Some(&mut sj));
+        self.hangs[0].residual(&mut sr, true);
+        self.hangs[0].matrix(&mut sj, true)?;
         // rows of nodal conditions hold a difference of field values
         let mut rows = vec![0.0; r.len()];
         let mut one = jac.clone();
@@ -654,7 +688,21 @@ impl Problem {
             return Err(failure);
         }
         let right = self.shows(Exec::LINEAR).then(|| b.to_vec());
-        Lu::new(a, perm)?.solve(b);
+        match Lu::new(a, perm) {
+            Ok(lu) => lu.solve_refined(a, b),
+            // where MOOSE iterates, a singular system with a solution is no obstacle
+            Err(e) if self.options.linear == Linear::Auto => {
+                let (size, given) = (norm(b), b.to_vec());
+                Lu::deficient(a, perm)?.solve_refined(a, b);
+                let mut left = vec![0.0; b.len()];
+                a.mul(b, &mut left);
+                (left.iter_mut().zip(&given)).for_each(|(l, r)| *l -= r);
+                if !(norm(&left) <= 1e-9 * size) {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
         self.linear_its += 1;
         if let Some(right) = right {
             let mut left = vec![0.0; b.len()];
@@ -787,6 +835,9 @@ impl Problem {
 
     /// Prints the residual norms of the linear solver.
     fn say_linear(&self, history: &[f64]) {
+        for (iteration, &norm) in history.iter().enumerate() {
+            self.tell_watch(|| crate::Event::Linear { iteration, norm });
+        }
         if !self.shows(Exec::LINEAR) {
             return;
         }

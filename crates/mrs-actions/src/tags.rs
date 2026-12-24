@@ -85,7 +85,8 @@ pub(crate) fn of_object(known: &TagNames, c: &Class, p: &InputParameters) -> Res
         | Base::DgKernel
         | Base::InterfaceKernel
         | Base::DiracKernel
-        | Base::Constraint => match c.time {
+        | Base::Constraint
+        | Base::Mortar => match c.time {
             true => "TIME",
             false => "NONTIME",
         },

@@ -10,7 +10,7 @@ use mrs_core::{Error, Result};
 use mrs_dof::VarSpec;
 use mrs_hit::Node;
 use mrs_io::Exodus;
-use mrs_mesh::Mesh;
+use mrs_mesh::{Mesh, Point};
 use mrs_objects::{Coupled, Env, Field};
 use std::path::PathBuf;
 
@@ -69,11 +69,7 @@ pub(crate) fn from_file(
     })?;
     let x = Exodus::read(&file)?;
     let then = x.to_mesh()?;
-    if (&then.nodes, &then.conn, &then.types) != (&mesh.nodes, &mesh.conn, &mesh.types) {
-        return Err(Error::not_ported(
-            "variables that start from an Exodus file whose mesh is refined or changed are not ported yet",
-        ));
-    }
+    let fine = Fine::new(&then, mesh)?;
     let mut out = Vec::new();
     for (v, from, step) in asked {
         let n = x.results.times.len();
@@ -103,6 +99,11 @@ pub(crate) fn from_file(
                 ))
                 .at(&v.loc)
             })?;
+            let values = match &fine {
+                Some(f) if s.fe.is_nodal() && !s.fe.is_scalar() => f.nodal(&values),
+                Some(f) if !s.fe.is_scalar() => f.parents.iter().map(|&e| values[e]).collect(),
+                _ => values,
+            };
             Ok(Given { var: c, values })
         };
         let not_yet = |what: &str| {
@@ -139,6 +140,62 @@ pub(crate) fn from_file(
         }
     }
     Ok(out)
+}
+
+/// How the mesh follows from that of the file by uniform refinement
+/// (`Adaptivity::uniformRefineWithProjection`).
+struct Fine {
+    /// Nodes of the file with their weights, for every node.
+    weights: Vec<Vec<(u32, f64)>>,
+    /// Element of the file that contains each element.
+    parents: Vec<usize>,
+}
+impl Fine {
+    /// `None` if both meshes are the same.
+    fn new(then: &Mesh, now: &Mesh) -> Result<Option<Self>> {
+        let same = |m: &Mesh| (&m.nodes, &m.conn, &m.types) == (&now.nodes, &now.conn, &now.types);
+        if same(then) {
+            return Ok(None);
+        }
+        let mut m = then.clone();
+        while m.n_elems() < now.n_elems() {
+            let next = mrs_mesh::refine(&m, |t, i, r| mrs_fe::geometric(t, i, r).0)?;
+            if next.n_elems() <= m.n_elems() {
+                break;
+            }
+            m = next;
+        }
+        if !same(&m) {
+            return Err(Error::not_ported(
+                "variables that start from an Exodus file whose mesh is changed are not ported yet",
+            ));
+        }
+        let grid = mrs_fe::ElemLocator::new(then);
+        let find = |x: Point| {
+            grid.find(then, x, 1e-8).next().ok_or_else(|| {
+                Error::input(format!(
+                    "The point {x:?} is not in the mesh of the Exodus file"
+                ))
+            })
+        };
+        let of = |&x: &Point| {
+            let (e, _, r) = find(x)?;
+            let own = then.elem(e).iter().enumerate();
+            Ok(own
+                .map(|(i, &n)| (n, mrs_fe::geometric(then.types[e], i, r).0))
+                .collect())
+        };
+        Ok(Some(Self {
+            weights: now.nodes.iter().map(of).collect::<Result<_>>()?,
+            parents: (0..now.n_elems())
+                .map(|e| Ok(find(now.centroid(e))?.0))
+                .collect::<Result<_>>()?,
+        }))
+    }
+    fn nodal(&self, old: &[f64]) -> Vec<f64> {
+        let at = |w: &Vec<(u32, f64)>| w.iter().map(|&(n, y)| y * old[n as usize]).sum();
+        self.weights.iter().map(at).collect()
+    }
 }
 
 fn values(x: &Exodus, spec: &VarSpec, name: &str, at: usize) -> Option<Vec<f64>> {

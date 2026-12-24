@@ -529,7 +529,11 @@ impl Exodus {
 /// Writes a file step by step.
 pub struct Writer {
     file: std::fs::File,
+    /// Steps in the file, and the place of the next one among them.
     steps: u32,
+    next: u32,
+    /// Where the first step begins, once there is one.
+    first: Option<u64>,
 }
 
 impl Writer {
@@ -698,12 +702,25 @@ impl Writer {
         let io = |e: std::io::Error| Error::io(format!("cannot write '{}': {e}", path.display()));
         let mut file = std::fs::File::create(path).map_err(io)?;
         file.write_all(&l.encode()).map_err(io)?;
-        Ok(Self { file, steps: 0 })
+        Ok(Self {
+            file,
+            steps: 0,
+            next: 0,
+            first: None,
+        })
     }
 
     /// Steps written so far, and the length of the file.
     pub fn extent(&self) -> Result<(u32, u64)> {
-        Ok((self.steps, self.file.metadata()?.len()))
+        let length = self.file.metadata()?.len();
+        Ok(match self.first {
+            // steps that were taken back do not count
+            Some(first) if self.next < self.steps => {
+                let size = length.saturating_sub(first) / u64::from(self.steps);
+                (self.next, first + u64::from(self.next) * size)
+            }
+            _ => (self.steps, length),
+        })
     }
 
     /// Goes on with a file as it was when it had this extent. `None` if it is not there any
@@ -725,7 +742,23 @@ impl Writer {
         file.set_len(length).map_err(io)?;
         file.seek(SeekFrom::Start(4))?;
         file.write_all(&steps.to_be_bytes()).map_err(io)?;
-        Ok(Some(Self { file, steps }))
+        Ok(Some(Self {
+            file,
+            steps,
+            next: steps,
+            first: None,
+        }))
+    }
+
+    /// Steps written so far, without those that were taken back.
+    pub fn next(&self) -> u32 {
+        self.next
+    }
+
+    /// The next step replaces the one at this place. Later ones stay in the file until they
+    /// are replaced too, as in the files that MOOSE writes.
+    pub fn rewind(&mut self, next: u32) {
+        self.next = next.min(self.steps);
     }
 
     /// Appends one time step: nodal values by variable, element values by variable and block
@@ -741,9 +774,15 @@ impl Writer {
         for v in nodal.chain(elem).chain(std::iter::once(global)) {
             b.extend(v.iter().flat_map(|x| x.to_be_bytes()));
         }
-        self.file.seek(SeekFrom::End(0))?;
+        let size = b.len() as u64;
+        let end = self.file.seek(SeekFrom::End(0))?;
+        let first = end.saturating_sub(u64::from(self.steps) * size);
+        let first = *self.first.get_or_insert(first);
+        let at = first + u64::from(self.next) * size;
+        self.file.seek(SeekFrom::Start(at))?;
         self.file.write_all(&b)?;
-        self.steps += 1;
+        self.next += 1;
+        self.steps = self.steps.max(self.next);
         self.file.seek(SeekFrom::Start(4))?;
         self.file.write_all(&self.steps.to_be_bytes())?;
         Ok(())

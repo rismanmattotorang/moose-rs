@@ -25,6 +25,7 @@ mrs-objects.workspace = true
 mrs-mod-heat-transfer.workspace = true
 mrs-assembly.workspace = true
 mrs-exec.workspace = true
+mrs-multiapp.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
@@ -32,4 +33,4 @@ mrs-io.workspace = true
 rayon.workspace = true
 
 [features]
-petsc = ["mrs-exec/petsc"]
+petsc = ["mrs-exec/petsc", "mrs-multiapp/petsc"]

@@ -9,6 +9,7 @@ use mrs_hit::{Data, Node};
 /// Old and new names, from the uses of `registerMooseObjectRenamed` in MOOSE.
 const NAMES: &[(&str, &str)] = &[
     ("GhostingAux", "GhostingFromUOAux"),
+    ("NumPicardIterations", "NumFixedPointIterations"),
     ("FunctorElementalAux", "FunctorAux"),
     ("ADFunctorElementalAux", "FunctorAux"),
     ("PorousFlowElementNormal", "ElementNormalAux"),

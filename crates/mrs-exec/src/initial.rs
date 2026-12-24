@@ -60,6 +60,7 @@ impl Problem {
                 result = result.and_then(|()| self.apply(ic, x));
             }
         }
+        // unknowns that hang keep their own initial values, as upstream, until the first solve
         self.fields.u = u;
         self.fields.aux = aux;
         self.fields.u_old.clone_from(&self.fields.u);
@@ -199,7 +200,7 @@ impl Problem {
 }
 
 /// Solves a small symmetric positive definite system in place by elimination.
-fn spd_solve(a: &mut [f64], b: &mut [f64]) {
+pub fn spd_solve(a: &mut [f64], b: &mut [f64]) {
     let n = b.len();
     for k in 0..n {
         for i in k + 1..n {

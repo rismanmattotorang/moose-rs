@@ -10,3 +10,6 @@ time_integrators/scalar.group/scalar | an error of 1.69e-10 is compared to a rel
 modules/heat_transfer/gap_heat_transfer_radiation.cylinder | the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 modules/heat_transfer/gap_heat_transfer_radiation.sphere | the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 geomsearch/3d_penetration_locator.test | compares coordinates that are zero but for rounding, of the size 1e-17, by their ratio
+markers/two_circle_marker.group/two_circle_marker_gaussian_ic | the reference solution is not periodic where the refinement ends at the boundary: u(0.15, 0) = 1.09e-3 and u(0.15, 1) = 5.42e-4 after the first step; here the two are equal
+bcs/periodic.testlevel1 | where the refinement level changes along a periodic boundary, the reference is not periodic (0.030 at (0,6) and 0.007 at (20,6) after the second step); here these unknowns stay tied, as the others are
+userobjects/toggle_mesh_adaptivity.toggle_mesh_adaptivity/toggle_mesh_adaptivity_gaussian_ic_stop_time | the reference writes the initial values of both sides of a periodic boundary before they are tied; here both sides share their unknowns

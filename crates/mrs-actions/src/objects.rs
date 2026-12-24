@@ -32,6 +32,9 @@ pub(crate) struct Objects {
     pub ics: Vec<Item>,
     pub dampers: Vec<Item>,
     pub constraints: Vec<Item>,
+    pub divisions: Vec<Item>,
+    pub indicators: Vec<Item>,
+    pub markers: Vec<Item>,
     /// Which objects of [`Objects::lists`] run, once a control may change that.
     pub active: Option<Vec<Vec<bool>>>,
 }
@@ -67,6 +70,9 @@ pub(crate) struct Made<'a> {
     /// Interface materials: name, properties and boundaries.
     pub interface_properties: Vec<(String, Vec<String>, Vec<i32>)>,
     pub saves: Vec<mrs_exec::Save>,
+    pub indicators: Vec<mrs_exec::IndicatorTerm>,
+    /// In the order in which they depend on each other.
+    pub markers: Vec<mrs_exec::MarkerTerm>,
 }
 
 impl Objects {
@@ -221,6 +227,15 @@ impl Objects {
             Some(f) => env.functions = f,
             None => build_functions(&self.functions, env)?,
         }
+        env.divisions.clear();
+        for i in &self.divisions {
+            let mut b = Build::new(&i.p, env);
+            let Builder::Division(make) = i.class.build else {
+                return Err(wrong(i));
+            };
+            let made = make(&mut b)?;
+            env.divisions.insert(i.p.name.clone(), made);
+        }
         build_functors(&self.functor_materials, mesh, env)?;
 
         let mut physics = Physics {
@@ -287,6 +302,15 @@ impl Objects {
             &mut requests,
             &mut readers,
         )?;
+        for (name, d) in &env.divisions {
+            if let Some(text) = d.overlap(&env.started) {
+                let text = format!("MeshDivisions/{name}: {text}");
+                if env.strict {
+                    return Err(Error::input(text));
+                }
+                env.warnings.push(text);
+            }
+        }
 
         let mut saves = tags::Saves::default();
         for (k, comp) in components(&self.kernels, env)? {
@@ -307,6 +331,7 @@ impl Objects {
             let own = saves.tags(k, &mut b, v, None, (solution, aux))?;
             let mut new = terms(k, v, obj, b.extra, &ids)?;
             new[0].tags = own;
+            (physics.classes).insert(k.p.name.clone(), k.class.name);
             physics.kernels.extend(new);
         }
         for (k, comp) in components(&self.dg_kernels, env)? {
@@ -555,6 +580,7 @@ impl Objects {
             env,
             &mut requests,
             &mut readers,
+            &mut physics.interfaces,
         )?;
         aux_terms.extend(build_aux(
             &self.aux_kernels,
@@ -563,8 +589,10 @@ impl Objects {
             env,
             &mut requests,
             &mut readers,
+            &mut physics.interfaces,
         )?);
         aux_terms.extend(added.terms);
+        let (indicators, markers) = self.estimators(set, env, aux, &mut requests)?;
         let ic_terms = build_ics(&self.ics, mesh, solution, aux, &pp_terms, env)?;
         let mut dampers = Vec::new();
         for i in &self.dampers {
@@ -588,6 +616,17 @@ impl Objects {
         let mut ties = Vec::new();
         for i in &self.constraints {
             let mut b = Build::new(&i.p, env);
+            if let Builder::Mortar(make) = i.class.build {
+                crate::mortars::add(
+                    (i, make),
+                    mesh,
+                    (solution, aux),
+                    env,
+                    &mut physics,
+                    &mut requests,
+                )?;
+                continue;
+            }
             let Builder::Tie(make) = i.class.build else {
                 return Err(wrong(i));
             };
@@ -610,6 +649,7 @@ impl Objects {
         }
         let idle = self.off(Self::CONSTRAINTS);
         ties.retain(|t: &TieTerm| !idle.contains(&&*t.name));
+        (physics.mortars).retain(|t| !idle.contains(&&*t.name));
         physics.n_props = env.props.n;
         physics.remembered.clone_from(&env.remembered);
         physics.grad_dot = env.grad_dot;
@@ -631,6 +671,8 @@ impl Objects {
             side_users,
             facing,
             interface_properties,
+            indicators,
+            markers,
         })
     }
 }

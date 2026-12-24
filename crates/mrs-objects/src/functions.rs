@@ -467,7 +467,7 @@ fn table(b: &Build) -> Result<Table> {
 /// Reads abscissa and ordinate from a delimited file.
 fn table_file(b: &Build) -> Result<(Vec<f64>, Vec<f64>)> {
     let p = b.p;
-    let path = b.env.dir.join(p.str("data_file")?);
+    let path = p.file("data_file", &b.env.dir, &p.str("data_file")?);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         p.err(
             "data_file",
@@ -1004,7 +1004,7 @@ fn p_grid() -> InputParameters {
 }
 fn grid(b: &mut Build) -> R {
     let name = b.p.str("data_file")?;
-    let text = std::fs::read_to_string(b.env.dir.join(&name)).map_err(|_| {
+    let text = std::fs::read_to_string(b.p.file("data_file", &b.env.dir, &name)).map_err(|_| {
         b.p.obj_err(format_args!(
             "Error opening file '{name}' from GriddedData."
         ))

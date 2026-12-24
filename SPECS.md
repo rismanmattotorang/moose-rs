@@ -9,7 +9,7 @@
 | **Substrate baseline** | libMesh @ `7c585c5` (LGPL-2.1), PETSc 3.26.2 @ `c02fb0c` (BSD-2) for reading; the oracle is built with the commits MOOSE itself pins, libMesh `6c9c3f93` and PETSc `4320f2ab`, MFEM @ `d709269`, NEML2 @ `2363e56` |
 | **Lanes** | **FEniCSx** (DOLFINx 0.13.0.dev0 @ `db75786`, Basix `57b050a`, FFCx `a468eec`, UFL `0adb58d`; UFCx ABI 0.12) — *custom-solver authoring and verification*; **openCFS** @ `6ef10b6` (MIT) — *specialised complementary solver*, coupled through **preCICE 3.5.0** @ `11b447d` |
 | **Inference engine** | Smiley (Apache-2.0; private repository) |
-| **Companion documents** | technical report with proofs (`paper/moose-rs.pdf`, not in the public repository), `CLAUDE.md` (development guide), `vendors/README.md` (source manifest), `PROMPT.md` (the brief this specification answers) |
+| **Companion documents** | technical report with proofs (`paper/moose-rs.pdf`; sources local, PDF published at `site/paper/moose-rs.pdf`), `CLAUDE.md` (development guide), `vendors/README.md` (source manifest), `PROMPT.md` (the brief this specification answers) |
 
 > **How to read this document.** Statements are of three kinds. **Measured** facts were reproduced by a command on the pinned clones (methods in Appendix A). **Proved** statements refer to the theorems and propositions of the technical report (register in Appendix D). **Hypotheses** are claims only measurement can settle; each has a test, a gate and a pivot (§11). Normative requirements use the identifiers F-nn and N-nn (§15). Where this document and the report differ, this document is normative.
 
@@ -296,6 +296,7 @@ moose-rs/
 │  │  ── L2 Engine ───────────────────────────────────────────────────────────────────────────────────
 │  ├─ mrs-backend         device classes (§16), launchers, device memory, kernel macro (CubeCL)
 │  ├─ mrs-assembly        coloured plans, workspaces, tags, scaling, scale accumulation S_i
+│  ├─ mrs-parallel        processes under MPI that share the assembly; results do not depend on their number
 │  ├─ mrs-systems         Nonlinear, Auxiliary, Linear, Eigen; solution vectors and tags
 │  ├─ mrs-objects         Kernels, DG, Interface, BCs, ICs, Nodal, Scalar, Constraints, Dampers
 │  ├─ mrs-materials       Materials, FunctorMaterials, Functors, double-buffered stateful store
@@ -331,7 +332,7 @@ moose-rs/
 ├─ gui/                workspace of the workbench for desktop and browser (GPUI): mrs-gui-core, mrs-gui-server, mrs-gui
 ├─ tests/              { upstream-specs (read-only mirror), golden, unit, fuzz, bench }
 ├─ xtask/              oracle builds, corpus index, bundle planner, parity tracker, A/B reports
-├─ paper/              technical report (LaTeX, tectonic; local, not published yet)
+├─ paper/              technical report (LaTeX, tectonic; sources local, the PDF is on the website)
 └─ vendors/            pinned upstream sources (see vendors/README.md); never built into releases
 ```
 
@@ -594,8 +595,8 @@ Ordering rationale: correctness-bearing CPU code lands before GPU work, so GPU k
 |---|---|---|---|---|---|
 | **P0 Foundations** | W0–W1 | 8–10 wks | Oracle build; corpus index; bundle planner; `mrs-core`, `mrs-hit`, `mrs-params`, `mrs-registry`; `mrs-test` skeleton; schema-parity checker | **G0**: all 3,111 specs indexed; oracle passes ≥ 98 % in our environment; **10,102 of the 10,106 inputs parse and round-trip; the other 4 are invalid on purpose and are rejected**; schema-parity tool works; O4/O5 prototypes on 3 cases; O6 feasibility decided | Quarantine list for unstable oracle tests; if O6 infeasible rely on O4/O5; re-base every estimate |
 | **P1 CPU walking skeleton** | W2–W3 | 16–20 wks | `mrs-petsc-sys`, `mrs-libmesh-sys`, mesh/FE/DOF via libMesh, assembly (coloured), core objects, Steady/Transient, Exodus/CSV; **minimal `mrs-control` (runs + event stream) and `mrs-cli`** | **G1**: ≥ 95 % of selected Tier-0 specs (kernels, bcs, ics, functions, outputs basics); T2/T3 on 20 reference cases; assembly ≥ 0.9× MOOSE; **N-03 thread-count bitwise invariance** | Cache FE tabulations in Rust, batch FFI calls; freeze to a narrower mesh subset |
-| **P2 Core breadth + AD + heat + mechanics** | W4–W5 | 20–24 wks | Materials/UOs/PPs/Controls, time integration, `mrs-ad`, `heat_transfer`, `solid_mechanics` Tier-1 subset, scaling | **G2**: ≥ 95 % of Tier-0 specs; ≥ 90 % of the mechanics subset; MMS rates match; Jacobian testers pass; **H1**: assembly ≥ 1.2×, end-to-end ≥ 0.95× MOOSE | Hand Jacobians for the top-10 kernels; smaller AD capacities for hot objects |
-| **P3 Coupling, lifecycle, panels** | W6 | 14–18 wks | MultiApp/Transfers, fixed-point, restart/recover, adaptivity, displaced mesh, contact basics; **full control plane; web + desktop panel; terminal panel; `mrs-viz` v1 (surface, slice, contour); `mrs-lsp`** | **G3**: MultiApp/transfer/restart/adaptivity specs ≥ 90 %; U1–U4; A5 (reproduction from provenance) | Keep adaptivity on libMesh permanently; ship the terminal panel before the web panel |
+| **P2 Core breadth + AD + heat + mechanics** | W4–W5 | 20–24 wks | Materials/UOs/PPs/Controls, time integration, `mrs-ad`, `heat_transfer`, scaling (the `solid_mechanics` subset moved to P5, see the roadmap) | **G2**: ≥ 95 % of Tier-0 specs; ≥ 90 % of the heat transfer specs; MMS rates match; Jacobian testers pass; **H1**: assembly ≥ 1.2×, end-to-end ≥ 0.95× MOOSE | Hand Jacobians for the top-10 kernels; smaller AD capacities for hot objects |
+| **P3 Coupling, lifecycle, panels** | W6 | 14–18 wks | MultiApp/Transfers, fixed-point, restart/recover, adaptivity, displaced mesh, contact basics; **full control plane; web + desktop panel; terminal panel; `mrs-viz` v1 (surface, slice, contour); `mrs-lsp`** | **G3**: MultiApp/transfer/restart/adaptivity specs ≥ 90 %; U1–U4; A5 (reproduction from provenance) | Adaptivity is native (decided in Phase 3, no libMesh binding needed so far); ship the terminal panel before the web panel |
 | **P4 Devices + native fast path** | W7 | 20–24 wks | Device classes, CubeCL kernels, M2 native mesh/element/DOF, PETSc device types | **G4**: **H2** ≥ 0.9× Kokkos-MOOSE per GPU on its object set; T2 across devices; M2 element data identical to libMesh | Pivot ladder: (1) IR + CUDA/HIP emitters, (2) Kokkos vendor shim for hot kernels, (3) hybrid CPU assembly + GPU solve |
 | **P5 Domain physics** | W8a | 16–20 wks (parallel with P4) | `electromagnetics`, `phase_field`, `chemical_reactions`; **`mrs-mod-biophysics`, `mrs-mod-cosmetics`**; native viewer; Catalyst adaptor; FMI export | **G5**: C6 and C13 for HC1, HC5, BC1, BC3; module specs ≥ 90 % of the selected subset | Reduce to HC1 and BC1 as the two reference workloads |
 | **P6 Lanes** | W9 | 14–18 wks | `mrs-forms`; `mrs-couple` stages C1 and C2 | **G6**: 7 reference UFL forms pass three-way verification (C11); 3 coupled openCFS problems reproduce reference results (C12) | Lane F reduced to verification-only; Lane C kept at file-staged C1 |
@@ -973,7 +974,7 @@ Specification: [docs/gui/SPECS.md](docs/gui/SPECS.md). Decision D19 (December 20
 
 ### 19.3 Terminal panel (`mrs-tui`)
 
-Ratatui 0.30 + crossterm + tokio, for clusters reached over SSH. Screens: run list; live residual and time-step charts (`Chart`, `Sparkline`); postprocessor table; log stream with filter (`tui-logger`); controls; coupling monitor. Immediate-mode redraw from the same event stream on a fixed tick; identical decimation.
+Ratatui 0.30 + crossterm, for clusters reached over SSH (threads read the pipes of the run; tokio comes with the network service, decision D20). Screens: run list; live residual and time-step charts (`Chart`, `Sparkline`); postprocessor table; log stream with filter (`tui-logger`); controls; coupling monitor. Immediate-mode redraw from the same event stream on a fixed tick; identical decimation.
 
 ### 19.4 Visualisation
 
@@ -1020,7 +1021,7 @@ No Rust MOOSE extension, no Rust binding to MOOSE or libMesh, no Exodus II crate
 
 | Project (version) | Licence | Role | Use or reason |
 |---|---|---|---|
-| `mpi` (rsmpi 0.8.2) | MIT/Apache-2.0 | **Adopt** | MPI binding |
+| `mpi` (rsmpi 0.8.2) | MIT/Apache-2.0 | **Adopt** | MPI binding, behind the feature `mpi`. Its build uses `bindgen` (BSD-3-Clause) and `libloading` (ISC), which are not linked into moose-rs; both licences are permissive and are allowed in `deny.toml` |
 | `hdf5-metno` 0.15 | MIT/Apache-2.0 | **Adopt** in Phase 3 | VTKHDF, checkpoints, HDF5-based Exodus. `netcdf` is not needed: classic NetCDF is read natively (§3.7) |
 | `faer` 0.24 | MIT | **Deferred** (v1.1) | The profile LU, ILU(0) and GMRES of `mrs-linalg` (about 600 lines) cover Phase 1; PETSc takes over in Phase 2 |
 | CubeCL 0.11 | MIT/Apache-2.0 | **Adopt** (H2) | One kernel source for CUDA, HIP, Metal, Vulkan, WebGPU |
@@ -1141,6 +1142,8 @@ Every architecture decision rests on a proved statement of the technical report 
 | D14 | Foundation-model parameters carry intervals that are propagated | Prop. 10 | DR12 | M8 |
 | D15 | Devices without efficient f64 never hold authoritative solver state (device classes, §16) | Iterative-refinement and flexible-Krylov theory (cited) | DR9 | P7 |
 | D16 | Min–max decimation for live charts | Prop. 11 | — | U3 |
+| D19 | First parallel runs keep the whole problem in every process and share only the assembly loops: the contributions of a colour are exchanged and added by every process in the order of one process, so that results have the same bits for any number of processes. Distributed memory and solves come with PETSc and a distributed mesh | Thm 4, applied to processes | DR7 | `docs/PARALLEL.md` |
+| D20 | A run reports to its panel as a child process over a JSON text sequence (RFC 7464) on its output and takes commands on its input at the end of a step; the terminal panel uses threads instead of an asynchronous runtime, since one run has two pipes. gRPC stays the definition for the service with several runs | — | — | `docs/PANEL.md` |
 | D17 | Perfusion as a reaction kernel; scaled concentration for layered diffusion | Props 12, 13 | — | C6-a, C6-b |
 | D18 | Derivatives across gaps act through differences: the matrix holds the exact derivatives of each side, and Newton–Krylov adds the action of the far side as a difference of the gap terms alone, preconditioned by that matrix. The closest points are found once, since meshes do not move yet | Prop. 2 applied to a part of the residual; differences of the whole residual lose the digits of stiff bodies | DR2 | T6 (flux balance), series resistance |
 | D19 | One workbench in Rust and GPUI for desktop and browser, with the functions of Peacock, replaces React, Tauri, Nivo and vtk.js | One source for both front ends; docs/gui/SPECS.md, section 2 | — | docs/gui/ROADMAP.md |

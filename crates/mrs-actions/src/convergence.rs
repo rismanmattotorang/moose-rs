@@ -7,12 +7,16 @@
 
 use crate::Reader;
 use mrs_core::{Error, Result};
-use mrs_exec::{Criterion, Group, Limits, Reference, SteadyState, Symbol, Test, Tolerances, Track};
+use mrs_exec::{
+    Algorithm, Criterion, FixedPoint, FixedTolerances, Group, Limits, Reference, SteadyState,
+    Symbol, Test, Tolerances, Track, Transform,
+};
 use mrs_expr::Expr;
 use mrs_objects::{Build, Coupled, Env, Field, Tagged};
 use mrs_params::{InputParameters, Ty, unknown_object};
 
-pub(crate) const CLASSES: [&str; 9] = [
+pub(crate) const CLASSES: [&str; 10] = [
+    FIXED,
     NONLINEAR,
     STEADY,
     "IterationCountConvergence",
@@ -23,6 +27,7 @@ pub(crate) const CLASSES: [&str; 9] = [
     REFERENCE,
     "SuppliedStatusConvergence",
 ];
+const FIXED: &str = "DefaultMultiAppFixedPointConvergence";
 const REFERENCE: &str = "ReferenceResidualConvergence";
 const NONLINEAR: &str = "DefaultNonlinearConvergence";
 const STEADY: &str = "DefaultSteadyStateConvergence";
@@ -49,6 +54,40 @@ pub(crate) fn steady() -> InputParameters {
         .def("steady_state_tolerance", Ty::Real, 1e-8, "Whenever the relative residual changes by less than this the solution will be considered to be at steady state.")
         .def("check_aux", Ty::Bool, false, "Whether to check the auxiliary system for convergence to steady-state. If false, then the solution vector from the solver system is used.")
         .def("normalize_solution_diff_norm_by_dt", Ty::Bool, true, "Whether to divide the solution difference norm by dt.")
+}
+
+/// The same for the iteration between applications.
+pub(crate) fn fixed() -> InputParameters {
+    InputParameters::new()
+        .def("fixed_point_min_its", Ty::Uint, 1, "Specifies the minimum number of fixed point iterations.")
+        .def("fixed_point_max_its", Ty::Uint, 1, "Specifies the maximum number of fixed point iterations.")
+        .def("disable_fixed_point_residual_norm_check", Ty::Bool, false, "Disable the residual norm evaluation thus the three parameters fixed_point_rel_tol, fixed_point_abs_tol and fixed_point_force_norms.")
+        .def("fixed_point_force_norms", Ty::Bool, false, "Force the evaluation of both the TIMESTEP_BEGIN and TIMESTEP_END norms regardless of the existence of active MultiApps with those execute_on flags, default: false.")
+        .def("accept_on_max_fixed_point_iteration", Ty::Bool, false, "True to treat reaching the maximum number of fixed point iterations as converged.")
+        .def("fixed_point_rel_tol", Ty::Real, 1e-8, "The relative nonlinear residual drop to shoot for during fixed point iterations. This check is performed based on the main app's nonlinear residual.")
+        .range("fixed_point_rel_tol", "fixed_point_rel_tol>0")
+        .def("fixed_point_abs_tol", Ty::Real, 1e-50, "The absolute nonlinear residual to shoot for during fixed point iterations. This check is performed based on the main app's nonlinear residual.")
+        .range("fixed_point_abs_tol", "fixed_point_abs_tol>0")
+        .opt("custom_pp", Ty::Str, "Postprocessor for custom fixed point convergence check.")
+        .def("direct_pp_value", Ty::Bool, false, "True to use direct postprocessor value (scaled by value on first iteration). False (default) to use difference in postprocessor value between fixed point iterations.")
+        .def("custom_rel_tol", Ty::Real, 1e-8, "The relative nonlinear residual drop to shoot for during fixed point iterations. This check is performed based on the postprocessor defined by custom_pp residual.")
+        .range("custom_rel_tol", "custom_rel_tol>0")
+        .def("custom_abs_tol", Ty::Real, 1e-50, "The absolute nonlinear residual to shoot for during fixed point iterations. This check is performed based on postprocessor defined by the custom_pp residual.")
+        .range("custom_abs_tol", "custom_abs_tol>0")
+}
+
+/// Parameters of `FixedPointSolve` that belong to the executioner alone.
+pub(crate) fn fixed_solve() -> InputParameters {
+    fixed()
+        .opt("multiapp_fixed_point_convergence", Ty::Str, "Name of the Convergence object to use to assess convergence of the MultiApp fixed point solve. If not provided, a default Convergence will be constructed internally from the executioner parameters.")
+        .def("fixed_point_algorithm", Ty::Enum("picard secant steffensen"), "picard", "The fixed point algorithm to converge the sequence of problems.")
+        .def("relaxation_factor", Ty::Real, 1.0, "Fraction of newly computed value to keep.Set between 0 and 2.")
+        .range("relaxation_factor", "relaxation_factor>0 & relaxation_factor<2")
+        .def("transformed_variables", Ty::Strs, "", "List of main app variables to transform during fixed point iterations")
+        .def("transformed_postprocessors", Ty::Strs, "", "List of main app postprocessors to transform during fixed point iterations")
+        .def("relaxed_variables", Ty::Strs, "", "List of main app variables to relax during fixed point iterations")
+        .opt("auto_advance", Ty::Bool, "Whether to automatically advance sub-applications regardless of whether their solve converges, for transient executioners only.")
+        .ignored(&["max_xfem_update", "update_xfem_at_timestep_begin"])
 }
 
 /// Parameters of `ReferenceResidualInterface`.
@@ -108,6 +147,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
         NONLINEAR => p.plus(nonlinear()),
         REFERENCE => p.plus(nonlinear()).plus(reference()),
         STEADY => p.plus(steady()),
+        FIXED => p.plus(fixed()),
         "IterationCountConvergence" => count(p),
         "MultiPostprocessorConvergence" => count(p)
             .req("postprocessors", Ty::Strs, "Postprocessors to check")
@@ -209,6 +249,141 @@ fn steady_state(own: &InputParameters, executioner: &InputParameters) -> Result<
     Ok(Test::Steady(t))
 }
 
+fn fixed_tolerances(
+    own: &InputParameters,
+    executioner: &InputParameters,
+    env: &mut Env,
+) -> Result<FixedTolerances> {
+    let mut s = Shared {
+        own,
+        executioner,
+        both: Vec::new(),
+    };
+    let custom_name = match s.of("custom_pp").is_set("custom_pp") {
+        true => s.of("custom_pp").str("custom_pp")?,
+        false => String::new(),
+    };
+    let from = s.of("custom_pp").clone();
+    let t = FixedTolerances {
+        its: (
+            s.uint("fixed_point_min_its")?,
+            s.uint("fixed_point_max_its")?,
+        ),
+        min_given: s.of("fixed_point_min_its").is_set("fixed_point_min_its"),
+        norms: !s.bool("disable_fixed_point_residual_norm_check")?,
+        force: s.bool("fixed_point_force_norms")?,
+        accept_last: s.bool("accept_on_max_fixed_point_iteration")?,
+        rel_tol: s.real("fixed_point_rel_tol")?,
+        abs_tol: s.real("fixed_point_abs_tol")?,
+        custom: match custom_name.is_empty() {
+            true => None,
+            false => Some(Build::new(&from, env).pp("custom_pp")?),
+        },
+        custom_name,
+        direct: s.bool("direct_pp_value")?,
+        custom_rel_tol: s.real("custom_rel_tol")?,
+        custom_abs_tol: s.real("custom_abs_tol")?,
+    };
+    s.done()?;
+    let set = |n: &str| own.is_set(n) || executioner.is_set(n);
+    if t.its.0 > t.its.1 {
+        return Err(from.err(
+            "fixed_point_min_its",
+            "The minimum number of fixed point iterations may not exceed the maximum.",
+        ));
+    }
+    for n in [
+        "fixed_point_rel_tol",
+        "fixed_point_abs_tol",
+        "fixed_point_force_norms",
+    ] {
+        if !t.norms && set(n) {
+            env.warnings.push(format!(
+                "{n} will be ignored because the fixed point residual check is disabled."
+            ));
+        }
+    }
+    Ok(t)
+}
+
+/// The variables and postprocessors that a fixed-point iteration changes.
+pub(crate) fn transform(
+    factor: f64,
+    variables: &[String],
+    postprocessors: &[String],
+    env: &Env,
+) -> Result<Transform> {
+    let mut vars = Vec::new();
+    for v in variables {
+        if let Some((_, of)) = env.fields.get(v) {
+            vars.extend(of.iter().copied());
+            continue;
+        }
+        let at = |names: &[String]| names.iter().position(|n| n == v);
+        let one = (at(&env.solution).map(Coupled::Sol)).or(at(&env.aux).map(Coupled::Aux));
+        vars.push(one.ok_or_else(|| {
+            Error::input(format!("Unknown variable '{v}' in 'transformed_variables'"))
+        })?);
+    }
+    let aux = vars.iter().filter(|v| matches!(v, Coupled::Aux(_))).count();
+    if aux != 0 && aux != vars.len() {
+        return Err(Error::input(
+            "Transformed variables must all belong to the same system. Auxiliary and each solver system cannot be mixed",
+        ));
+    }
+    let slot = |n: &String| {
+        (env.postprocessors.iter().position(|p| p == n)).ok_or_else(|| {
+            Error::input(format!(
+                "A Postprocessor with the name \"{n}\" was not found"
+            ))
+        })
+    };
+    let pps = postprocessors.iter().map(slot).collect::<Result<_>>()?;
+    Ok(Transform::new(factor, vars, pps))
+}
+
+/// `FixedPointSolve::FixedPointSolve`
+fn fixed_point(p: &InputParameters, env: &mut Env) -> Result<FixedPoint> {
+    let mut variables = p.strs("transformed_variables");
+    if p.is_set("relaxed_variables") {
+        variables = p.strs("relaxed_variables");
+        env.deprecated
+            .push("Relaxed variables is deprecated, use transformed_variables instead.".into());
+    }
+    let postprocessors = p.strs("transformed_postprocessors");
+    let factor = p.real("relaxation_factor")?;
+    if !variables.is_empty() && !postprocessors.is_empty() {
+        env.warnings.push("Both variable and postprocessor transformation are active. If the two share dofs, the transformation will not be correct.".into());
+    }
+    if factor != 1.0 && variables.is_empty() && postprocessors.is_empty() {
+        return Err(p.err("relaxation_factor", "Relaxation factor must act on at least one 'transformed_variables' or one 'transformed_postprocessors'"));
+    }
+    let iterates = p.uint("fixed_point_max_its")? > 1
+        || p.uint("fixed_point_min_its")? > 1
+        || p.is_set("multiapp_fixed_point_convergence");
+    let changes = [
+        (factor != 1.0, "'relaxation_factor', "),
+        (!variables.is_empty(), "'transformed_variables', "),
+        (!postprocessors.is_empty(), "'transformed_postprocessors', "),
+    ];
+    if !iterates && changes.iter().any(|c| c.0) {
+        let list: String = changes.iter().filter(|c| c.0).map(|c| c.1).collect();
+        return Err(p.err("fixed_point_min_its", format_args!("Parameter(s) {list} were passed to the Executioner for multiapp fixed point iterations, but fixed point iterations are only activiated if 'fixed_point_min_its', 'fixed_point_max_its' or 'multiapp_fixed_point_convergence' are passed")));
+    }
+    let mut found = FixedPoint::default();
+    found.iterates = iterates;
+    found.algorithm = match p.option("fixed_point_algorithm")?.as_str() {
+        "SECANT" => Algorithm::Secant,
+        "STEFFENSEN" => Algorithm::Steffensen,
+        _ => Algorithm::Picard,
+    };
+    if p.is_set("auto_advance") {
+        found.auto_advance = Some(p.bool("auto_advance")?);
+    }
+    found.own = transform(factor, &variables, &postprocessors, env)?;
+    Ok(found)
+}
+
 /// The criteria of a problem.
 #[derive(Default)]
 pub(crate) struct Criteria {
@@ -221,6 +396,8 @@ pub(crate) struct Criteria {
     pub by_tolerances: bool,
     /// Ends a transient.
     pub steady: Option<usize>,
+    /// Iteration with other applications.
+    pub fixed: FixedPoint,
 }
 
 fn position(all: &[Criterion], name: &str) -> Result<usize> {
@@ -305,6 +482,7 @@ pub(crate) fn read(r: &Reader, executioner: &InputParameters, env: &mut Env) -> 
         let k = position(&all, name)?;
         match direct(k) {
             STEADY => return Err(wrong(STEADY, "steady-state detection")),
+            FIXED => return Err(wrong(FIXED, "MultiApp fixed point solves")),
             NONLINEAR | REFERENCE => {}
             _ => unused(executioner, &nonlinear(), "nonlinear")?,
         }
@@ -330,18 +508,28 @@ pub(crate) fn read(r: &Reader, executioner: &InputParameters, env: &mut Env) -> 
         });
         found.nonlinear = Some(all.len() - 1);
     }
+    found.fixed = fixed_point(executioner, env)?;
     if executioner.is_set("multiapp_fixed_point_convergence") {
         let name = executioner.str("multiapp_fixed_point_convergence")?;
         match direct(position(&all, &name)?) {
             c @ (NONLINEAR | REFERENCE) => return Err(wrong(c, "nonlinear solves")),
             STEADY => return Err(wrong(STEADY, "steady-state detection")),
+            FIXED => {
+                let k = position(&all, &name)?;
+                found.fixed.tolerances = fixed_tolerances(&params[k], executioner, env)?;
+            }
             _ => {
-                return Err(Error::not_ported(
-                    "parameter 'multiapp_fixed_point_convergence' is not ported yet",
-                )
-                .at(executioner.loc_of("multiapp_fixed_point_convergence")));
+                unused(executioner, &fixed(), "MultiApp fixed point")?;
+                found.fixed.criterion = Some(position(&all, &name)?);
             }
         }
+        if found.fixed.algorithm == Algorithm::Steffensen && found.fixed.criterion.is_some() {
+            return Err(Error::input(
+                "Only DefaultMultiAppFixedPointConvergence objects may be used for 'multiapp_fixed_point_convergence' when using the Steffensen fixed point algorithm.",
+            ));
+        }
+    } else {
+        found.fixed.tolerances = fixed_tolerances(executioner, &InputParameters::new(), env)?;
     }
     if executioner.declares("steady_state_detection") {
         found.steady = Some(if executioner.is_set("steady_state_convergence") {
@@ -349,6 +537,7 @@ pub(crate) fn read(r: &Reader, executioner: &InputParameters, env: &mut Env) -> 
             match direct(k) {
                 c @ (NONLINEAR | REFERENCE) => return Err(wrong(c, "nonlinear solves")),
                 STEADY => {}
+                FIXED => return Err(wrong(FIXED, "MultiApp fixed point solves")),
                 _ => unused(executioner, &steady(), "steady-state")?,
             }
             k

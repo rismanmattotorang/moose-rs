@@ -2,7 +2,7 @@
 
 moose-rs is a Rust port of the MOOSE multiphysics framework (idaholab/moose, LGPL-2.1), maintained by the Gaussian R&D Team. MOOSE is the anchor: its behaviour, input language and test corpus define correctness. FEniCSx is the lane for authoring custom solvers; openCFS is a coupled complementary solver.
 
-**Status: Phases 0 and 1 are done; Phase 2 is in progress** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`, stage `solvers` for MUMPS and SuperLU_DIST), the ported classes have schema parity, and first systems are compared entry by entry (`cargo xtask parity system`). The first speed comparison is in `docs/BENCHMARK.md` (`cargo xtask bench`).
+**Status: Phases 0 and 1 are done; Phases 2 and 3 are in progress** (`docs/ROADMAP.md`). The reference build of MOOSE exists (`scripts/oracle-build.sh`, stage `solvers` for MUMPS and SuperLU_DIST), the ported classes have schema parity, and first systems are compared entry by entry (`cargo xtask parity system`). The first speed comparison is in `docs/BENCHMARK.md` (`cargo xtask bench`).
 
 ## Read first
 
@@ -11,7 +11,7 @@ moose-rs is a Rust port of the MOOSE multiphysics framework (idaholab/moose, LGP
 | `SPECS.md` | Normative specification. §4.1 crate layout · §10 porting method and tolerance classes · §11 roadmap, gates, hypotheses · §12 tests · §15 requirements · §16–§20 devices, domains, models, panels, components · Appendix D decision register |
 | `docs/ROADMAP.md` | Phases, work packages, measured gate results |
 | `docs/PARITY.md` | Upstream specs passed, failed and not ported (generated) |
-| `paper/moose-rs.pdf` | (local, not in the public repository) Technical report with the proofs behind every design rule (Section III) |
+| `paper/moose-rs.pdf` | (sources local; the PDF is published at `site/paper/moose-rs.pdf`) Technical report with the proofs behind every design rule (Section III) |
 | `vendors/README.md` | Pinned upstream sources, licences, what may be copied |
 | `PROMPT.md` | The brief the specification answers |
 | `docs/SPECS-draft-v0.1.md` | Superseded draft; do not use |
@@ -25,7 +25,7 @@ SPECS.md  CLAUDE.md  PROMPT.md
 paper/        LaTeX report: moose-rs.tex, sections/*.tex, refs.bib  →  moose-rs.pdf
 vendors/      read-only upstream clones (MOOSE, libMesh, PETSc, FEniCSx, openCFS, preCICE, Smiley, Rust references)
 docs/         archived draft
-crates/       18 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
+crates/       22 crates, listed in SPECS.md §4.1; a crate depends only on its own or a lower layer
 xtask/        corpus index, bundle planner, parity tracker, schema comparison
 tests/        exceptions.txt, ported-objects.txt, upstream-specs/summary.json (generated index)
 gui/          workbench for desktop and browser: own workspace, own toolchain
@@ -43,6 +43,8 @@ scripts/sweep.sh [kernels bcs ...]       # upstream specs unchanged → docs/PAR
 cargo run --release -p mrs-cli -- -i examples/heat_block.i
 cargo run --release -p mrs-cli -- test --spec test/tests/kernels --root vendors/moose
 PETSC=1 scripts/sweep.sh                 # the same, solving with PETSc (docs/PETSC.md)
+cargo run --release -p mrs-cli -- tui -i examples/heat_block.i   # terminal panel (docs/PANEL.md)
+cargo build --release -p mrs-cli --features mpi                  # several processes (docs/PARALLEL.md)
 cargo run --release -p mrs-cli -- --json # declared parameters of the ported classes
 cargo run --release -p mrs-cli -- test --recover --spec test/tests/kernels  # interrupt every run and recover it
 cargo xtask corpus index                 # count specs, cases and testers

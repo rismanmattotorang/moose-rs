@@ -207,7 +207,7 @@ pub(crate) fn import(p: &InputParameters, env: &Env) -> Result<Imported> {
             p.obj_err("In SolutionUserObjectBase, invalid file type: only .xda, .xdr, .exo and .e supported")
         });
     }
-    let x = Exodus::read(&env.dir.join(&file)).map_err(|e| e.at(p.loc_of("mesh")))?;
+    let x = Exodus::read(&p.file("mesh", &env.dir, &file)).map_err(|e| e.at(p.loc_of("mesh")))?;
     let mesh = x.to_mesh().map_err(|e| e.at(p.loc_of("mesh")))?;
     let order = x.elem_order();
     let data = x.results;

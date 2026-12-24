@@ -85,7 +85,7 @@ fn p_csv() -> InputParameters {
         .def("execute_on", Ty::Multi(crate::EXEC), "NONE", "When this object is executed.")
 }
 fn csv(b: &mut Build) -> R {
-    let file = b.env.dir.join(b.p.str("csv_file")?);
+    let file = b.p.file("csv_file", &b.env.dir, &b.p.str("csv_file")?);
     let fail = |m: String| b.p.err("csv_file", format_args!("{}: {m}", file.display()));
     let text = std::fs::read_to_string(&file).map_err(|e| fail(e.to_string()))?;
     let skip = b.p.bool("ignore_empty_lines")?;

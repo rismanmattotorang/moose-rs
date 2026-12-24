@@ -11,13 +11,16 @@
 #![deny(unsafe_code)]
 
 mod gaps;
+mod mortar;
 mod moved;
 mod points;
 #[allow(unsafe_code)]
 mod scatter;
+mod share;
 mod tags;
 
 pub use gaps::{GapSource, GapSpec, Moving};
+pub use mortar::{MortarSpec, MortarTerm};
 use mrs_ad::Dual;
 use mrs_core::{Error, Result};
 use mrs_dof::{DofMap, is_valid_coloring, is_valid_face_coloring};
@@ -33,6 +36,7 @@ use mrs_objects::{
 pub use points::{Missing, PointTerm};
 use rayon::prelude::*;
 use scatter::{Shared, Wide};
+pub use share::{Share, share_among};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 pub use tags::{Pick, Tags};
@@ -99,6 +103,9 @@ struct Face {
     boundary: Option<i32>,
     /// Position on the other side of each quadrature point.
     order: Vec<usize>,
+    /// Tables of the volume and of the points on the side of the other element, if that is
+    /// coarser and its own points lie elsewhere.
+    there: Option<Box<TypeTables>>,
 }
 
 pub struct NodalTerm {
@@ -169,6 +176,12 @@ pub struct Physics {
     pub grad_dot: bool,
     pub faces: Vec<FaceTerm>,
     pub face_materials: Vec<FaceMaterialTerm>,
+    /// Constraints between two surfaces.
+    pub mortars: Vec<MortarTerm>,
+    /// The pairs of surfaces that they name.
+    pub interfaces: Vec<MortarSpec>,
+    /// Class of each kernel.
+    pub classes: BTreeMap<String, &'static str>,
     /// The variables that displace the mesh along the axes; empty if it is fixed.
     pub displacements: Vec<Coupled>,
     /// Some object reads the size of the element behind a side.
@@ -247,6 +260,7 @@ pub struct Volumes {
 }
 
 /// Tables of one element type: volume first, then every side.
+#[derive(Clone)]
 struct TypeTables {
     geo: Vec<Table>,
     /// `basis[fe][table]` as `[qp * n + i]` = (value, reference gradient).
@@ -288,6 +302,12 @@ pub struct Assembler {
     gaps: Vec<gaps::Gap>,
     /// Concentrated sources by element.
     spots: BTreeMap<u32, Vec<points::Spot>>,
+    mortars: Vec<mortar::Interface>,
+    /// Those of `fes` whose functions on a mortar surface are biorthogonal.
+    duals: Vec<usize>,
+    side_order: usize,
+    /// The processes that share the assembly, if there are several.
+    group: Option<Arc<dyn Share>>,
 }
 
 /// Mark of a side in `Assembler::sides` that only face terms visit; no mesh uses this number.
@@ -395,6 +415,9 @@ impl Assembler {
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
     }
+    pub fn shared_mesh(&self) -> Arc<Mesh> {
+        self.mesh.clone()
+    }
     /// Numbering of the solution.
     pub fn dofs(&self) -> &DofMap {
         &self.dofs
@@ -477,6 +500,10 @@ impl Assembler {
             face_colors: Vec::new(),
             gaps: Vec::new(),
             spots: BTreeMap::new(),
+            mortars: Vec::new(),
+            duals: Vec::new(),
+            side_order,
+            group: share::group(),
         })
     }
 
@@ -496,6 +523,7 @@ impl Assembler {
         of.dedup();
         let mesh = self.mesh.clone();
         let internal = mesh.internal_sides();
+        let hanging: std::collections::HashSet<[u32; 4]> = mesh.hanging.iter().copied().collect();
         let mut behind = BTreeMap::new();
         for &[a, s, b, t] in &internal {
             behind.insert((a, s), (b, t));
@@ -514,7 +542,14 @@ impl Assembler {
         }
         let (mut here, mut there) = (QpGeom::default(), QpGeom::default());
         for (at, boundary) in at {
-            let order = self.matching(at, &mut here, &mut there)?;
+            let coarse = hanging.contains(&at);
+            let (order, tables) = match coarse {
+                true => {
+                    let tables = self.inside(at, &mut here)?;
+                    ((0..here.xyz.len()).collect(), Some(Box::new(tables)))
+                }
+                false => (self.matching(at, &mut here, &mut there)?, None),
+            };
             for k in [0, 2] {
                 let (list, s) = (&mut self.sides[at[k] as usize], at[k + 1] as u8);
                 if !list.iter().any(|x| x.0 == s) {
@@ -525,6 +560,7 @@ impl Assembler {
                 at,
                 boundary,
                 order,
+                there: tables,
             });
         }
         let pairs = self.face_pairs();
@@ -538,6 +574,76 @@ impl Assembler {
 
     fn face_pairs(&self) -> Vec<[u32; 2]> {
         self.faces.iter().map(|f| [f.at[0], f.at[2]]).collect()
+    }
+
+    /// The states of the two elements at a side between them, without materials: the finer one
+    /// at its quadrature points, and the other at the same places. Returns the position of each
+    /// point on the second side.
+    pub fn facing(
+        &self,
+        (at, hangs): ([u32; 4], bool),
+        st: &State,
+        coord: mrs_objects::Coord,
+        [a, b]: &mut [Scratch<f64>; 2],
+    ) -> Result<Vec<usize>> {
+        let ph = Physics {
+            coord,
+            ..Physics::default()
+        };
+        let st = State {
+            history: None,
+            ..*st
+        };
+        let (order, tables) = match hangs {
+            true => {
+                let tables = self.inside(at, &mut a.geom)?;
+                ((0..a.geom.xyz.len()).collect(), Some(tables))
+            }
+            false => (self.matching(at, &mut a.geom, &mut b.geom)?, None),
+        };
+        let mut far = self.place(at[2] as usize, Some(at[3] as usize));
+        if let Some(t) = &tables {
+            (far.tables, far.k) = (t, 1);
+        }
+        self.reinit(&ph, &st, at[0] as usize, Some(at[1] as usize), a)?;
+        self.reinit_at(&ph, &st, far, b)?;
+        Ok(order)
+    }
+
+    /// Tables of a coarser element at the quadrature points of the side of a finer one.
+    fn inside(&self, [e, s, big, back]: [u32; 4], here: &mut QpGeom) -> Result<TypeTables> {
+        let coords = |e: u32| -> Vec<Point> {
+            let nodes = self.mesh.elem(e as usize).iter();
+            nodes.map(|&n| self.mesh.nodes[n as usize]).collect()
+        };
+        let fine = &self.tables[&self.mesh.types[e as usize]].geo[s as usize + 1];
+        let (t, corners) = (self.mesh.types[big as usize], coords(big));
+        let points = (fine.reinit(&coords(e), here))
+            .then(|| {
+                let of = |x: &Point| mrs_fe::inverse_map(t, &corners, *x, 1e-6);
+                here.xyz.iter().map(of).collect::<Option<Vec<_>>>()
+            })
+            .flatten()
+            .ok_or_else(|| {
+                Error::solve(format!(
+                    "the side of element {e} does not lie on that of the coarser element {big}"
+                ))
+            })?;
+        // the finer side is a half or a quarter of the coarser one
+        let part = 0.5f64.powi(t.dim() as i32 - 1);
+        let weights = fine.weights.iter().map(|w| w * part).collect();
+        let geo = vec![
+            self.tables[&t].geo[0].clone(),
+            Table::side_at(t, back as usize, points, weights),
+        ];
+        let live = |f: &FeType| f.support(t).is_some();
+        let basis = (self.fes.iter())
+            .map(|f| match live(f) {
+                true => geo.iter().map(|g| g.basis(*f)).collect(),
+                false => vec![Vec::new(); 2],
+            })
+            .collect();
+        Ok(TypeTables { geo, basis })
     }
 
     /// Finds each quadrature point of a side among those of the same side of the other element.
@@ -582,7 +688,11 @@ impl Assembler {
         self.colors.len()
     }
     pub fn matrix(&self) -> Csr {
-        let (p, c) = self.dofs.sparsity(&self.mesh, &self.face_pairs());
+        let (p, c) = self.dofs.sparsity(&self.mesh, &{
+            let mut pairs = self.face_pairs();
+            pairs.extend(self.mortar_pairs());
+            pairs
+        });
         Csr::from_pattern(p, c)
     }
 
@@ -925,6 +1035,98 @@ impl Assembler {
         Ok(of.concat())
     }
 
+    /// For every remembered value of this mesh, the place of the one it continues in the memory
+    /// of the mesh `was`: that of the nearest quadrature point (`ProjectMaterialProperties`).
+    pub fn heirs(
+        &self,
+        ph: &Physics,
+        was: &Self,
+        origins: &[mrs_mesh::Origin],
+    ) -> Result<Vec<usize>> {
+        use mrs_mesh::Origin;
+        let n = ph.remembered.len();
+        let (Some(new), Some(old)) = (self.history(ph), was.history(ph)) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(new.past[0].len());
+        // points of a volume or side of an old element, with the places of their values
+        let points = |e: u32, side: Option<usize>| -> Option<(&[[f64; 3]], usize)> {
+            let at = was.remembered_at(&old, e as usize, side, n).ok()?;
+            let geo = &was.tables[&was.mesh.types[e as usize]].geo;
+            Some((&geo[side.map_or(0, |s| s + 1)].points, at))
+        };
+        for (e, origin) in origins.iter().enumerate() {
+            let t = self.mesh.types[e];
+            let mut sides: Vec<Option<usize>> = vec![None];
+            for &(k, _) in &self.sides[e] {
+                if !sides.contains(&Some(k as usize)) {
+                    sides.push(Some(k as usize));
+                }
+            }
+            for side in sides {
+                let own = &self.tables[&t].geo[side.map_or(0, |s| s + 1)].points;
+                let corners = |s: usize| t.side_vertices(s).iter().map(|&v| t.node_ref(v as usize));
+                // old points in the coordinates in which the new ones are given
+                let mut from: Vec<([f64; 3], usize)> = Vec::new();
+                let mut add = |e: u32, s: Option<usize>, map: &dyn Fn([f64; 3]) -> [f64; 3]| {
+                    let Some((x, at)) = points(e, s) else {
+                        return false;
+                    };
+                    from.extend(x.iter().enumerate().map(|(q, x)| (map(*x), at + q * n)));
+                    true
+                };
+                let mut place: Box<dyn Fn([f64; 3]) -> [f64; 3]> = Box::new(|r| r);
+                match origin {
+                    Origin::Same(p) => {
+                        if !add(*p, side, &|r| r) {
+                            add(*p, None, &|r| r);
+                        }
+                    }
+                    Origin::Part(p, child) => {
+                        let on = |s: usize| {
+                            let mut big = 0..t.n_sides();
+                            big.find(|&b| corners(s).all(|x| mrs_mesh::on_side(t, b, child.map(x))))
+                        };
+                        let outer = side.and_then(on);
+                        if outer.is_none() || !add(*p, outer, &|r| r) {
+                            add(*p, None, &|r| r);
+                        }
+                        let child = child.clone();
+                        place = Box::new(move |r| child.map(r));
+                    }
+                    Origin::Union(kids) => {
+                        let mut found = false;
+                        for (p, child) in kids {
+                            let Some(big) = side else { break };
+                            let on = |s: &usize| {
+                                corners(*s).all(|x| mrs_mesh::on_side(t, big, child.map(x)))
+                            };
+                            if let Some(s) = (0..t.n_sides()).find(on) {
+                                found |= add(*p, Some(s), &|r| child.map(r));
+                            }
+                        }
+                        if !found {
+                            for (p, child) in kids {
+                                add(*p, None, &|r| child.map(r));
+                            }
+                        }
+                    }
+                }
+                for r in own {
+                    let r = place(*r);
+                    let far = |x: &[f64; 3]| (0..3).map(|k| (x[k] - r[k]).powi(2)).sum::<f64>();
+                    let near = from.iter().fold((f64::INFINITY, 0), |best, (x, at)| {
+                        let d = far(x);
+                        // the first of equally near ones
+                        if d < best.0 - 1e-14 { (d, *at) } else { best }
+                    });
+                    out.extend(near.1..near.1 + n);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// An empty memory for the remembered properties; `None` if there are none.
     pub fn history(&self, ph: &Physics) -> Option<History> {
         let n = ph.remembered.len();
@@ -1216,7 +1418,15 @@ impl Assembler {
         let n = start[2 * nv];
         let elems = [f.at[0] as usize, f.at[2] as usize];
         self.reinit_on(ph, st, (elems[0], Some(f.at[1] as usize), moved), a)?;
-        self.reinit_on(ph, st, (elems[1], Some(f.at[3] as usize), moved), b)?;
+        match &f.there {
+            Some(tables) => {
+                let mut at = self.place(elems[1], Some(f.at[3] as usize));
+                (at.tables, at.k) = (tables, 1);
+                at.moved = moved && !ph.displacements.is_empty();
+                self.reinit_at(ph, st, at, b)?;
+            }
+            None => self.reinit_on(ph, st, (elems[1], Some(f.at[3] as usize), moved), b)?,
+        }
         for m in &ph.face_materials {
             if f.boundary.is_none_or(|id| !m.boundaries.contains(&id)) {
                 continue;
@@ -1237,9 +1447,12 @@ impl Assembler {
         }
         let nq = a.batch.len();
         a.pairs.resize(nq, [Flux::default(); 2]);
-        let tables = [0, 1].map(|k| {
-            let tt = &self.tables[&self.mesh.types[elems[k]]];
-            (tt, f.at[2 * k + 1] as usize + 1)
+        let tables = [0, 1].map(|k| match (&f.there, k) {
+            (Some(own), 1) => (&**own, 1),
+            _ => {
+                let tt = &self.tables[&self.mesh.types[elems[k]]];
+                (tt, f.at[2 * k + 1] as usize + 1)
+            }
         });
         let dphi = [&a.dphi, &b.dphi];
         let shapes = |r: usize| {
@@ -1355,6 +1568,11 @@ impl Assembler {
         let (r, values) = (Shared::new(r), Shared::new(values));
         let n = self.dofs.n_local;
         for color in colors {
+            if let Some(g) = &self.group
+                && self.shared(&**g, color, pattern, (&r, &values), &work)?
+            {
+                continue;
+            }
             if n < self.dofs.n_dofs {
                 let wide = (color.par_iter().with_min_len(16))
                     .map_init(<[Scratch<T>; 2]>::default, |s, &i| {
@@ -1378,6 +1596,39 @@ impl Assembler {
             )?;
         }
         Ok(())
+    }
+
+    /// Computes this process's part of a colour, exchanges the contributions with the other
+    /// processes and adds those of all. False if a process failed: nothing is added then, and
+    /// the caller computes the whole colour, which reports the error as one process alone does.
+    fn shared<T: Datum>(
+        &self,
+        group: &dyn Share,
+        color: &[u32],
+        pattern: (&[usize], &[u32]),
+        (r, values): (&Shared, &Shared),
+        work: &(impl Fn(&mut [Scratch<T>; 2], usize) -> Result<()> + Sync),
+    ) -> Result<bool> {
+        let mine = &color[share::part(color.len(), group.rank(), group.size())];
+        let packed = (mine.par_iter().with_min_len(16))
+            .map_init(<[Scratch<T>; 2]>::default, |s, &i| {
+                work(s, i as usize)?;
+                let mut out = Vec::new();
+                share::pack(&s[0].dofs, &s[0].re, &s[0].ke, &mut out);
+                Ok(out)
+            })
+            .collect::<Result<Vec<Vec<f64>>>>();
+        let all = group.exchange(&packed.map_or_else(|_| share::failure(), |p| p.concat()))?;
+        let n = self.dofs.n_local;
+        let wide = n < self.dofs.n_dofs;
+        // by one thread and in the order of the colour: the order of a single process
+        let done = share::unpack(&all, |dofs, re, ke| {
+            scatter::add(n, dofs, re, ke, pattern, r, values);
+            if wide {
+                Wide::new(n, dofs, re, ke).add(pattern, r, values);
+            }
+        });
+        Ok(done.is_some())
     }
 
     /// Adds the scalar kernels to `r` and, for a type with derivatives, to `j`.
@@ -1471,6 +1722,7 @@ impl Assembler {
         r.fill(0.0);
         self.sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
         self.face_sweep::<f64, false>(ph, st, parts, r, (&[], &[]), &mut [])?;
+        self.mortar_sweep::<f64, false>(ph, st, parts, r, None)?;
         self.scalar_kernels::<f64, false>(ph, st, parts, r, None);
         self.nodal_kernels::<f64, false>(ph, st, parts, r, None);
         self.gap_sources::<false>(ph, st, parts, r)
@@ -1647,6 +1899,18 @@ impl Assembler {
             n => {
                 return Err(Error::not_ported(format!(
                     "face terms with {n} coupled variables need a derivative capacity above 64"
+                )));
+            }
+        }
+        match self.dofs.vars.len() {
+            _ if ph.mortars.is_empty() => {}
+            0..=1 => self.mortar_sweep::<Dual<8>, ABS>(ph, st, parts, r, Some(j))?,
+            2 => self.mortar_sweep::<Dual<16>, ABS>(ph, st, parts, r, Some(j))?,
+            3..=4 => self.mortar_sweep::<Dual<32>, ABS>(ph, st, parts, r, Some(j))?,
+            5..=8 => self.mortar_sweep::<Dual<64>, ABS>(ph, st, parts, r, Some(j))?,
+            n => {
+                return Err(Error::not_ported(format!(
+                    "mortar constraints with {n} coupled variables need a derivative capacity above 64"
                 )));
             }
         }

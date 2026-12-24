@@ -745,7 +745,7 @@ fn combine(r: &Reader, p: &InputParameters, first: Mesh, others: Vec<Mesh>) -> R
         (_, true) => {
             param = "positions_file";
             for f in p.strs(param) {
-                let text = std::fs::read_to_string(r.dir.join(&f))
+                let text = std::fs::read_to_string(p.file(param, &r.dir, &f))
                     .map_err(|e| p.err(param, format_args!("cannot read '{f}': {e}")))?;
                 for line in text.lines().filter(|l| !l.trim().is_empty()) {
                     let v: Option<Vec<f64>> = line

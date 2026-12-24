@@ -469,9 +469,9 @@ fn faulty_inputs_are_reported_with_their_place() {
             "unused parameter 'Kernels/d/nope'",
         ),
         (
-            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n []\n[]\n[MultiApps]\n [a]\n type = B\n []\n[]",
+            "[Kernels]\n [d]\n type = Diffusion\n variable = u\n []\n[]\n[Bounds]\n [b]\n type = ConstantBounds\n []\n[]",
             ErrorKind::NotPorted,
-            "MultiApps",
+            "Bounds",
         ),
         ("", ErrorKind::Input, "u"),
     ] {

@@ -138,11 +138,14 @@ fn add(out: &mut [f64], k: f64, x: &[f64]) {
 impl Problem {
     /// The present state becomes the old one.
     pub(crate) fn advance(&mut self) {
+        let hold = std::mem::take(&mut self.hold_old);
         let f = &mut self.fields;
         f.u_older.clone_from(&f.u_old);
-        f.u_old.clone_from(&f.u);
         f.aux_older.clone_from(&f.aux_old);
-        f.aux_old.clone_from(&f.aux);
+        if !hold {
+            f.u_old.clone_from(&f.u);
+            f.aux_old.clone_from(&f.aux);
+        }
     }
 
     /// One step with several nonlinear solves. Gives the system of the last one, and whether
@@ -269,6 +272,8 @@ impl Problem {
                 add(&mut r, 1.0, &time);
             }
             self.scale_rows(&mut r, Some(&mut mass));
+            self.hangs[0].residual(&mut r, false);
+            self.hangs[0].matrix(&mut mass, false)?;
             // conditions hold at the end of the step
             self.fields.t = end;
             let mut rows = vec![0.0; n];
@@ -305,6 +310,7 @@ impl Problem {
             }
             self.fields.u.clone_from(&before[s]);
             add(&mut self.fields.u, 1.0, &r);
+            self.hangs[0].enforce(&mut self.fields.u);
         }
         Ok((sys, true))
     }

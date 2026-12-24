@@ -51,6 +51,7 @@ impl Nonlinear for Ordered<'_> {
         sys.weight = self.sys.matrix_weight.unwrap_or(self.sys.weight);
         (self.problem).evaluate(&sys, &mut self.r, Some(&mut self.jac))?;
         self.problem.note_diagonals()?;
+        self.problem.count_matrices();
         (j.val.iter_mut().zip(&self.entries)).for_each(|(v, &k)| *v = self.jac.val[k]);
         Ok(())
     }
@@ -100,10 +101,12 @@ impl Nonlinear for Ordered<'_> {
                 scientific(norm)
             ));
         }
+        p.tell_watch(|| crate::Event::Nonlinear { iteration, norm });
     }
 
     fn linear(&mut self, iteration: usize, norm: f64) {
         let p = &*self.problem;
+        p.tell_watch(|| crate::Event::Linear { iteration, norm });
         if p.shows(Exec::LINEAR) {
             p.say(format_args!(
                 "{iteration:7} Linear |R| = {}",

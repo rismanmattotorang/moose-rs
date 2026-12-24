@@ -1,0 +1,22 @@
+[package]
+name = "mrs-parallel"
+description = "Several processes that run one problem and share its assembly (MPI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-assembly.workspace = true
+mpi = { version = "0.8.2", default-features = false, optional = true }
+
+[features]
+# Needs an installed MPI library and its compiler wrapper `mpicc`; see docs/PARALLEL.md.
+mpi = ["dep:mpi"]

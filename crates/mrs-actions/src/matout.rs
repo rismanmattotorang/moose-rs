@@ -139,6 +139,7 @@ pub(crate) fn add(
             fe: FeType::P0,
             blocks: None,
             vector: false,
+            dual: false,
             scaling: 1.0,
         });
     }
@@ -153,6 +154,7 @@ pub(crate) fn add(
             boundaries: boundaries(&i.p, mesh)?,
             on: Exec(Exec::INITIAL.0 | Exec::TIMESTEP_END.0),
             pps: Vec::new(),
+            mortar: None,
         });
     }
     for (o, set) in shown {

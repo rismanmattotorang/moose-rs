@@ -136,7 +136,7 @@ impl Stepper {
         Self {
             rule,
             cutback: 0.5,
-            current: 0.0,
+            current: 1.0,
         }
     }
 

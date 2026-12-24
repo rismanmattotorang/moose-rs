@@ -222,9 +222,35 @@ pub(crate) fn convert(x: f64, from: &str, to: &str) -> Result<f64, String> {
     Ok(((x + a.shift) * a.scale) / b.scale - b.shift)
 }
 
+/// Metres in a length such as `20*cm`, `10m` or `cm`.
+pub fn length(text: &str) -> Result<f64, String> {
+    let text = text.trim();
+    let end = (0..=text.len())
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].trim().parse::<f64>().is_ok());
+    let (x, unit) = match end {
+        Some(i) => (text[..i].trim().parse().unwrap_or(1.0), &text[i..]),
+        None => (1.0, text),
+    };
+    let unit = unit.trim_start().trim_start_matches('*').trim_start();
+    if unit.is_empty() {
+        return Err(format!("'{text}' has no unit"));
+    }
+    convert(x, unit, "m")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::convert;
+    use super::{convert, length};
+
+    #[test]
+    fn lengths() {
+        assert_eq!(length("5*m"), Ok(5.0));
+        assert_eq!(length("10m"), Ok(10.0));
+        assert_eq!(length("1e-2 km"), Ok(10.0));
+        assert_eq!(length("cm"), Ok(0.01));
+        assert!(length("3").is_err() && length("2*s").is_err() && length("").is_err());
+    }
 
     #[test]
     fn conversions() {

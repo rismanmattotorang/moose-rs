@@ -188,7 +188,7 @@ pub(crate) fn one(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Stepper
         "TimeSequenceStepper" => sequence(p.reals("time_sequence")?)?,
         "CSVTimeSequenceStepper" => sequence(column(r, &p)?)?,
         "ExodusTimeSequenceStepper" => {
-            let file = mrs_io::Exodus::read(&r.dir.join(p.str("mesh")?));
+            let file = mrs_io::Exodus::read(&p.file("mesh", &r.dir, &p.str("mesh")?));
             sequence(file.map_err(|e| e.at(&p.loc))?.results.times)?
         }
         _ => {
@@ -260,7 +260,7 @@ pub(crate) fn one(r: &Reader, s: &Node, path: &str, env: &Env) -> Result<Stepper
 
 /// The column of a text file that holds the times.
 fn column(r: &Reader, p: &InputParameters) -> Result<Vec<f64>> {
-    let file = r.dir.join(p.str("file_name")?);
+    let file = p.file("file_name", &r.dir, &p.str("file_name")?);
     let text = std::fs::read_to_string(&file).map_err(|e| {
         p.err(
             "file_name",

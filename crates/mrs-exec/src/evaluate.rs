@@ -150,6 +150,131 @@ impl Problem {
         self.check_functions()
     }
 
+    /// Runs one object if it is scheduled on `flag`.
+    pub fn execute_named(&mut self, flag: Exec, name: &str) -> Result<()> {
+        let runs = |p: &crate::PpTerm| p.name == name && p.on.has(flag);
+        match self.pps.iter().position(runs) {
+            Some(i) => self.run_object(i, flag),
+            None => Ok(()),
+        }
+    }
+
+    pub fn division(&self, name: &str) -> Result<&dyn mrs_objects::Division> {
+        (self.divisions.get(name)).map(|d| &**d).ok_or_else(|| {
+            Error::input(format!(
+                "The MeshDivision object '{name}' does not exist in the application '{}'",
+                self.name
+            ))
+        })
+    }
+
+    /// Points of a `Positions` object (`getPositionsObject`); those for the start of the run if
+    /// they are wanted and there are any.
+    pub fn positions(&self, name: &str, initial: bool) -> Result<Vec<Point>> {
+        let all = self.pps.iter().position(|p| p.name == name);
+        let held = all.and_then(|i| self.fields.held.get(i));
+        let points = held.and_then(|h| h.places.as_ref()).ok_or_else(|| {
+            Error::input(format!(
+                "The Positions object '{name}' does not exist or has no positions yet"
+            ))
+        })?;
+        let wrong = |text| Err(Error::input(format!("Positions '{name}': {text}")));
+        match (&points.first, initial) {
+            (Some(p), true) => Ok(p.clone()),
+            (Some(p), false) if p.len() != points.all.len() => {
+                wrong("Initial positions and current positions array length do not match")
+            }
+            _ if points.all.is_empty() => wrong("Positions vector has not been initialized."),
+            _ => Ok(points.all.clone()),
+        }
+    }
+
+    /// A value of a reporter, a column of a vector postprocessor or a postprocessor.
+    pub fn reporter(&self, object: &str, value: &str) -> Option<serde_json::Value> {
+        let i = self.pps.iter().position(|p| p.name == object)?;
+        if !matches!(self.pps[i].obj, Postprocessor::User(_)) {
+            return (value == "value").then(|| self.fields.pps[i].into());
+        }
+        let held = &self.fields.held[i];
+        if let Some(c) = held.column(value) {
+            return Some(c.into());
+        }
+        let r = held.reported.iter().find(|r| r.name == value)?;
+        Some(r.value.clone())
+    }
+
+    /// The same with its C++ type.
+    pub fn reported_value(&self, object: &str, value: &str) -> Option<mrs_objects::Reported> {
+        let i = self.pps.iter().position(|p| p.name == object)?;
+        let own = self.fields.held[i].reported.iter();
+        if let Some(r) = own.clone().find(|r| r.name == value) {
+            return Some(r.clone());
+        }
+        let x = self.reporter(object, value)?;
+        Some(mrs_objects::Reported {
+            name: value.to_string(),
+            kind: if x.is_array() {
+                "std::vector<double>"
+            } else {
+                "double"
+            }
+            .to_string(),
+            value: x,
+        })
+    }
+
+    /// Adds a value to a reporter.
+    pub fn declare_reporter(&mut self, object: &str, value: mrs_objects::Reported) -> Result<()> {
+        let i = (self.pps.iter().position(|p| p.name == object))
+            .ok_or_else(|| Error::input(format!("The reporter '{object}' does not exist")))?;
+        let own = &mut self.fields.held[i].reported;
+        match own.iter_mut().find(|r| r.name == value.name) {
+            Some(r) => *r = value,
+            None => own.push(value),
+        }
+        Ok(())
+    }
+
+    /// Gives such a value; false if it does not exist.
+    pub fn set_reporter(
+        &mut self,
+        object: &str,
+        value: &str,
+        x: serde_json::Value,
+    ) -> Result<bool> {
+        let wrong = || {
+            Error::input(format!(
+                "The reporter value \"{object}/{value}\" has another type than the value that is transferred to it"
+            ))
+        };
+        let Some(i) = self.pps.iter().position(|p| p.name == object) else {
+            return Ok(false);
+        };
+        if !matches!(self.pps[i].obj, Postprocessor::User(_)) {
+            if value != "value" {
+                return Ok(false);
+            }
+            self.fields.pps[i] = x.as_f64().ok_or_else(wrong)?;
+            return Ok(true);
+        }
+        let held = &mut self.fields.held[i];
+        if let Some(c) = held.columns.iter_mut().find(|c| c.0 == value) {
+            let all = x.as_array().ok_or_else(wrong)?;
+            let all: Option<Vec<f64>> = all.iter().map(serde_json::Value::as_f64).collect();
+            c.1 = all.ok_or_else(wrong)?;
+            return Ok(true);
+        }
+        let Some(r) = held.reported.iter_mut().find(|r| r.name == value) else {
+            return Ok(false);
+        };
+        let same = std::mem::discriminant(&r.value) == std::mem::discriminant(&x);
+        if !same && !r.value.is_null() {
+            return Err(wrong());
+        }
+        r.value = x;
+        Ok(true)
+    }
+
     /// Runs the objects of `flag` a second time and refuses results that change.
     fn check_state(&mut self, flag: Exec) -> Result<()> {
         let kept = self.fields.clone();
@@ -234,7 +359,7 @@ impl Problem {
     }
 
     /// The context while the auxiliary solution is being computed in `aux`.
-    fn ctx_with<'a>(&'a self, aux: &'a [f64]) -> mrs_objects::Ctx<'a> {
+    pub(crate) fn ctx_with<'a>(&'a self, aux: &'a [f64]) -> mrs_objects::Ctx<'a> {
         let mut c = self.fields.ctx();
         c.scalars[1] = aux.get(self.fields.scalars[1]..).unwrap_or(&[]);
         c
@@ -263,6 +388,21 @@ impl Problem {
                     .collect(),
                 None => self.block_nodes(&a.blocks),
             };
+            if let Some((on, incremental)) = a.mortar {
+                let gaps = (self.asm).weighted_gaps(&self.physics, &self.fields.state(), on, a.var);
+                let gaps: std::collections::BTreeMap<u32, f64> = gaps.into_iter().collect();
+                for n in nodes {
+                    if let Some(d) = map.node_dof(a.var, n) {
+                        let old = if incremental {
+                            self.fields.aux_old[d]
+                        } else {
+                            0.0
+                        };
+                        aux[d] = old + gaps.get(&n).copied().unwrap_or(0.0);
+                    }
+                }
+                return Ok(());
+            }
             let (mut v, mut w) = (Vec::new(), Vec::new());
             for n in nodes {
                 let Some(d) = map.node_dof(a.var, n) else {
@@ -711,6 +851,7 @@ impl Problem {
             General::Time => ctx.t,
             General::NonlinearIterations => self.nonlinear_its as f64,
             General::LinearIterations => self.linear_its as f64,
+            General::FixedPointIterations(shift) => self.fixed.iterations() as f64 + shift,
             General::AverageElementSize => {
                 let of = |e: &usize| blocks.contains(&mesh.subdomain[*e]);
                 let h: f64 = (0..mesh.n_elems()).filter(of).map(|e| hmax(mesh, e)).sum();

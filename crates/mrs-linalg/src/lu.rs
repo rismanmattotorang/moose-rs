@@ -26,11 +26,31 @@ pub struct Lu {
     diag: Vec<f64>,
 }
 
+/// Relative error of the entries with which a solution is accepted.
+const ENOUGH: f64 = 16.0 * f64::EPSILON;
+/// Most corrections of a solution.
+const REFINEMENTS: usize = 3;
+
+/// Part of the entries of a column below which what is left of it is rounding.
+const DEPENDENT: f64 = 1e-13;
+
 const FREE: u32 = u32::MAX;
 
 impl Lu {
     /// Factors `a`; `perm[new] = old` is a fill-reducing order of the columns.
     pub fn new(a: &Csr, perm: &[u32]) -> Result<Self> {
+        Self::factor(a, perm, false)
+    }
+
+    /// Factors a singular `a` as well: columns that depend on others come last, and each of them
+    /// gets an entry in one of the rows left over, which makes its unknown zero where the
+    /// right-hand side is in the range of `a`. Where it is not, the solution leaves a residual,
+    /// which the caller has to check.
+    pub fn deficient(a: &Csr, perm: &[u32]) -> Result<Self> {
+        Self::factor(a, perm, true)
+    }
+
+    fn factor(a: &Csr, perm: &[u32], deficient: bool) -> Result<Self> {
         let n = a.n();
         // column storage of A
         let mut cp = vec![0usize; n + 1];
@@ -64,15 +84,19 @@ impl Lu {
         let mut mark = vec![usize::MAX; n];
         let mut topo: Vec<u32> = Vec::new();
         let mut stack: Vec<(u32, usize)> = Vec::new();
-        for k in 0..n {
+        // columns put off, and one mark for each visit of a column
+        let (mut k, mut visit, mut last) = (0, 0, n);
+        let scale = a.val.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        while k < n {
             let j = f.q[k] as usize;
+            visit += 1;
             // symbolic: rows reachable from the column through L, in reverse topological order
             topo.clear();
             for &r in &ci[cp[j]..cp[j + 1]] {
-                if mark[r as usize] == k {
+                if mark[r as usize] == visit {
                     continue;
                 }
-                mark[r as usize] = k;
+                mark[r as usize] = visit;
                 stack.push((r, 0));
                 while let Some(&mut (r, ref mut pos)) = stack.last_mut() {
                     let s = f.pinv[r as usize];
@@ -83,8 +107,8 @@ impl Lu {
                     };
                     if let Some(&c) = children.get(*pos) {
                         *pos += 1;
-                        if mark[c as usize] != k {
-                            mark[c as usize] = k;
+                        if mark[c as usize] != visit {
+                            mark[c as usize] = visit;
                             stack.push((c, 0));
                         }
                     } else {
@@ -114,6 +138,27 @@ impl Lu {
                     }
                 }
             }
+            let column = cx[cp[j]..cp[j + 1]].iter();
+            let least = DEPENDENT * column.fold(0.0f64, |m, v| m.max(v.abs()));
+            if deficient && max <= least && scale > 0.0 {
+                if k < last {
+                    // again when all others are done
+                    last -= 1;
+                    f.q[k..].rotate_left(1);
+                    f.ui.truncate(f.up[k]);
+                    f.ux.truncate(f.up[k]);
+                    topo.iter().for_each(|&r| x[r as usize] = 0.0);
+                    continue;
+                }
+                let row = f.pinv.iter().position(|&s| s == FREE).unwrap_or(0);
+                f.pinv[row] = k as u32;
+                f.diag.push(scale);
+                topo.iter().for_each(|&r| x[r as usize] = 0.0);
+                f.lp.push(f.li.len());
+                f.up.push(f.ui.len());
+                k += 1;
+                continue;
+            }
             if max == 0.0 || !max.is_finite() {
                 return Err(Error::solve(format!(
                     "the matrix is singular: no pivot in column {j} (step {k} of {n})"
@@ -121,7 +166,7 @@ impl Lu {
             }
             // keep the diagonal when it is large enough: less fill on nearly symmetric matrices
             let mut piv = j;
-            if f.pinv[j] != FREE || mark[j] != k || x[j].abs() < DIAG_PREFERENCE * max {
+            if f.pinv[j] != FREE || mark[j] != visit || x[j].abs() < DIAG_PREFERENCE * max {
                 piv = topo
                     .iter()
                     .map(|&r| r as usize)
@@ -141,6 +186,7 @@ impl Lu {
             }
             f.lp.push(f.li.len());
             f.up.push(f.ui.len());
+            k += 1;
         }
         // L in pivot order, for the solves
         for r in &mut f.li {
@@ -152,6 +198,37 @@ impl Lu {
     /// Number of stored entries of both factors.
     pub fn nnz(&self) -> usize {
         self.li.len() + self.ui.len() + self.n
+    }
+
+    /// Replaces the right-hand side `b` by the solution, and corrects it until its error is that
+    /// of small relative changes of the entries of `a` and `b` (Arioli, Demmel and Duff, 1989):
+    /// rows of very different size otherwise lose digits.
+    pub fn solve_refined(&self, a: &Csr, b: &mut [f64]) {
+        let right = b.to_vec();
+        self.solve(b);
+        let mut last = f64::INFINITY;
+        for _ in 0..REFINEMENTS {
+            let mut r = right.clone();
+            let mut error = 0.0f64;
+            for (i, r) in r.iter_mut().enumerate() {
+                let mut size = r.abs();
+                for p in a.ptr[i]..a.ptr[i + 1] {
+                    let t = a.val[p] * b[a.col[p] as usize];
+                    *r -= t;
+                    size += t.abs();
+                }
+                if size > 0.0 {
+                    error = error.max(r.abs() / size);
+                }
+            }
+            // also stops where the solution is not finite
+            if !(error > ENOUGH && error < 0.5 * last) {
+                return;
+            }
+            last = error;
+            self.solve(&mut r);
+            b.iter_mut().zip(&r).for_each(|(b, r)| *b += r);
+        }
     }
 
     /// Replaces the right-hand side `b` by the solution.

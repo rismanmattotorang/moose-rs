@@ -68,6 +68,25 @@ impl Functor {
             },
         }
     }
+    /// Value at a point outside of an element loop, with the values of variables from `field`;
+    /// `None` if that is not known there.
+    pub fn lone(&self, c: &Ctx, x: &Point, field: &dyn Fn(Coupled) -> Option<f64>) -> Option<f64> {
+        Some(match self {
+            Self::Function(f) => f.value(c, x),
+            Self::Field(Coupled::Const(v)) => *v,
+            Self::Field(v) => field(*v)?,
+            Self::Pp(p) => p.get(c),
+            Self::Formula(f) => {
+                let mut a = Vec::with_capacity(f.args.len() + 4);
+                for f in &f.args {
+                    a.push(f.lone(c, x, field)?);
+                }
+                a.extend([x[0], x[1], x[2], c.t]);
+                f.expr.eval(&a)
+            }
+            Self::Prop(_) | Self::Rate(_) | Self::Blocks(_) => return None,
+        })
+    }
     fn rate<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> T {
         match self {
             Self::Function(f) => T::cst(f.time_derivative(c, &q.p)),

@@ -547,7 +547,7 @@ fn check(
 }
 
 impl Problem {
-    fn check(&mut self, k: usize, n: usize, at: Option<&Iterate>) -> Result<Verdict> {
+    pub(crate) fn check(&mut self, k: usize, n: usize, at: Option<&Iterate>) -> Result<Verdict> {
         let mut all = std::mem::take(&mut self.criteria);
         let verdict = check(&mut all, k, n, at, self);
         self.criteria = all;

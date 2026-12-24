@@ -5,7 +5,7 @@
 //! Objects of MOOSE's own test application (`test/src`), which many upstream specs use, and
 //! small framework objects of the same kind.
 
-use crate::build::{Base, Build, Builder, Class};
+use crate::build::{Base, Build, Builder, Class, Kind};
 use crate::functions::{Function, FunctionRef};
 use crate::{
     Coupled, Ctx, Flux, General, Ic, Material, MaterialObj, Nodal, NodalObj, Postprocessor, PpRef,
@@ -114,6 +114,25 @@ fn breaking(b: &mut Build) -> Obj {
         b.variable()?,
         b.p.uint("timestep_to_nan")?,
     )))
+}
+
+/// `RestartDiffusion`: diffusion whose coefficient grows by one in every step, over all runs.
+struct Growing(Coupled);
+impl Weak for Growing {
+    fn eval<T: Scalar>(&self, c: &Ctx, q: &Qp<T>) -> Flux<T> {
+        let k = T::cst(1.0 + (c.before + c.step) as f64);
+        Flux {
+            flux: q.grad(self.0).map(|g| g * k),
+            ..Flux::default()
+        }
+    }
+}
+fn p_growing() -> InputParameters {
+    // upstream reads it and does not use it
+    none().ignored(&["coef"])
+}
+fn growing(b: &mut Build) -> Obj {
+    Ok(Box::new(Growing(b.variable()?)))
 }
 
 /// `GaussContForcing`: a Gaussian source cut off at three spreads.
@@ -748,6 +767,84 @@ fn ranges(_: &mut Build) -> Result<Box<dyn MaterialObj>> {
     Ok(Box::new(Nothing))
 }
 
+/// `RestartStatefulMaterial`: constants, or the values of the last step if none are given.
+struct Stateful(Vec<std::result::Result<f64, Prop>>);
+impl Material for Stateful {
+    fn eval<T: Scalar>(&self, _: &Ctx, q: &Qp<T>, out: &mut [T]) {
+        for (o, v) in out.iter_mut().zip(&self.0) {
+            *o = match v {
+                Ok(x) => T::cst(*x),
+                Err(p) => q.prop(*p),
+            };
+        }
+    }
+    fn init(&self, _: &Ctx, _: &Qp<f64>, out: &mut [f64]) {
+        for (o, v) in out.iter_mut().zip(&self.0) {
+            *o = v.as_ref().copied().unwrap_or(0.0);
+        }
+    }
+}
+fn p_stateful() -> InputParameters {
+    InputParameters::new()
+        .def(
+            "real_names",
+            Ty::Strs,
+            "",
+            "The name of the real properties to declare",
+        )
+        .def(
+            "real_values",
+            Ty::Reals,
+            "",
+            "The values to set for the real properties",
+        )
+        .def(
+            "real_stateful_names",
+            Ty::Strs,
+            "",
+            "The name of the real properties to request as old",
+        )
+        .def(
+            "real_older_stateful_names",
+            Ty::Strs,
+            "",
+            "The name of the real properties to request as older",
+        )
+        .def(
+            "int_names",
+            Ty::Strs,
+            "",
+            "The name of the int properties to declare",
+        )
+}
+fn stateful(b: &mut Build) -> Result<Box<dyn MaterialObj>> {
+    let names = b.p.strs("real_names");
+    let values = b.p.reals("real_values")?;
+    if !values.is_empty() && values.len() != names.len() {
+        return Err(b.p.err("real_names", "Size mismatch"));
+    }
+    for n in &names {
+        b.declare(n, 1)?;
+    }
+    for (list, age) in [("real_stateful_names", 0), ("real_older_stateful_names", 1)] {
+        for n in b.p.strs(list) {
+            b.prop_past(&n, age)?;
+        }
+    }
+    let mut all = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        all.push(match values.get(i) {
+            Some(&v) => Ok(v),
+            None => Err(b.prop_past(n, 0)?),
+        });
+    }
+    for n in b.p.strs("int_names") {
+        b.declare_as(&n, Kind::Other, 1)?;
+        all.push(Err(b.prop_past(&n, 0)?));
+    }
+    Ok(Box::new(Stateful(all)))
+}
+
 pub(crate) const CLASSES: &[Class] = &[
     Class::new(
         "VecRangeCheckMaterial",
@@ -772,9 +869,16 @@ pub(crate) const CLASSES: &[Class] = &[
     ),
     kernel("Advection0", p_advection0, advection0),
     kernel("NanKernel", p_breaking, breaking),
+    kernel("RestartDiffusion", p_growing, growing),
     kernel("ValueTest", none, value_test),
     kernel("GenericValueTest", none, value_test),
     kernel("ADGenericValueTest", none, value_test),
+    Class::new(
+        "RestartStatefulMaterial",
+        Base::Material,
+        p_stateful,
+        Builder::Material(stateful),
+    ),
     Class::new(
         "TypesMaterial",
         Base::Material,

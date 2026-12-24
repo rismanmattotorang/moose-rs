@@ -25,6 +25,8 @@ pub enum Format {
     Controls,
     /// State from which a run can go on.
     Checkpoint,
+    /// Which unknowns belong to which variable and block.
+    Dofs,
 }
 
 /// One output object.
@@ -52,6 +54,8 @@ pub struct Output {
     pub displaced: bool,
     /// Exodus: number of files so far, if every output goes to a new one.
     pub sequence: Option<u32>,
+    /// Files written before those counted by `sequence`.
+    earlier: u32,
     /// Exodus: number of coordinates to write, if not chosen by the mesh.
     pub dimension: Option<usize>,
     /// Exodus: writes what is constant in the elements at the nodes too.
@@ -72,22 +76,31 @@ pub struct Output {
     pub as_reporters: [bool; 2],
     json: Map<String, Value>,
     json_steps: Vec<Value>,
+    /// Number of files with the unknowns so far.
+    dof_files: usize,
     /// Controls: forgets the changes once shown, and lists the enabled objects.
     pub controls: [bool; 2],
     /// Separator, time columns and symbolic links (CSV).
     pub delimiter: String,
     pub time_column: bool,
+    /// Rows at the time of the last one, up to a tolerance, are left out; or only those with the
+    /// same postprocessors, if `whole_rows`.
+    pub row_tolerance: f64,
+    pub whole_rows: bool,
     pub time_data: bool,
     pub links: [bool; 2],
     /// Console: rows shown (0 for all), width of the tables, whether it writes to the terminal
     /// and to a file, which variables it names with their residuals (all, or only those above
     /// a multiple of the mean).
     pub max_rows: usize,
+    pub clock: TimeStyle,
     pub width: usize,
     pub screen: bool,
     pub to_file: bool,
     pub norms: [bool; 2],
     pub outlier: f64,
+    /// Console: describes the mesh and the systems whenever the mesh has changed.
+    pub mesh_info: bool,
     pub(crate) log: Option<std::fs::File>,
     /// CSV: every number with an exponent.
     pub scientific: bool,
@@ -111,6 +124,74 @@ pub struct Output {
     last: Option<(Exec, f64)>,
 }
 
+/// How the console shows times (`Console::formatTime`).
+#[derive(Clone, Copy, Default)]
+pub struct TimeStyle {
+    pub unit: TimeUnit,
+    /// Significant digits, shown with trailing zeros; 0 for the usual six.
+    pub digits: usize,
+    pub scientific: bool,
+}
+#[derive(Clone, Copy, Default)]
+pub enum TimeUnit {
+    #[default]
+    Plain,
+    /// Seconds in a unit, and its sign.
+    Of(f64, char),
+    /// Days, hours, minutes and seconds.
+    Split,
+}
+impl TimeStyle {
+    fn number(&self, x: f64) -> String {
+        if self.scientific {
+            return csv::exponential(x, if self.digits > 0 { self.digits } else { 6 });
+        }
+        if self.digits == 0 {
+            return csv::number(x, 6);
+        }
+        // `showpoint` keeps the zeros at the end
+        let e = csv::exponential(x, self.digits - 1);
+        let power: i32 = (e.split_once('e')).map_or(0, |(_, p)| p.parse().unwrap_or(0));
+        match usize::try_from(self.digits as i32 - 1 - power) {
+            Ok(n) if power >= -4 => match format!("{x:.n$}") {
+                s if n == 0 => s + ".",
+                s => s,
+            },
+            _ => e,
+        }
+    }
+    pub fn show(&self, t: f64) -> String {
+        match self.unit {
+            TimeUnit::Plain => self.number(t),
+            TimeUnit::Of(size, sign) => format!("{}{sign}", self.number(t / size)),
+            TimeUnit::Split => {
+                let sign = if t < 0.0 { "-" } else { "" };
+                let t = t.abs();
+                let days = (t / 24.0 / 3600.0).floor();
+                let hours = (t / 3600.0 - days * 24.0).floor();
+                let minutes = (t / 60.0 - days * 24.0 * 60.0 - hours * 60.0).floor();
+                let seconds = t - days * 24.0 * 3600.0 - hours * 3600.0 - minutes * 60.0;
+                let day = match days != 0.0 {
+                    true => format!("{days}d"),
+                    false => String::new(),
+                };
+                if hours == 0.0 && minutes == 0.0 && seconds == 0.0 {
+                    return match days != 0.0 {
+                        true => sign.to_string() + &day,
+                        false => format!("{sign}0s"),
+                    };
+                }
+                let gap = if days != 0.0 { " " } else { "" };
+                let zero = if seconds < 10.0 { "0" } else { "" };
+                format!(
+                    "{sign}{day}{gap}{hours:02}:{minutes:02}:{zero}{}",
+                    self.number(seconds)
+                )
+            }
+        }
+    }
+}
+
 struct ExodusFile {
     writer: Writer,
     nodal: Vec<(bool, usize)>,
@@ -118,6 +199,8 @@ struct ExodusFile {
     /// Elements of each block in file order.
     blocks: Vec<Vec<u32>>,
     truth: Vec<Vec<bool>>,
+    /// Time of the first step.
+    start: Option<f64>,
 }
 
 impl Output {
@@ -138,6 +221,7 @@ impl Output {
             position: [0.0; 3],
             displaced: false,
             sequence: None,
+            earlier: 0,
             dimension: None,
             elemental_as_nodal: false,
             without: [false; 2],
@@ -149,18 +233,23 @@ impl Output {
             as_reporters: [false; 2],
             json: Map::new(),
             json_steps: Vec::new(),
+            dof_files: 0,
             controls: [true; 2],
             precision: 14,
             delimiter: ",".into(),
             time_column: true,
+            row_tolerance: 1e-12,
+            whole_rows: false,
             time_data: false,
             links: [false; 2],
             max_rows: 15,
+            clock: TimeStyle::default(),
             width: 132,
             screen: format == Format::Console,
-            to_file: false,
+            to_file: format == Format::Dofs,
             norms: [false, true],
             outlier: 2.0,
+            mesh_info: false,
             log: None,
             scientific: false,
             append: false,
@@ -208,14 +297,132 @@ impl Output {
         let mut p = self.base.clone().into_os_string();
         p.push(match self.format {
             Format::Exodus => ".e",
-            Format::Json => ".json",
+            Format::Json | Format::Dofs => ".json",
             Format::Console => ".txt",
             _ => ".csv",
         });
-        if let Some(n) = self.sequence.filter(|n| *n > 1) {
+        let n = self.earlier + self.sequence.unwrap_or(1);
+        if n > 1 {
             p.push(format!("-s{n:03}"));
         }
         p.into()
+    }
+}
+
+/// What an output has written, to take steps back.
+#[derive(Clone)]
+pub(crate) struct Written {
+    rows: Vec<(f64, Vec<f64>)>,
+    table: Vec<(f64, Vec<Cell>)>,
+    scalar_rows: Vec<(f64, Vec<f64>)>,
+    vector_times: Vec<(f64, usize)>,
+    json: (Map<String, Value>, Vec<Value>),
+    last: Option<(Exec, f64)>,
+    steps: u32,
+}
+
+impl Output {
+    pub(crate) fn written(&self) -> Written {
+        Written {
+            rows: self.rows.clone(),
+            table: self.table.clone(),
+            scalar_rows: self.scalar_rows.clone(),
+            vector_times: self.vector_times.clone(),
+            json: (self.json.clone(), self.json_steps.clone()),
+            last: self.last,
+            steps: self.file.as_ref().map_or(0, |f| f.writer.next()),
+        }
+    }
+    pub(crate) fn take_back(&mut self, w: &Written) {
+        self.rows.clone_from(&w.rows);
+        self.table.clone_from(&w.table);
+        self.scalar_rows.clone_from(&w.scalar_rows);
+        self.vector_times.clone_from(&w.vector_times);
+        (self.json, self.json_steps) = w.json.clone();
+        self.last = w.last;
+        if let Some(f) = &mut self.file {
+            f.writer.rewind(w.steps);
+        }
+    }
+    /// Begins again with empty tables and files (`OutputWarehouse::reset`).
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.table.clear();
+        self.scalar_rows.clear();
+        self.vector_times.clear();
+        self.last = None;
+        if self.format == Format::Exodus {
+            self.file = None;
+        }
+    }
+    /// Whether a row of postprocessors at the time `t` would repeat the last one
+    /// (`TableOutput::shouldOutputPostprocessorsRow`).
+    fn repeats(&self, t: f64, last: Option<(f64, &[f64])>, now: &[f64]) -> bool {
+        let close = |a: f64, b: f64| (a - b).abs() <= self.row_tolerance;
+        last.is_some_and(|(before, old)| {
+            close(before, t)
+                && (!self.whole_rows
+                    || old.len() == now.len() && old.iter().zip(now).all(|(a, b)| close(*a, *b)))
+        })
+    }
+    fn files_so_far(&self) -> u32 {
+        self.earlier + (self.sequence).unwrap_or(u32::from(self.file.is_some()))
+    }
+}
+
+/// What a parent problem does with the outputs of a sub-application.
+impl Problem {
+    pub fn clear_outputs(&mut self) {
+        self.outputs.iter_mut().for_each(Output::clear);
+    }
+    /// Counts the files of the application that this one replaces, also of those below it.
+    pub fn follow_outputs(&mut self, before: &Self) {
+        if let (Some(new), Some(old)) = (&mut self.apps, &before.apps) {
+            new.follow(old.as_ref());
+        }
+        for o in &mut self.outputs {
+            let same = |b: &&Output| b.name == o.name && b.format == o.format;
+            if let Some(b) = before.outputs.iter().find(same) {
+                o.earlier = b.files_so_far();
+            }
+        }
+    }
+    /// Shifts the mesh in the files, which begin anew if there are some already.
+    pub fn place_outputs(&mut self, at: [f64; 3]) {
+        self.output_position = at;
+        for o in self
+            .outputs
+            .iter_mut()
+            .filter(|o| o.format == Format::Exodus)
+        {
+            o.earlier = o.files_so_far();
+            o.position = at;
+            o.file = None;
+        }
+        let _ = self.family(|f, p| {
+            f.parent_moved(p);
+            Ok(())
+        });
+    }
+    /// The next output of the variables goes to a new file.
+    pub(crate) fn mesh_changed(&mut self) -> Result<()> {
+        for o in &mut self.outputs {
+            if o.sample.is_some() {
+                return Err(Error::not_ported(format!(
+                    "Outputs/{}: values on another mesh are not ported yet for meshes that change",
+                    o.name
+                )));
+            }
+            if o.format == Format::Exodus && o.sequence.is_none() {
+                o.earlier = o.files_so_far();
+                o.file = None;
+            }
+        }
+        Ok(())
+    }
+    /// Writes whatever the schedule is.
+    pub fn output_now(&mut self) -> Result<()> {
+        self.output(Exec::FORCED)
     }
 }
 
@@ -306,7 +513,7 @@ impl Output {
             ))
         };
         if let &[e, t] = s.reals(&format!("{key}/last"))? {
-            self.last = Some((Exec(e as u8), t));
+            self.last = Some((Exec(e as u16), t));
         }
         self.load_tables(s)?;
         let times = s.reals(&format!("{key}/vectors"))?.iter().copied();
@@ -361,20 +568,42 @@ impl Output {
 impl Problem {
     /// Writes to the outputs scheduled on `flag`.
     pub(crate) fn output(&mut self, flag: Exec) -> Result<()> {
+        if crate::muted() {
+            self.force_output = false;
+            return Ok(());
+        }
         let mut outs = std::mem::take(&mut self.outputs);
         let mut result = Ok(());
         // checkpoints come last, since they hold the state of the other outputs
         let mut checkpoints = Vec::new();
+        let flag = match std::mem::take(&mut self.force_output) {
+            true => Exec::FORCED,
+            false => flag,
+        };
+        let forced = flag == Exec::FORCED;
+        self.tell_values(flag);
+        let asked = flag == Exec::TIMESTEP_END && self.follow_requests();
+        if asked && !outs.iter().any(|o| o.format == Format::Checkpoint) {
+            self.say("No checkpoint is written: the input has no checkpoint output.");
+        }
         for (k, o) in outs.iter_mut().enumerate() {
+            if asked && o.format == Format::Checkpoint {
+                checkpoints.push(k);
+                continue;
+            }
+            if self.quiet[usize::from(o.is_console())] && !forced {
+                continue;
+            }
             let due = flag == Exec::FINAL
                 || o.due(self.fields.t, self.fields.step)
                 || o.keep.as_ref().is_some_and(Keep::is_time);
             // a final output at a time already written would repeat it
-            let again = o.last.is_some_and(|(_, t)| t == self.fields.t) && flag == Exec::FINAL;
+            let again =
+                o.last.is_some_and(|(_, t)| t == self.fields.t) && (flag == Exec::FINAL || forced);
             if again && result.is_ok() {
                 result = o.link_final();
             }
-            if o.on.has(flag) && due && !again && result.is_ok() {
+            if (o.on.has(flag) || forced) && due && !again && result.is_ok() {
                 o.last = Some((flag, self.fields.t));
                 result = match o.format {
                     Format::Exodus => self.write_exodus(o),
@@ -387,6 +616,7 @@ impl Problem {
                         Ok(())
                     }
                     Format::Json => self.write_json(o),
+                    Format::Dofs => self.write_dofs(o),
                     Format::Checkpoint => {
                         checkpoints.push(k);
                         Ok(())
@@ -460,6 +690,66 @@ impl Problem {
     }
 
     /// Follows `JSONOutput::outputReporters`.
+    /// `DOFMapOutput`: a file for every output.
+    fn write_dofs(&self, o: &mut Output) -> Result<()> {
+        let (mesh, map) = (self.asm.mesh(), self.asm.dofs());
+        let mut blocks = mesh.subdomain.clone();
+        blocks.sort_unstable();
+        blocks.dedup();
+        let mut vars = Vec::new();
+        let mut own = Vec::new();
+        for (v, spec) in map.vars.iter().enumerate() {
+            let mut subdomains = Vec::new();
+            for &b in &blocks {
+                let kernels: Vec<String> = (self.physics.kernels.iter())
+                    .filter(|k| k.var == v && k.ids.contains(&b))
+                    .map(|k| {
+                        let class = self.physics.classes.get(&k.name).copied();
+                        let (name, class) = (json!(k.name), json!(class.unwrap_or_default()));
+                        format!("{{\"name\": {name}, \"type\": {class}}}")
+                    })
+                    .collect();
+                own.clear();
+                for e in (0..mesh.n_elems()).filter(|&e| mesh.subdomain[e] == b) {
+                    map.elem_dofs(mesh, v, e, &mut own);
+                }
+                own.sort_unstable();
+                own.dedup();
+                let dofs: Vec<String> = own.iter().map(u32::to_string).collect();
+                subdomains.push(format!(
+                    "{{\"id\": {b}, \"kernels\": [{}], \"dofs\": [{}]}}",
+                    kernels.join(", "),
+                    dofs.join(", ")
+                ));
+            }
+            vars.push(format!(
+                "{{\"name\": {}, \"subdomains\": [{}]}}",
+                json!(spec.name),
+                subdomains.join(", ")
+            ));
+        }
+        let text = format!(
+            "{{\"ndof\": {}, \"demangled\": true, \"vars\": [{}]}}",
+            map.n_dofs,
+            vars.join(", ")
+        );
+        if o.screen {
+            // the outputs are being written, so `say` does not see them
+            println!("{text}");
+        }
+        if o.to_file {
+            let n = o.dof_files;
+            o.dof_files += 1;
+            let path = match n {
+                0 => o.path(),
+                n => PathBuf::from(format!("{}_{n}.json", o.base.display())),
+            };
+            std::fs::write(&path, text + "\n\n")
+                .map_err(|e| Error::io(format!("{}: {e}", path.display())))?;
+        }
+        Ok(())
+    }
+
     fn write_json(&self, o: &mut Output) -> Result<()> {
         if o.file_per_step {
             o.json.clear();
@@ -552,7 +842,32 @@ impl Problem {
         if names.is_empty() {
             return Ok(());
         }
-        o.table.push((self.fields.t, row));
+        let own: Vec<usize> = (self.pps_of(o).iter())
+            .filter_map(|&i| names.iter().position(|n| *n == self.pps[i].name))
+            .collect();
+        let numbers = |row: &[Cell]| -> Vec<f64> {
+            let number = |&k: &usize| match row.get(k) {
+                Some(Cell::Number(x)) => *x,
+                _ => f64::NAN,
+            };
+            own.iter().map(number).collect()
+        };
+        let before = o.table.last().map(|(t, r)| (*t, numbers(r)));
+        let before = before.as_ref().map(|(t, r)| (*t, r.as_slice()));
+        let repeats = !own.is_empty() && o.repeats(self.fields.t, before, &numbers(&row));
+        match o.table.last_mut().filter(|_| repeats) {
+            // the other columns show their last value at the time
+            Some((_, old)) if old.len() == row.len() => {
+                for (k, new) in row
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(k, _)| !own.contains(k))
+                {
+                    old[k] = new;
+                }
+            }
+            _ => o.table.push((self.fields.t, row)),
+        }
         let time = o.time_column.then(|| "time".to_string());
         let head: Vec<String> = time.into_iter().chain(names).collect();
         let rows = (o.table.iter()).map(|(t, row)| {
@@ -653,8 +968,11 @@ impl Problem {
         }
         let slots = self.pps_of(o);
         if !slots.is_empty() {
-            let values = slots.iter().map(|&i| self.fields.pps[i]).collect();
-            o.rows.push((self.fields.t, values));
+            let values: Vec<f64> = slots.iter().map(|&i| self.fields.pps[i]).collect();
+            let last = o.rows.last().map(|(t, v)| (*t, v.as_slice()));
+            if !o.repeats(self.fields.t, last, &values) {
+                o.rows.push((self.fields.t, values));
+            }
             let names: Vec<&str> = slots.iter().map(|&i| self.pps[i].name.as_str()).collect();
             self.write_table("Postprocessor Values:", &names, &o.rows, o);
         }
@@ -705,7 +1023,10 @@ impl Problem {
 
     /// Opens the files of the consoles and describes the problem.
     pub(crate) fn announce(&mut self) -> Result<()> {
-        for o in self.outputs.iter_mut().filter(|o| o.to_file) {
+        if crate::muted() {
+            return Ok(());
+        }
+        for o in (self.outputs.iter_mut()).filter(|o| o.is_console() && o.to_file) {
             let file = o.path();
             let recover = self.origin.as_ref().is_some_and(|o| o.recover);
             let new = std::fs::OpenOptions::new()
@@ -721,13 +1042,37 @@ impl Problem {
         Ok(())
     }
 
-    /// Sizes of the mesh and of the systems, in the layout of MOOSE.
+    /// Tells the sizes after a change of the mesh, where that is wanted (`Console::meshChanged`).
+    pub(crate) fn tell_sizes(&self) {
+        if self.outputs.iter().any(|o| o.is_console() && o.mesh_info) {
+            self.say(self.sizes());
+        }
+    }
+
+    /// What runs, and its sizes, in the layout of MOOSE.
     pub fn summary(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        let mut s = format!("Framework Information:\n  moose-rs {version}\n\n");
+        s += &self.sizes();
+        if !self.execution.is_empty() {
+            s += "\nExecution Information:\n";
+            for (name, value) in &self.execution {
+                s += &format!("  {:<25}{value}\n", format!("{name}:"));
+            }
+        }
+        for o in &self.outputs {
+            if let Some(k) = &o.keep {
+                s += "\n";
+                s += &o.describe(k);
+            }
+        }
+        s
+    }
+
+    /// Sizes of the mesh and of the systems.
+    fn sizes(&self) -> String {
         let mesh = self.asm.mesh();
-        let mut s = format!(
-            "Framework Information:\n  moose-rs {}\n\nMesh:\n",
-            env!("CARGO_PKG_VERSION")
-        );
+        let mut s = String::from("Mesh:\n");
         let mut line = |name: &str, n: usize| s += &format!("  {:<25}{n}\n", format!("{name}:"));
         line("Mesh Dimension", mesh.dim);
         line("Nodes", mesh.n_nodes());
@@ -739,12 +1084,6 @@ impl Problem {
         ] {
             if map.n_dofs > 0 {
                 s += &format!("\n{name} System:\n  {:<25}{}\n", "Num DOFs:", map.n_dofs);
-            }
-        }
-        for o in &self.outputs {
-            if let Some(k) = &o.keep {
-                s += "\n";
-                s += &o.describe(k);
             }
         }
         s
@@ -928,8 +1267,17 @@ impl Problem {
                 );
             }
         }
+        let mut time = self.fields.t + self.time_offset;
+        // MOOSE goes on to the next step only when it writes a field
+        if f.nodal.is_empty() && f.elem.is_empty() {
+            if let Some(t) = f.start {
+                time = t;
+                f.writer.rewind(0);
+            }
+            f.start = Some(time);
+        }
         f.writer.append(
-            self.fields.t,
+            time,
             nodal.iter().map(|v| &v[..]),
             elem.iter().map(|v| &v[..]),
             &global,
@@ -1012,6 +1360,7 @@ impl Problem {
             elem,
             blocks,
             truth,
+            start: None,
         })
     }
 }

@@ -7,10 +7,11 @@
 use crate::generators::{self, assign, by_normal, choosing, external, filter, on_boundaries};
 use crate::{
     Reader, curved, diagnostics, extruding, graph, joining, metadata, numbering, quadrilateral,
-    radiation, reshaping, spline, splitting, surfaces,
+    radiation, refining, reshaping, spline, splitting, surfaces,
 };
 use mrs_assembly::Coord;
 use mrs_core::{Error, Result};
+use mrs_exec::Frame;
 use mrs_hit::Node;
 use mrs_mesh::{self as modify, Box3, ElemType, Mesh};
 use mrs_params::{InputParameters, Ty, unknown_object};
@@ -75,6 +76,14 @@ fn common() -> InputParameters {
             true,
             "If allow_renumbering=false, node and element numbers are kept fixed until deletion",
         )
+        .opt("length_unit", Ty::Str, "How much distance one mesh length unit represents, e.g. 1 cm, 1 nm, 1 ft, 5inches")
+        .opt("alpha_rotation", Ty::Real, "The number of degrees that the domain should be alpha-rotated using the Euler angle ZXZ convention from https://en.wikipedia.org/wiki/Euler_angles#Rotation_matrix in order to align with a canonical physical space of your choosing.")
+        .range("alpha_rotation", "-180<alpha_rotation<=180")
+        .opt("beta_rotation", Ty::Real, "The number of degrees that the domain should be beta-rotated using the Euler angle ZXZ convention from https://en.wikipedia.org/wiki/Euler_angles#Rotation_matrix in order to align with a canonical physical space of your choosing.")
+        .range("beta_rotation", "-180<beta_rotation<=180")
+        .opt("gamma_rotation", Ty::Real, "The number of degrees that the domain should be gamma-rotated using the Euler angle ZXZ convention from https://en.wikipedia.org/wiki/Euler_angles#Rotation_matrix in order to align with a canonical physical space of your choosing.")
+        .range("gamma_rotation", "-180<gamma_rotation<=180")
+        .opt("up_direction", Ty::Enum("X=0 Y=1 Z=2"), "Specify what axis corresponds to the up direction in physical space (the opposite of the gravity vector if you will). If this parameter is provided, we will perform a single 90 degree rotation of the domain--if the provided axis is 'x' or 'z', we will not rotate if the axis is 'y'--such that a point which was on the provided axis will now lie on the y-axis, e.g. the y-axis is our canonical up direction. If you want finer grained control than this, please use the 'alpha_rotation', 'beta_rotation', and 'gamma_rotation' parameters.")
         .def("patch_size", Ty::Uint, 40, "The number of nodes to consider in the NearestNode neighborhood.")
         .def(
             "patch_update_strategy",
@@ -104,8 +113,6 @@ fn common() -> InputParameters {
             "add_subdomain_names",
             "add_sideset_ids",
             "add_nodeset_ids",
-            "length_unit",
-            "alpha_rotation",
             "use_split",
             "split_file",
             "add_sideset_names",
@@ -400,6 +407,7 @@ pub(crate) fn schema(class: &str) -> Option<InputParameters> {
             .or_else(|| quadrilateral::schema(class))
             .or_else(|| numbering::schema(class))
             .or_else(|| splitting::schema(class))
+            .or_else(|| refining::schema(class))
             .or_else(|| surfaces::schema(class))
             .or_else(|| curved::schema(class))
             .or_else(|| (class == diagnostics::CLASS).then(diagnostics::schema))
@@ -436,7 +444,7 @@ fn read(r: &Reader, node: &Node, class: &str, path: &str) -> Result<InputParamet
 }
 
 /// Builds the mesh and its coordinate system.
-pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
+pub(crate) fn build(r: &Reader) -> Result<(Mesh, Frame)> {
     let Some(block) = r.root.find("Mesh") else {
         return Err(Error::input(
             "No mesh file was supplied and no generation block was provided",
@@ -508,11 +516,33 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         m = modify::second_order(&m);
         m.node_sets_from_side_sets();
     }
-    for _ in 0..levels {
+    m.keeps_numbers = !p.bool("allow_renumbering")?;
+    let adaptive = ["Adaptivity", "Executioner/Adaptivity"];
+    let mixed = levels > 0 && !m.hanging.is_empty();
+    if mixed || adaptive.iter().any(|b| r.root.find(b).is_some()) {
+        // the elements can also be merged back to those before the refinement
+        let mut forest = refining::levels_of(r, &m)?;
+        for _ in 0..levels {
+            let marks = vec![mrs_mesh::Mark::Refine; m.n_elems()];
+            let shape = |t, i, x| mrs_fe::geometric(t, i, x).0;
+            let new = forest.adapt(&marks, &shape);
+            if let Some(c) = new.map_err(|e| e.at(p.loc_of("uniform_refine")))? {
+                m = c.mesh;
+            }
+        }
+        *r.forest.borrow_mut() = Some(forest);
+    } else {
+        r.forest.take();
+    }
+    let left = if r.forest.borrow().is_some() {
+        0
+    } else {
+        levels
+    };
+    for _ in 0..left {
         m = modify::refine(&m, |t, i, x| mrs_fe::geometric(t, i, x).0)
             .map_err(|e| e.at(p.loc_of("uniform_refine")))?;
     }
-    m.keeps_numbers = !p.bool("allow_renumbering")?;
     let mut named = std::collections::BTreeMap::new();
     for (id, n) in m.block_names.iter().filter(|(_, n)| !n.is_empty()) {
         if let Some(other) = named.insert(n, id) {
@@ -521,6 +551,75 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
             )));
         }
     }
+    let frame = frame_of(&p, &m)?;
+    Ok((m, frame))
+}
+
+/// The mesh of an application, which may be that of its parent.
+pub(crate) fn for_app(
+    r: &Reader,
+    child: Option<&crate::multiapps::Child>,
+) -> Result<(Mesh, Frame)> {
+    if let Some(c) = child
+        && let Some(m) = &c.mesh
+    {
+        let mut shared = Mesh::clone(m);
+        let mut frame = match r.root.find("Mesh") {
+            // the mesh brings its coordinate system, unless the input names another one
+            Some(b) if b.str("coord_type").is_none() => c.frame,
+            Some(b) => {
+                let class = b.str("type").unwrap_or_else(|| "MeshGeneratorMesh".into());
+                frame_of(&read(r, b, &class, "Mesh")?, &shared)?
+            }
+            None => c.frame,
+        };
+        shift(&mut shared, &mut frame, c.shift)?;
+        return Ok((shared, frame));
+    }
+    let (mut mesh, mut frame) = build(r)?;
+    if let Some(f) = r.forest.borrow_mut().as_mut()
+        && let Some(by) = child.and_then(|c| c.shift)
+    {
+        frame.clone().place(f.nodes_mut(), by)?;
+    }
+    shift(&mut mesh, &mut frame, child.and_then(|c| c.shift))?;
+    Ok((mesh, frame))
+}
+
+fn shift(m: &mut Mesh, frame: &mut Frame, by: Option<[f64; 3]>) -> Result<()> {
+    by.map_or(Ok(()), |by| frame.place(&mut m.nodes, by))
+}
+
+/// `MooseAppCoordTransform`
+fn frame_of(p: &InputParameters, m: &Mesh) -> Result<Frame> {
+    let mut f = Frame::new(coordinates(p, m)?);
+    let angles = ["alpha_rotation", "beta_rotation", "gamma_rotation"];
+    if angles.iter().any(|a| p.is_set(a)) {
+        if p.is_set("up_direction") {
+            return Err(Error::input(
+                "Cannot simultaneously set rotation angles as well as an up direction",
+            ));
+        }
+        let mut of = [0.0; 3];
+        for (x, a) in of.iter_mut().zip(angles) {
+            *x = p.opt_real(a)?.unwrap_or(0.0);
+        }
+        f.rotate(of)?;
+    } else if p.is_set("up_direction") {
+        f.set_up(match &*p.option("up_direction")? {
+            "X" => 0,
+            "Y" => 1,
+            _ => 2,
+        })?;
+    }
+    if p.is_set("length_unit") {
+        let scale = mrs_hit::length(&p.str("length_unit")?);
+        f.set_scale(scale.map_err(|e| p.err("length_unit", e))?);
+    }
+    Ok(f)
+}
+
+fn coordinates(p: &InputParameters, m: &Mesh) -> Result<Coord> {
     let types = p.option("coord_type")?;
     let mut types: Vec<&str> = types.split_whitespace().collect();
     types.dedup();
@@ -542,7 +641,7 @@ pub(crate) fn build(r: &Reader) -> Result<(Mesh, Coord)> {
         ))
         .at(p.loc_of("coord_type")));
     }
-    Ok((m, coord))
+    Ok(coord)
 }
 
 fn elem_type(p: &InputParameters, dim: usize) -> Result<ElemType> {
@@ -593,10 +692,10 @@ fn box_mesh(p: &InputParameters) -> Result<Mesh> {
 
 pub(crate) fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
     let name = p.str("file")?;
-    let path = r.dir.join(&name);
+    let path = p.file("file", &r.dir, &name);
     if name.ends_with("-mesh.cpa.gz") || path.file_name().is_some_and(|n| n == "LATEST") {
         let base = name.strip_suffix("-mesh.cpa.gz").unwrap_or(&name);
-        return mrs_exec::resolve(&r.dir.join(base), "mesh")
+        return mrs_exec::resolve(&p.file("file", &r.dir, base), "mesh")
             .and_then(|b| mrs_exec::read_mesh(&b))
             .map_err(|e| e.at(p.loc_of("file")));
     }
@@ -612,7 +711,7 @@ pub(crate) fn read_file(r: &Reader, p: &InputParameters) -> Result<Mesh> {
         ))
         .at(p.loc_of("file")));
     }
-    let (x, mut m) = mrs_io::Exodus::read(&r.dir.join(&name))
+    let (x, mut m) = mrs_io::Exodus::read(&path)
         .and_then(|x| x.to_mesh().map(|m| (x, m)))
         .map_err(|e| e.at(p.loc_of("file")))?;
     let param = "exodus_extra_element_integers";
@@ -842,6 +941,7 @@ fn renamed(
 }
 
 fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
+    refining::check(p, &inputs)?;
     if generators::CLASSES.contains(&p.class.as_str()) {
         return generators::run(r, p, inputs);
     }
@@ -871,6 +971,9 @@ fn run(r: &Reader, p: &InputParameters, inputs: Vec<Mesh>) -> Result<Mesh> {
     if p.class == diagnostics::CLASS {
         diagnostics::run(r, p, &m)?;
         return Ok(m);
+    }
+    if refining::CLASSES.contains(&p.class.as_str()) {
+        return refining::run(r, p, m);
     }
     if splitting::CLASSES.contains(&p.class.as_str()) {
         return splitting::run(r, p, &m);
@@ -1174,7 +1277,7 @@ fn cartesian(p: &InputParameters) -> Result<Mesh> {
         let mut start = 0.0;
         for (j, (&l, &n)) in len.iter().zip(&n).enumerate() {
             for q in 1..=n {
-                ticks[k].push(start + l * q as f64 / n as f64);
+                ticks[k].push(start + l / n as f64 * q as f64);
                 interval[k].push(j);
             }
             start += l;

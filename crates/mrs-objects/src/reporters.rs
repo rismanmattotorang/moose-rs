@@ -111,7 +111,7 @@ fn vector(kind: &str) -> String {
 }
 
 /// A point as MOOSE writes it.
-fn point(x: &[f64]) -> Value {
+pub(crate) fn point(x: &[f64]) -> Value {
     json!({"x": x[0], "y": x[1], "z": x[2]})
 }
 

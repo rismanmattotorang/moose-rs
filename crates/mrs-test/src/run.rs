@@ -718,7 +718,8 @@ fn judge(c: &Case, dir: &Path, code: i32, text: &str) -> std::result::Result<Rep
             };
             let o = ExoOptions {
                 tol,
-                map: c.flag("map", true) && !c.flag("partial", false),
+                map: c.flag("map", true),
+                partial: c.flag("partial", false),
                 last,
                 commands,
             };

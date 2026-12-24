@@ -75,15 +75,18 @@ impl Problem {
                 own(Parts::TIME, &mut r)?;
                 self.add_lumped(&mut r, None, false);
                 self.scale_rows(&mut r, None);
+                self.hangs[0].residual(&mut r, false);
             }
             Tagged::Static => {
                 own(Parts::STATIC, &mut r)?;
                 self.tie(&mut r, None, false)?;
                 self.scale_rows(&mut r, None);
+                self.hangs[0].residual(&mut r, false);
             }
             Tagged::Vector(k) => {
                 self.gather(k, &mut r)?;
                 self.scale_rows(&mut r, None);
+                self.hangs[0].residual(&mut r, false);
                 self.replace_rows(k, &mut r);
             }
             Tagged::Matrix(_) => {}
@@ -126,6 +129,7 @@ impl Problem {
         if scaled {
             self.scale_rows(&mut r, Some(&mut j));
         }
+        self.hangs[0].matrix(&mut j, false)?;
         (self.asm).tagged_nodal_bcs(&self.physics, &st, pick, &mut r, Some(&mut j));
         Ok((0..r.len())
             .map(|i| j.find(i, i).map_or(0.0, |e| j.val[e]))

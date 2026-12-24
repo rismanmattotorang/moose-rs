@@ -35,6 +35,7 @@ pub enum Scheme {
     Explicit(Explicit),
 }
 
+#[derive(Clone)]
 pub struct Transient {
     pub scheme: Scheme,
     pub stepper: Stepper,
@@ -54,10 +55,163 @@ pub struct Transient {
     pub sync_times: Vec<f64>,
     /// Criterion that detects a steady state, and the time after which it is asked.
     pub steady_state: Option<(usize, f64)>,
+    /// The criterion itself, which a parent problem may ask.
+    pub steady_criterion: Option<usize>,
+    /// The steps are as large as the sub-applications accept.
+    pub by_apps: bool,
+}
+
+/// State of the time loop, which a parent problem may drive step by step.
+#[derive(Clone, Default)]
+pub(crate) struct Walk {
+    pub transient: bool,
+    recovering: bool,
+    restarting: bool,
+    stepper: Option<Stepper>,
+    end: f64,
+    /// Residual without time derivatives at the end of the last step (Crank-Nicolson).
+    pub(crate) old: Option<Vec<f64>>,
+    sync: Vec<f64>,
+    /// Present time, and the time at the beginning of the step.
+    pub time: f64,
+    time_old: f64,
+    pub dt: f64,
+    dt_old: f64,
+    /// Size the rule asked for.
+    pub asked: f64,
+    at_sync: bool,
+    pub converged: bool,
+    /// What the rule for the step size knows of it, which a restored state does not change.
+    accepted: bool,
+    steady: bool,
+    /// Time that a step must not pass, for sub-applications with smaller steps.
+    pub target: Option<f64>,
+}
+
+/// State of a problem between two steps, for repeating them.
+pub struct Backup {
+    fields: crate::Fields,
+    walk: Walk,
+    clock: Clock,
+    its: (usize, usize),
+    end_run: bool,
+    outputs: Vec<crate::output::Written>,
+    #[cfg(feature = "petsc")]
+    update: Vec<f64>,
+    apps: Option<Box<dyn std::any::Any>>,
 }
 
 impl Problem {
+    pub fn backup(&self) -> Backup {
+        Backup {
+            fields: self.fields.clone(),
+            walk: self.walk.clone(),
+            clock: self.clock.clone(),
+            its: (self.nonlinear_its, self.linear_its),
+            end_run: self.end_run,
+            outputs: self.outputs.iter().map(crate::Output::written).collect(),
+            #[cfg(feature = "petsc")]
+            update: self.update.clone(),
+            apps: self.apps.as_ref().map(|a| a.snapshot()),
+        }
+    }
+
+    pub fn restore(&mut self, b: &Backup) {
+        self.fields.clone_from(&b.fields);
+        let accepted = self.walk.accepted;
+        self.walk.clone_from(&b.walk);
+        self.walk.accepted = accepted;
+        self.clock.clone_from(&b.clock);
+        (self.nonlinear_its, self.linear_its) = b.its;
+        self.end_run = b.end_run;
+        for (o, w) in self.outputs.iter_mut().zip(&b.outputs) {
+            o.take_back(w);
+        }
+        #[cfg(feature = "petsc")]
+        self.update.clone_from(&b.update);
+        if let (Some(a), Some(b)) = (&mut self.apps, &b.apps) {
+            a.revert(&**b);
+        }
+    }
+
+    /// State of the time loop for a checkpoint. A parent may ask in the middle of a step.
+    pub(crate) fn present(&self) -> Clock {
+        let w = &self.walk;
+        if self.name.is_empty() || !w.transient {
+            return self.clock.clone();
+        }
+        let mut stepper = Vec::new();
+        if let Some(s) = &w.stepper {
+            s.memory(&mut stepper);
+        }
+        Clock {
+            start: self.clock.start,
+            time: w.time,
+            time_old: w.time_old,
+            dt: w.dt,
+            dt_old: w.dt_old,
+            asked: w.asked,
+            at_sync: w.at_sync,
+            steady: w.steady,
+            stepper,
+        }
+    }
+
+    /// Time that the steps have reached, and the one where they end.
+    pub fn time(&self) -> f64 {
+        self.walk.time
+    }
+    pub fn end_time(&self) -> f64 {
+        self.walk.end
+    }
+    pub fn step_size(&self) -> f64 {
+        self.walk.dt
+    }
+    /// The last solve converged.
+    pub fn converged(&self) -> bool {
+        self.walk.converged
+    }
+    /// No step goes beyond this time.
+    pub fn set_target(&mut self, time: f64) {
+        self.walk.target = Some(time);
+    }
+    /// The criterion of the time loop says that the solution stopped changing.
+    pub fn rests(&mut self, x: &Transient) -> Result<bool> {
+        match x.steady_criterion {
+            Some(k) => self.is_steady(k),
+            None => Ok(false),
+        }
+    }
+    /// Takes back the applications below this one.
+    pub fn restore_family(&mut self) -> Result<()> {
+        for flag in crate::STEP_FLAGS {
+            self.family(|f, p| f.restore(flag, false, p))?;
+        }
+        Ok(())
+    }
+    /// Ends the step of the applications below this one.
+    pub fn finish_family(&mut self) -> Result<()> {
+        for flag in [Exec::TIMESTEP_BEGIN, Exec::TIMESTEP_END] {
+            self.family(|f, _| f.finish(flag, true))?;
+        }
+        Ok(())
+    }
+    /// `MultiApp::finalize`
+    pub fn finalize(&mut self) -> Result<()> {
+        self.execute(Exec::FINAL)?;
+        self.output(Exec::FINAL)
+    }
+
     pub fn run(&mut self, ex: &Executioner) -> Result<()> {
+        self.init(ex)?;
+        match self.solve_all(ex)? {
+            true => Ok(()),
+            false => Err(Error::solve("Aborting as solve did not converge")),
+        }
+    }
+
+    /// Initial conditions and all that has to happen once (`Executioner::init`).
+    pub fn init(&mut self, ex: &Executioner) -> Result<()> {
         self.announce()?;
         // the value a postprocessor has before it first runs
         let start: Vec<f64> = (self.pps.iter())
@@ -91,6 +245,19 @@ impl Problem {
             .collect();
         (self.end_run, self.fail_step) = (false, false);
         self.fields.failures = 0;
+        self.walk = Walk {
+            converged: true,
+            accepted: true,
+            ..Walk::default()
+        };
+        match ex {
+            Executioner::Steady(s) => self.init_steady(s),
+            Executioner::Transient(t) => self.init_transient(t),
+        }
+    }
+
+    /// `Executioner::execute`; false if a solve did not converge.
+    pub fn solve_all(&mut self, ex: &Executioner) -> Result<bool> {
         match ex {
             Executioner::Steady(s) => self.steady(s),
             Executioner::Transient(t) => self.transient(t),
@@ -102,22 +269,27 @@ impl Problem {
     fn start(&mut self, saved: Option<&Saved>) -> Result<()> {
         self.fields.history = self.asm.history(&self.physics);
         if let Some(s) = saved {
+            self.family(|f, _| f.load(&s.state, s.recover))?;
             self.load_variables(s)?;
             if s.recover {
                 self.load_time(s)?;
                 self.load_properties(s)?;
+            } else {
+                self.load_steps(s)?;
             }
             self.load_objects(s)?;
             for o in self.outputs.iter_mut().filter(|o| !s.recover && o.append) {
                 o.load_tables(&s.state)?;
             }
             if s.recover {
-                return Ok(());
+                return self.family(|f, p| f.setup(p));
             }
         } else {
             self.load_given();
         }
+        self.set_hangs()?;
         self.apply_ics()?;
+        self.adapt_initially()?;
         if self.fields.history.is_some() {
             let set = |f: &mut crate::Fields, on| {
                 if let Some(h) = &mut f.history {
@@ -133,6 +305,11 @@ impl Problem {
                 self.load_properties(s)?;
             }
         }
+        self.family(|f, p| f.setup(p))?;
+        if !self.run_apps(Exec::INITIAL)? {
+            return Err(Error::solve("failed to converge initial MultiApp"));
+        }
+        self.family(|f, _| f.backup(Exec::INITIAL))?;
         self.execute(Exec::INITIAL)?;
         self.fields.pps_initial = self.fields.pps.clone();
         self.steered(|s, p| s.steer(Exec::INITIAL, p))?;
@@ -147,12 +324,15 @@ impl Problem {
         Ok(())
     }
 
+    /// What follows the last step.
     fn finish(&mut self) -> Result<()> {
-        self.execute(Exec::FINAL)?;
-        self.output(Exec::FINAL)
+        if !self.run_apps(Exec::FINAL)? {
+            self.say("A sub-application failed at the end of the run");
+        }
+        self.family(|f, _| f.finalize())
     }
 
-    fn steady(&mut self, s: &Steady) -> Result<()> {
+    fn init_steady(&mut self, s: &Steady) -> Result<()> {
         if let Some(k) = self.physics.kernels.iter().find(|k| k.time) {
             return Err(Error::input(format!(
                 "Vector tag 'TIME' does not exist: '{}' is a time kernel in a steady state simulation",
@@ -174,39 +354,55 @@ impl Problem {
         }
         let saved = self.saved()?;
         if saved.as_ref().is_some_and(|s| s.recover) {
-            self.say("\nCannot recover steady-state solves of type: Steady!\nExiting...\n");
+            self.walk.recovering = true;
             return Ok(());
         }
         self.fields.t = s.time;
-        self.start(saved.as_ref())?;
+        self.start(saved.as_ref())
+    }
+
+    fn steady(&mut self, s: &Steady) -> Result<bool> {
+        if self.walk.recovering {
+            self.say("\nCannot recover steady-state solves of type: Steady!\nExiting...\n");
+            return Ok(true);
+        }
+        self.fields.step = 0;
         self.fields.t = 0.0;
         self.output(Exec::INITIAL)?;
         self.fields.t = s.time;
-        self.fields.step = 1;
+        self.advance();
         self.fields.keep_past();
-        self.execute(Exec::TIMESTEP_BEGIN)?;
-        self.fields.t = 1.0;
-        self.output(Exec::TIMESTEP_BEGIN)?;
-        self.steered(|s, p| s.activate(p))?;
-        self.fields.t = s.time;
-        let sys = System::new([0.0; 3]);
-        if !self.newton(&sys)? {
-            self.say(" Solve Did NOT Converge!");
-            return Err(Error::solve("Aborting as solve did not converge"));
+        // one more solve after every change of the mesh
+        let steps = self.adaptivity.as_ref().map_or(0, |a| a.steps);
+        for k in 1..=steps + 1 {
+            self.fields.step = k;
+            self.fail_step = false;
+            let system = |_: &Self| System::new([0.0; 3]);
+            let mut solve = |p: &mut Self| p.newton(&System::new([0.0; 3]));
+            self.walk.converged = self.coupled(&system, &mut solve, Some(k as f64))?;
+            let converged = self.walk.converged;
+            self.tell_watch(|| crate::Event::Solved { converged });
+            if !self.walk.converged {
+                self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
+                break;
+            }
+            self.compute_indicators()?;
+            self.compute_markers()?;
+            self.fields.t = k as f64;
+            self.output(Exec::TIMESTEP_END)?;
+            self.fields.t = s.time;
+            if k <= steps {
+                self.adapt_mesh()?;
+            }
+            // upstream has advanced its counter past the last step by now
+            self.fields.step = k + 1;
         }
-        self.say(" Solve Converged!");
-        self.execute(Exec::TIMESTEP_END)?;
-        if self.fail_step {
-            return Err(Error::solve("Aborting as solve did not converge"));
-        }
-        self.fields.t = 1.0;
-        self.output(Exec::TIMESTEP_END)?;
-        self.fields.t = s.time;
-        // upstream has advanced its counter past the only step by now
-        self.fields.step = 2;
+        self.finish()?;
         self.execute(Exec::FINAL)?;
-        self.fields.t = 2.0;
-        self.output(Exec::FINAL)
+        self.fields.t = (steps + 2) as f64;
+        self.output(Exec::FINAL)?;
+        self.fields.t = s.time;
+        Ok(self.walk.converged)
     }
 
     /// Weights of the time derivative for a step of size `dt` after one of size `dt_old`.
@@ -233,7 +429,8 @@ impl Problem {
         Ok(r)
     }
 
-    fn transient(&mut self, x: &Transient) -> Result<()> {
+    /// Prepares the time loop (`TransientBase::init`).
+    fn init_transient(&mut self, x: &Transient) -> Result<()> {
         let saved = self.saved()?;
         let recover = saved.as_ref().is_some_and(|s| s.recover);
         let start = match &saved {
@@ -247,195 +444,337 @@ impl Problem {
         if x.interrupted {
             end = stepper.half(start, end);
         }
+        self.walk.transient = true;
+        self.walk.recovering = recover;
+        self.walk.restarting = saved.is_some() && !recover;
+        self.walk.time = start;
         self.start(saved.as_ref())?;
         if let Some(s) = &saved {
             let from = (!s.recover).then(|| s.time()).transpose()?;
             stepper.recall(s.state.reals("stepper")?, from, x.tolerance)?;
         }
-        if !recover {
+        self.walk.stepper = Some(stepper);
+        self.walk.end = end;
+        self.walk.sync.clone_from(&x.sync_times);
+        Ok(())
+    }
+
+    /// `TransientBase::preExecute`
+    pub fn begin_steps(&mut self, x: &Transient) -> Result<()> {
+        if !self.walk.recovering {
+            if !self.walk.restarting {
+                self.walk.time = x.start;
+            }
+            let start = self.walk.time;
+            self.walk.time_old = start;
+            self.fields.step = 0;
+            self.fields.t = start;
             self.clock = Clock {
                 start,
                 time: start,
+                time_old: start,
                 ..Clock::default()
             };
             self.output(Exec::INITIAL)?;
         }
-        drop(saved);
-        let mut old = match x.scheme {
-            Scheme::CrankNicolson => Some(self.static_residual()?),
-            _ => None,
+        if x.scheme == Scheme::CrankNicolson {
+            self.walk.old = Some(self.static_residual()?);
+        }
+        let (c, w) = (&self.clock, &mut self.walk);
+        w.sync.retain(|&s| s > c.time + x.tolerance);
+        (w.time, w.time_old) = (c.time, c.time_old);
+        (w.dt, w.dt_old) = (c.dt, c.dt_old);
+        (w.asked, w.at_sync, w.steady) = (c.asked, c.at_sync, c.steady);
+        Ok(())
+    }
+
+    /// `TransientBase::keepGoing`
+    fn keep_going(&mut self, x: &Transient) -> bool {
+        let w = &self.walk;
+        if w.converged {
+            let done = self.fields.step >= x.num_steps
+                || w.time >= w.end
+                || (w.time - w.end).abs() <= x.tolerance;
+            return !(done || w.steady || self.end_run);
+        }
+        if x.abort_on_solve_fail {
+            self.say("Aborting as solve did not converge and input selected to abort");
+            return false;
+        }
+        if !x.error_on_dtmin && w.dt <= x.dtmin {
+            self.say("Aborting as timestep already at or below dtmin");
+            return false;
+        }
+        !self.end_run
+    }
+
+    /// Begins the next step, or goes back to the start of the failed one
+    /// (`TransientBase::incrementStepOrReject`).
+    pub fn next_step(&mut self) -> Result<()> {
+        if !self.walk.converged {
+            for flag in crate::STEP_FLAGS {
+                self.family(|f, p| f.restore(flag, true, p))?;
+            }
+            let f = &mut self.fields;
+            f.u.clone_from(&f.u_old);
+            f.aux.clone_from(&f.aux_old);
+            f.pps.clone_from(&f.pps_old);
+            self.walk.time = self.walk.time_old;
+            return self.steered(|s, p| s.retry(p));
+        }
+        if self.fields.step != 0 {
+            self.adapt_mesh()?;
+        }
+        self.walk.time_old = self.walk.time;
+        self.fields.step += 1;
+        self.advance_state();
+        if self.fields.step == 1 {
+            return Ok(());
+        }
+        if !self.advances_apps() {
+            for flag in crate::STEP_FLAGS {
+                self.family(|f, _| f.finish(flag, false))?;
+            }
+        }
+        let time = self.walk.time;
+        for flag in crate::STEP_FLAGS {
+            self.family(|f, _| f.increment(flag, time))?;
+        }
+        Ok(())
+    }
+
+    /// Moves all values one step back (`FEProblemBase::advanceState`).
+    pub fn advance_state(&mut self) {
+        self.advance();
+        self.fields.keep_past();
+    }
+
+    fn now(&self, x: &Transient) -> Now<'_> {
+        let w = &self.walk;
+        Now {
+            ctx: self.fields.ctx(),
+            time: w.time,
+            dt: w.dt,
+            dt_old: w.dt_old,
+            asked: w.asked,
+            at_sync: w.at_sync,
+            its: (self.nonlinear_its, self.linear_its),
+            min: x.dtmin,
+            end: w.end,
+            tolerance: x.tolerance,
+        }
+    }
+
+    /// Asks the rule for the size of the next step.
+    pub fn choose_step(&mut self, x: &Transient) -> Result<f64> {
+        self.fields.t = self.walk.time;
+        let Some(mut stepper) = self.walk.stepper.take() else {
+            return Err(Error::solve("the time loop has not begun"));
         };
-        let mut sync: Vec<f64> = x
-            .sync_times
-            .iter()
-            .copied()
-            .filter(|&s| s > self.clock.time + x.tolerance)
-            .collect();
-        let c = &self.clock;
-        let (mut time, mut dt, mut dt_old) = (c.time, c.dt, c.dt_old);
-        let (mut current, mut at_sync) = (c.asked, c.at_sync);
-        let mut converged = true;
-        let mut steady = c.steady;
-        loop {
-            // keepGoing
-            if converged {
-                let done = self.fields.step >= x.num_steps
-                    || time >= end
-                    || (time - end).abs() <= x.tolerance;
-                if done || steady || self.end_run {
-                    break;
-                }
-                self.fields.step += 1;
-                self.advance();
-                self.fields.keep_past();
-            } else {
-                if x.abort_on_solve_fail {
-                    self.say("Aborting as solve did not converge and input selected to abort");
-                    break;
-                }
-                if !x.error_on_dtmin && dt <= x.dtmin {
-                    self.say("Aborting as timestep already at or below dtmin");
-                    break;
-                }
-                let f = &mut self.fields;
-                f.u.clone_from(&f.u_old);
-                f.aux.clone_from(&f.aux_old);
-                self.steered(|s, p| s.retry(p))?;
-            }
-            // step size
-            self.fields.t = time;
-            let mut now = Now {
-                ctx: self.fields.ctx(),
-                time,
-                dt,
-                dt_old,
-                asked: current,
-                at_sync,
-                its: (self.nonlinear_its, self.linear_its),
-                min: x.dtmin,
-                end,
-                tolerance: x.tolerance,
-            };
-            current = stepper.compute(&now, converged)?;
-            if current == 0.0 && self.fields.step == 1 {
-                return Err(Error::solve(
-                    "Time stepper computed zero time step size on initial which is not allowed.",
-                ));
-            }
-            now.asked = current;
-            if converged {
-                dt_old = dt;
-            }
-            dt = current.min(x.dtmax).max(x.dtmin);
-            if time + dt > end && !x.interrupted {
-                dt = end - time;
-            }
-            at_sync = false;
-            if let Some(&s) = sync.first()
-                && time + dt + x.tolerance >= s
-            {
-                dt = s - time;
-                at_sync = true;
-            }
-            dt = stepper.constrain(&now, dt)?;
-            if !(dt > 0.0) {
-                return Err(Error::solve(format!(
-                    "the time step size {dt} is not positive"
-                )));
-            }
-            self.fields.dt = dt;
-            self.fields.t_old = time;
-            self.fields.t = time + dt;
-            let step = self.fields.step;
-            self.say(format_args!(
-                "\nTime Step {step}, time = {}, dt = {dt}",
-                self.fields.t
+        let asked = stepper.compute(&self.now(x), self.walk.accepted);
+        self.walk.stepper = Some(stepper);
+        let asked = asked?;
+        if asked == 0.0 && self.fields.step <= 1 {
+            return Err(Error::solve(
+                "Time stepper computed zero time step size on initial which is not allowed.",
             ));
-            self.fail_step = false;
-            self.execute(Exec::TIMESTEP_BEGIN)?;
-            self.output(Exec::TIMESTEP_BEGIN)?;
-            self.steered(|s, p| s.activate(p))?;
+        }
+        self.walk.asked = asked;
+        Ok(asked)
+    }
+
+    /// `TransientBase::computeConstrainedDT`
+    fn limit_step(&mut self, x: &Transient) -> Result<f64> {
+        let w = &mut self.walk;
+        let mut dt = w.asked.min(x.dtmax).max(x.dtmin);
+        if w.time + dt > w.end && !x.interrupted {
+            dt = w.end - w.time;
+        }
+        w.at_sync = false;
+        if let Some(&s) = w.sync.first()
+            && w.time + dt + x.tolerance >= s
+        {
+            dt = s - w.time;
+            w.at_sync = true;
+        }
+        if let Some(mut stepper) = self.walk.stepper.take() {
+            let limited = stepper.constrain(&self.now(x), dt);
+            self.walk.stepper = Some(stepper);
+            dt = limited?;
+        }
+        let w = &mut self.walk;
+        if let Some(t) = w.target
+            && w.time + dt + x.tolerance >= t
+        {
+            dt = t - w.time;
+            w.at_sync = true;
+        }
+        let mut least = f64::MAX;
+        for flag in crate::STEP_FLAGS {
+            if let Some(mut f) = self.apps.take() {
+                let largest = f.largest_step(flag);
+                self.apps = Some(f);
+                least = least.min(largest?);
+            }
+        }
+        if x.by_apps || least < dt {
+            dt = least;
+            self.walk.at_sync = false;
+        }
+        Ok(dt)
+    }
+
+    /// Solves one step, of the given size or as the rules say (`TransientBase::takeStep`).
+    pub fn take_step(&mut self, x: &Transient, size: Option<f64>) -> Result<bool> {
+        // the size of the last step, which the limits may still look at
+        let last = self.walk.dt;
+        let dt = match size {
+            Some(dt) => dt,
+            None => self.limit_step(x)?,
+        };
+        if self.walk.converged {
+            self.walk.dt_old = last;
+        }
+        if !(dt > 0.0) {
+            return Err(Error::solve(format!(
+                "the time step size {dt} is not positive"
+            )));
+        }
+        let time = self.walk.time;
+        self.walk.time_old = time;
+        self.walk.dt = dt;
+        self.fields.dt = dt;
+        self.fields.t_old = time;
+        self.fields.t = time + dt;
+        let console = self
+            .outputs
+            .iter()
+            .find(|o| o.format == crate::Format::Console);
+        let clock = console.map_or_else(crate::TimeStyle::default, |o| o.clock);
+        self.say(format_args!(
+            "\nTime Step {}, time = {}, dt = {}",
+            self.fields.step,
+            clock.show(self.fields.t),
+            clock.show(dt)
+        ));
+        self.tell_watch(|| crate::Event::Step {
+            step: self.fields.step,
+            time: self.fields.t,
+            dt,
+        });
+        self.fail_step = false;
+        let dt_old = self.walk.dt_old;
+        let system = |p: &Self| p.system(&x.scheme, dt, dt_old, &p.walk.old);
+        let mut solve = |p: &mut Self| {
             let (sys, ok) = match &x.scheme {
-                _ if self.fail_step => (System::new([0.0; 3]), false),
-                Scheme::Stages(s) => self.stages(s, dt)?,
-                Scheme::Explicit(s) => self.explicit(s, dt)?,
-                s => {
-                    let sys = self.system(s, dt, dt_old, &old);
-                    let ok = self.newton(&sys)?;
+                Scheme::Stages(s) => p.stages(s, dt)?,
+                Scheme::Explicit(s) => p.explicit(s, dt)?,
+                _ => {
+                    let sys = system(p);
+                    let ok = p.newton(&sys)?;
                     (sys, ok)
                 }
             };
-            converged = ok;
-            if !converged {
-                self.fields.failures += 1;
-                self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
-                continue;
+            if ok {
+                p.update_dot(&sys);
+                p.update_aux_dot(&sys);
             }
-            self.say(" Solve Converged!");
-            self.update_dot(&sys);
-            self.update_aux_dot(&sys);
-            self.execute(Exec::TIMESTEP_END)?;
-            if self.fail_step {
-                converged = false;
-                self.fields.failures += 1;
-                continue;
-            }
-            let mut now = Now {
-                ctx: self.fields.ctx(),
-                time,
-                dt,
-                dt_old,
-                asked: current,
-                at_sync,
-                its: (self.nonlinear_its, self.linear_its),
-                min: x.dtmin,
-                end,
-                tolerance: x.tolerance,
-            };
-            if stepper.rejects(&now)? {
-                converged = false;
-                continue;
-            }
-            now.time = time + dt;
-            stepper.accept(&now);
-            self.remember_materials()?;
-            time += dt;
-            sync.retain(|&s| s > time + x.tolerance);
-            if old.is_some() {
-                old = Some(self.static_residual()?);
-            }
-            if let Some((k, after)) = x.steady_state
-                && time > after
-                && self.is_steady(k)?
-            {
-                self.say(format_args!(
-                    "Steady-State Solution Achieved at time: {time}"
-                ));
-                steady = true;
-            }
-            let mut memory = Vec::new();
-            stepper.memory(&mut memory);
-            self.clock = Clock {
-                start,
-                time,
-                dt,
-                dt_old,
-                asked: current,
-                at_sync,
-                steady,
-                stepper: memory,
-            };
-            self.output(Exec::TIMESTEP_END)?;
+            Ok(ok)
+        };
+        let ok = self.coupled(&system, &mut solve, None)?;
+        self.tell_watch(|| crate::Event::Solved { converged: ok });
+        self.walk.converged = ok;
+        self.walk.accepted = ok;
+        if !ok {
+            self.fields.failures += 1;
+            self.say(" Solve Did NOT Converge!\nAborting as solve did not converge");
+            self.fields.t = time;
+            return Ok(false);
         }
-        // upstream advances its counter once more
-        self.fields.step += usize::from(converged);
+        if let Some(mut stepper) = self.walk.stepper.take() {
+            let mut now = self.now(x);
+            let rejects = stepper.rejects(&now);
+            if let Ok(false) = rejects {
+                now.time = time + dt;
+                stepper.accept(&now);
+            }
+            self.walk.stepper = Some(stepper);
+            if rejects? {
+                self.walk.converged = false;
+                self.walk.accepted = false;
+                self.fields.t = time;
+                return Ok(false);
+            }
+        }
+        self.remember_materials()?;
+        (self.walk.sync).retain(|&s| s > time + dt + x.tolerance);
+        self.fields.t = time;
+        Ok(true)
+    }
+
+    /// Ends a step at the time it reached, or at the one given (`TransientBase::endStep`).
+    pub fn end_step(&mut self, x: &Transient, time: Option<f64>) -> Result<()> {
+        let end = time.unwrap_or(self.walk.time_old + self.walk.dt);
+        self.walk.time = end;
+        self.fields.t = end;
+        if !self.walk.converged {
+            return Ok(());
+        }
+        if self.walk.old.is_some() {
+            self.walk.old = Some(self.static_residual()?);
+        }
+        if let Some((k, after)) = x.steady_state
+            && end > after
+            && self.is_steady(k)?
+        {
+            self.say(format_args!(
+                "Steady-State Solution Achieved at time: {end}"
+            ));
+            self.walk.steady = true;
+        }
+        let mut memory = Vec::new();
+        if let Some(s) = &self.walk.stepper {
+            s.memory(&mut memory);
+        }
+        self.compute_indicators()?;
+        self.compute_markers()?;
+        let w = &self.walk;
+        self.clock = Clock {
+            start: self.clock.start,
+            time: end,
+            time_old: w.time_old,
+            dt: w.dt,
+            dt_old: w.dt_old,
+            asked: w.asked,
+            at_sync: w.at_sync,
+            steady: w.steady,
+            stepper: memory,
+        };
+        self.output(Exec::TIMESTEP_END)
+    }
+
+    fn transient(&mut self, x: &Transient) -> Result<bool> {
+        self.begin_steps(x)?;
+        while self.keep_going(x) {
+            self.next_step()?;
+            self.choose_step(x)?;
+            self.take_step(x, None)?;
+            self.end_step(x, None)?;
+        }
+        let converged = self.walk.converged;
+        if converged {
+            // upstream advances its counter once more
+            self.fields.step += 1;
+            if !self.advances_apps() {
+                for flag in crate::STEP_FLAGS {
+                    self.family(|f, _| f.finish(flag, true))?;
+                }
+            }
+        }
         if !x.interrupted {
             self.finish()?;
+            self.finalize()?;
         }
-        if converged {
-            Ok(())
-        } else {
-            Err(Error::solve("Aborting as solve did not converge"))
-        }
+        Ok(converged)
     }
 }

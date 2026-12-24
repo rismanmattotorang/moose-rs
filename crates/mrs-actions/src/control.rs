@@ -14,7 +14,7 @@ use crate::chain::{self, Link};
 use crate::objects::{Objects, Setting};
 use crate::{Env, Item, Reader, VarSpec};
 use mrs_core::{Error, Loc, Result};
-use mrs_exec::{Exec, Executioner, Format, Problem, Steer};
+use mrs_exec::{Exec, Executioner, Format, Problem, Rebuilt, Steer};
 use mrs_mesh::Mesh;
 use mrs_objects::{Base, Build, EXEC, Field, FunctionRef, PpRef};
 use mrs_params::{InputParameters, Ty, unknown_object};
@@ -221,6 +221,10 @@ enum Slot {
     Object(usize, usize, &'static str),
     /// `Problem/solve`
     Solve,
+    /// `enable` of a transfer
+    Transfer(usize),
+    /// `Adaptivity/enable`
+    Adaptivity,
 }
 
 /// A parameter that controls may change, under one of its names.
@@ -344,6 +348,13 @@ pub(crate) struct Start {
     pub controls: Vec<InputParameters>,
     /// Prints the values that chained controls pass on.
     pub show_chain: bool,
+    pub numerics: crate::Numerics,
+    /// Periodic boundaries.
+    pub wraps: Vec<mrs_mesh::Wrap>,
+    /// Names by which controls know `[Adaptivity]`, if there is one that is enabled or not.
+    pub adaptive: Option<(Vec<String>, bool)>,
+    /// Names of the transfers, and whether they run.
+    pub transfers: Vec<(String, bool)>,
 }
 
 /// Runs the controls of a problem.
@@ -373,7 +384,7 @@ pub(crate) fn read(
     objects.activate();
     let controls = std::mem::take(&mut start.controls);
     let mut c = Controller {
-        entries: entries(&objects),
+        entries: entries(&objects, &start),
         functions: env.functions.clone(),
         objects,
         start,
@@ -412,7 +423,7 @@ pub(crate) fn inputs(r: &Reader) -> Result<Vec<InputParameters>> {
 }
 
 /// Every controllable parameter under the name of its kind and under its tags.
-fn entries(objects: &Objects) -> Vec<Entry> {
+fn entries(objects: &Objects, start: &Start) -> Vec<Entry> {
     let mut out = Vec::new();
     for (l, list) in objects.lists().into_iter().enumerate() {
         for (k, i) in list.iter().enumerate() {
@@ -435,6 +446,32 @@ fn entries(objects: &Objects) -> Vec<Entry> {
                     });
                 }
             }
+        }
+    }
+    for tag in start.adaptive.iter().flat_map(|a| &a.0) {
+        out.push(Entry {
+            name: Name {
+                tag: tag.clone(),
+                separator: "/",
+                object: "Adaptivity".into(),
+                parameter: "enable".into(),
+            },
+            slots: vec![Slot::Adaptivity],
+            changed: false,
+        });
+    }
+    for (k, (name, _)) in start.transfers.iter().enumerate() {
+        for (tag, separator) in [("Transfer", "::"), ("Transfers", "/")] {
+            out.push(Entry {
+                name: Name {
+                    tag: tag.into(),
+                    separator,
+                    object: name.clone(),
+                    parameter: "enable".into(),
+                },
+                slots: vec![Slot::Transfer(k)],
+                changed: false,
+            });
         }
     }
     out.push(Entry {
@@ -574,6 +611,12 @@ impl Pid {
 }
 
 impl Controller {
+    /// Names of the transfers that do not run.
+    pub fn idle(&self) -> std::collections::BTreeSet<String> {
+        let off = self.start.transfers.iter().filter(|t| !t.1);
+        off.map(|t| t.0.clone()).collect()
+    }
+
     /// The constructor of a control.
     fn add(&mut self, p: InputParameters, env: &mut Env, ex: &mut Executioner) -> Result<()> {
         let flags = p.strs("execute_on");
@@ -725,7 +768,15 @@ impl Controller {
             return Ok(found);
         }
         // parameters that MOOSE lets controls change in places that are not objects here
-        let kept = ["Outputs", "Output", "TimeStepper", "Predictor", "MultiApp"];
+        let kept = [
+            "Outputs",
+            "Output",
+            "TimeStepper",
+            "Predictor",
+            "MultiApp",
+            "MultiApps",
+            "Transfers",
+        ];
         let others = [
             "apply",
             "cutback_factor",
@@ -754,6 +805,11 @@ impl Controller {
     fn look(&self, s: Slot) -> (Ty, String) {
         match s {
             Slot::Solve => (Ty::Bool, self.solve.to_string()),
+            Slot::Transfer(k) => (Ty::Bool, self.start.transfers[k].1.to_string()),
+            Slot::Adaptivity => {
+                let on = self.start.adaptive.as_ref().is_some_and(|a| a.1);
+                (Ty::Bool, on.to_string())
+            }
             Slot::Object(l, k, n) => {
                 let p = &self.objects.lists()[l][k].p;
                 let ty = p.decls().iter().find(|d| d.name == n).map(|d| d.ty);
@@ -807,6 +863,11 @@ impl Controller {
                     indent + 2,
                 ),
                 (_, Slot::Solve) => ("Problem/solve".into(), indent + 2),
+                (_, Slot::Adaptivity) => ("Adaptivity/enable".into(), indent + 2),
+                (_, Slot::Transfer(k)) => (
+                    format!("Transfers/{}/enable", self.start.transfers[k].0),
+                    indent + 2,
+                ),
             };
             format!("{:indent$}{name} = {text} <{}>\n", "", type_name(ty))
         };
@@ -829,7 +890,11 @@ impl Controller {
                 let text = v.text();
                 match (s, v) {
                     (Slot::Solve, Value::Bool(b)) => self.solve = *b,
-                    (Slot::Solve, _) => {}
+                    (Slot::Transfer(k), Value::Bool(b)) => self.start.transfers[k].1 = *b,
+                    (Slot::Adaptivity, Value::Bool(b)) => {
+                        self.start.adaptive.iter_mut().for_each(|a| a.1 = *b);
+                    }
+                    (Slot::Solve | Slot::Transfer(_) | Slot::Adaptivity, _) => {}
                     (Slot::Object(l, k, n), _) => {
                         let p = &mut self.objects.lists_mut()[l][k].p;
                         let loc = p.loc_of(n).clone();
@@ -927,6 +992,10 @@ impl Controller {
     /// Builds the terms of the problem again if a parameter changed.
     fn apply(&mut self, p: &mut Problem) -> Result<()> {
         p.options.solve = self.solve;
+        p.idle = self.idle();
+        if let (Some(a), Some((_, on))) = (&mut p.adaptivity, &self.start.adaptive) {
+            a.enable = *on;
+        }
         let stale = std::mem::take(&mut self.stale);
         if stale.is_empty() {
             return Ok(());
@@ -946,6 +1015,7 @@ impl Controller {
         self.objects
             .drop_disabled(&mut made.physics, &mut made.aux, &mut made.pps)?;
         p.set_terms(made.physics, made.aux, made.pps)?;
+        (p.indicators, p.markers) = (made.indicators, made.markers);
         (p.dampers, p.ties) = (made.dampers, made.ties);
         if !functions {
             self.functions.clone_from(&env.functions);
@@ -1029,6 +1099,50 @@ impl Steer for Controller {
         self.controls = controls;
         done?;
         self.apply(p)
+    }
+
+    fn rebuild(&mut self, mesh: Arc<Mesh>, _: &Problem) -> Result<Rebuilt> {
+        crate::describe_mesh(&mut self.start.env, &mesh);
+        self.start.mesh = mesh;
+        let s = &self.start;
+        let (mut env, mut aux) = (s.env.clone(), s.aux.clone());
+        let set = Setting {
+            mesh: &s.mesh,
+            solution: &s.solution,
+            outputs: &s.outputs,
+            everything: s.everything.as_deref(),
+            print: [false; 2],
+        };
+        let functions = Some(self.functions.clone());
+        let mut made = self.objects.make(&set, functions, &mut env, &mut aux)?;
+        self.objects
+            .drop_disabled(&mut made.physics, &mut made.aux, &mut made.pps)?;
+        let ties = crate::periodic::ties(&s.wraps, &s.mesh, s.solution.len())?;
+        let mut asm = crate::assembler(
+            &s.mesh,
+            &s.solution,
+            aux,
+            &ties,
+            &env,
+            &made.physics,
+            s.numerics,
+        )?;
+        asm.locate_points(&made.physics.points, None)?;
+        Ok(Rebuilt {
+            asm,
+            functors: crate::functors_of(&env),
+            divisions: env.divisions,
+            physics: made.physics,
+            aux: made.aux,
+            pps: made.pps,
+            pp_order: made.pp_order,
+            ics: made.ics,
+            dampers: made.dampers,
+            ties: made.ties,
+            saves: made.saves,
+            indicators: made.indicators,
+            markers: made.markers,
+        })
     }
 
     /// `ControlOutput`

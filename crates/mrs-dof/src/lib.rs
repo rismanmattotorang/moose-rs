@@ -5,8 +5,12 @@
 //! Degree-of-freedom numbering, sparsity pattern and element colouring.
 #![forbid(unsafe_code)]
 
-use mrs_fe::FeType;
-use mrs_mesh::Mesh;
+use mrs_fe::{FeType, inverse_map, shape};
+use mrs_mesh::{Mesh, Point};
+use std::collections::BTreeMap;
+
+/// Unknowns that others determine, in ascending order: the unknown, the others and their weights.
+pub type Hanging = Vec<(u32, Vec<(u32, f64)>)>;
 
 /// Marks "no degree of freedom here" (block-restricted variables).
 pub const NONE: u32 = u32::MAX;
@@ -21,6 +25,8 @@ pub struct VarSpec {
     pub vector: bool,
     /// Factor of the rows of the variable, except those of nodal conditions.
     pub scaling: f64,
+    /// Its functions on a mortar surface are biorthogonal to the usual ones (`use_dual`).
+    pub dual: bool,
 }
 
 impl VarSpec {
@@ -276,6 +282,84 @@ impl DofMap {
         (ptr, cols)
     }
 
+    /// The unknowns at the nodes that hang on the sides of coarser elements. None of those that
+    /// determine them hangs itself (`compute_constraints`, `process_constraints`).
+    /// Also across periodic boundaries if this numbering is that of the `periodic` variables.
+    pub fn hanging(&self, mesh: &Mesh, periodic: bool) -> mrs_core::Result<Hanging> {
+        let mut direct: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
+        for (v, var) in self.vars.iter().enumerate() {
+            if !var.fe.is_nodal() {
+                continue;
+            }
+            let own = mesh.hanging.iter().map(|h| (*h, None));
+            let wrapped = (mesh.wrapped.iter())
+                .filter(|w| periodic && w.vars.contains(&v))
+                .map(|w| (w.at, Some(&w.places)));
+            for ([e, s, big, _], places) in own.chain(wrapped) {
+                let (e, big) = (e as usize, big as usize);
+                let (mut fine, mut coarse) = (Vec::new(), Vec::new());
+                self.elem_dofs(mesh, v, e, &mut fine);
+                self.elem_dofs(mesh, v, big, &mut coarse);
+                if fine.is_empty() || coarse.is_empty() {
+                    continue;
+                }
+                let t = mesh.types[big];
+                let at = |n: &u32| mesh.nodes[*n as usize];
+                let corners: Vec<Point> = mesh.elem(big).iter().map(at).collect();
+                for (k, &i) in mesh.types[e].side_nodes(s as usize).iter().enumerate() {
+                    let Some(&d) = fine.get(i as usize) else {
+                        continue;
+                    };
+                    if coarse.contains(&d) || direct.contains_key(&d) {
+                        continue;
+                    }
+                    let x = places.map_or_else(|| at(&mesh.elem(e)[i as usize]), |p| p[k]);
+                    let r = inverse_map(t, &corners, x, 1e-6).ok_or_else(|| {
+                        mrs_core::Error::solve(format!(
+                            "a node of element {e} does not lie on the side of the coarser element {big}"
+                        ))
+                    })?;
+                    let of = |(k, &c): (usize, &u32)| {
+                        // on straight sides the weights are multiples of 1/64
+                        let w = shape(var.fe, t, k, r).0;
+                        let near = (w * 64.0).round() / 64.0;
+                        let w = if (w - near).abs() < 1e-12 { near } else { w };
+                        (w != 0.0).then_some((c, w))
+                    };
+                    direct.insert(d, coarse.iter().enumerate().filter_map(of).collect());
+                }
+            }
+        }
+        // a coarse node may hang on a still coarser side; levels bound the number of passes
+        let mut out = Vec::with_capacity(direct.len());
+        for (&d, row) in &direct {
+            let mut row = row.clone();
+            for _ in 0..=u8::MAX {
+                if !row.iter().any(|(c, _)| direct.contains_key(c)) {
+                    break;
+                }
+                let mut sum: BTreeMap<u32, f64> = BTreeMap::new();
+                for (c, w) in row {
+                    match direct.get(&c) {
+                        Some(on) => on
+                            .iter()
+                            .for_each(|(b, x)| *sum.entry(*b).or_default() += w * x),
+                        None => *sum.entry(c).or_default() += w,
+                    }
+                }
+                row = sum.into_iter().collect();
+            }
+            if row.iter().any(|(c, _)| direct.contains_key(c)) {
+                return Err(mrs_core::Error::solve(
+                    "internal error: nodes that hang on each other",
+                ));
+            }
+            row.sort_unstable_by_key(|x| x.0);
+            out.push((d, row));
+        }
+        Ok(out)
+    }
+
     /// Partition of the elements into classes that share no degree of freedom below `n_local`.
     ///
     /// Greedy in element order, hence deterministic. [`is_valid_coloring`] states the property
@@ -394,6 +478,7 @@ mod tests {
             fe,
             blocks,
             vector: false,
+            dual: false,
             scaling: 1.0,
         };
         let p2 = FeType {

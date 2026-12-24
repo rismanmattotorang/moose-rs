@@ -17,7 +17,9 @@ moose-rs: MOOSE input files, solved in Rust
 usage:
   moose-rs -i FILE... [Block/param=value ...] [options]   solve a problem
   moose-rs test --spec PATH... [options]                  run MOOSE test specs unchanged
+  moose-rs tui -i FILE... [options]                       solve under the terminal panel
   moose-rs --json                                         print classes and their parameters
+  mpiexec -n N moose-rs -i FILE...                        the same run by N processes (docs/PARALLEL.md)
 
 options of a run:
   --repeat-assembly N  assemble the first system N times more, to measure time
@@ -27,6 +29,7 @@ options of a run:
   --dump-system FILE       write the first residual and Jacobian with their rounding scales
   --recover [BASE]         continue from a checkpoint (default: the newest of this input)
   --n-threads=N            threads used for assembly (default: all cores)
+  --events                 write events to the output and read commands (for a panel)
   -snes_*, -ksp_*, -pc_*   PETSc options; those that change results are honoured
 
 options of `test`:
@@ -58,7 +61,39 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("test") => test(&args[1..]),
-        _ => solve(&args).map(|()| true),
+        Some("tui") => panel(&args[1..]),
+        _ => {
+            let processes = match mrs_parallel::start() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!(
+                        "
+*** ERROR ***
+{e}
+"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            if !processes.speaks() {
+                mrs_exec::mute();
+            }
+            let result = solve(&args, processes.speaks());
+            if let Err(e) = &result
+                && processes.size > 1
+            {
+                // the first process reports; another one only if it fails alone
+                eprintln!(
+                    "
+*** ERROR *** (process {})
+{e}
+",
+                    processes.rank
+                );
+                processes.abort();
+            }
+            result.map(|()| true)
+        }
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -75,10 +110,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn solve(args: &[String]) -> Result<()> {
+/// Runs an input. Of several processes only the one that `speaks` prints and writes.
+fn solve(args: &[String], speaks: bool) -> Result<()> {
     let (mut files, mut overrides) = (Vec::new(), Vec::new());
     let mut options = Options::default();
     let (mut check, mut dump, mut repeat) = (false, None, 0);
+    let mut events = false;
     let mut mesh_only = None;
     let mut it = args.iter().peekable();
     let number = |s: &str| s.parse::<f64>().is_ok();
@@ -104,6 +141,7 @@ fn solve(args: &[String]) -> Result<()> {
                 options.recover = Some(base.map(PathBuf::from));
             }
             "--test-checkpoint-half-transient" => options.half_transient = true,
+            "--events" => events = true,
             "--output-wall-time-interval" => {
                 let v = value(&mut it)?;
                 let seconds = v.parse().ok().filter(|&s: &f64| s > 0.0);
@@ -176,18 +214,12 @@ fn solve(args: &[String]) -> Result<()> {
             *f = std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone());
         }
     }
-    let mut root = mrs_hit::parse_file(&files[0])?;
-    for f in &files[1..] {
-        let next = mrs_hit::parse_file(f)?;
-        for text in mrs_hit::replaced(&next, &root) {
-            println!("*** Info ***\n{text}\n");
-        }
-        mrs_hit::merge(&next, &mut root);
-    }
-    mrs_hit::parse_with_overrides(&mut root, &overrides)?;
-    mrs_hit::keep_active(&mut root)?;
-    let used = mrs_hit::expand(&mut root)?.used;
+    options.overrides = overrides;
+    let (root, used) = mrs_actions::load(&files, &options.overrides)?;
     if let Some(to) = mesh_only {
+        if !speaks {
+            return Ok(());
+        }
         print!(
             "{}",
             mrs_actions::mesh_only(&root, &last, &options, to.as_deref())?
@@ -201,24 +233,56 @@ fn solve(args: &[String]) -> Result<()> {
     problem.options.dump_system = dump;
     problem.options.repeat_assembly = repeat;
     if check {
-        println!("{}", problem.summary());
-        println!("Syntax OK");
+        if speaks {
+            println!("{}", problem.summary());
+            println!("Syntax OK");
+        }
         return Ok(());
     }
     let start = std::time::Instant::now();
-    problem.run(&executioner)?;
+    if events && speaks {
+        // a control plane started this process: it reads events and writes commands
+        let requests = std::sync::Arc::new(mrs_exec::Requests::default());
+        mrs_control::wire::listen(requests.clone());
+        problem.requests = Some(requests);
+        problem.watch = Some(std::sync::Arc::new(mrs_control::wire::Printer));
+    }
+    let done = problem.run(&executioner);
+    if let Some(w) = &problem.watch {
+        w.event(mrs_exec::Event::Finished { ok: done.is_ok() });
+    }
+    done?;
     let wanted = |b: &mrs_hit::Node| {
         b.name() == "Outputs"
             && b.str("perf_graph")
                 .is_some_and(|v| mrs_hit::to_bool(&v) == Some(true))
     };
-    if root.sections().any(wanted) {
+    if speaks && root.sections().any(wanted) {
         println!(
             "\nPerformance Graph:\n  Section  Total(s)\n  Solve    {:.3}",
             start.elapsed().as_secs_f64()
         );
+        let apps = problem.apps.iter().flat_map(|a| a.times());
+        apps.for_each(|(name, s)| println!("  MooseTestApp ({name})    {s:.3}"));
     }
     Ok(())
+}
+
+/// Runs an input under the terminal panel: `moose-rs tui -i FILE ...` with the arguments of a
+/// run.
+fn panel(args: &[String]) -> Result<bool> {
+    let input = (args.iter().position(|a| a == "-i")).and_then(|i| args.get(i + 1));
+    let Some(input) = input else {
+        return Err(Error::input(
+            "No input files specified. Add -i <inputfile> to your command line.",
+        ));
+    };
+    let file = PathBuf::from(input);
+    let audit = file.with_extension("audit.log");
+    let title = file.file_name().unwrap_or_default().to_string_lossy();
+    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    let program = std::env::current_exe()?;
+    mrs_tui::run(&program, &args, title.into_owned(), Some(audit))
 }
 
 /// Sets the thread count through the environment that the thread pool reads on first use.

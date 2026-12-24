@@ -185,6 +185,8 @@ pub struct ExoOptions {
     pub tol: Tol,
     /// Match nodes and elements by position.
     pub map: bool,
+    /// Only what is at the same place in both files is compared.
+    pub partial: bool,
     /// Compare the last step only.
     pub last: bool,
     /// Tolerances from a command file, which replace `tol`.
@@ -229,13 +231,13 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
         ("number of elements", n_elems(&a), n_elems(&b)),
         ("number of blocks", a.blocks.len(), b.blocks.len()),
     ] {
-        if x != y {
+        if x != y && (!o.partial || what == "dimension") {
             r.add(format!("{what}: {x} != {y}"));
         }
     }
     // without the map, blocks are matched by id; with it, exodiff does not look at blocks
     let mut block = Vec::new();
-    for x in a.blocks.iter().filter(|_| !o.map) {
+    for x in a.blocks.iter().filter(|_| !o.map && !o.partial) {
         match b.blocks.iter().position(|y| y.id == x.id) {
             Some(k) => {
                 let y = &b.blocks[k];
@@ -262,8 +264,8 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
     if !r.messages.is_empty() {
         return Ok(r);
     }
-    let (nodes, elems) = if o.map {
-        maps(&a, &b)?
+    let (nodes, elems) = if o.map || o.partial {
+        maps(&a, &b, o.partial)?
     } else {
         (
             (0..a.coords[0].len()).collect(),
@@ -271,18 +273,25 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
         )
     };
     let (x, y) = (&a.results, &b.results);
-    if x.times.len() != y.times.len() {
+    // the last steps belong together, whatever comes before them
+    if x.times.len() != y.times.len() && !(o.last && !x.times.is_empty() && !y.times.is_empty()) {
         r.add(format!(
             "number of time steps: {} != {}",
             x.times.len(),
             y.times.len()
         ));
     }
-    let steps = x.times.len().min(y.times.len());
-    let steps = if o.last { steps.saturating_sub(1) } else { 0 }..steps;
+    let steps: Vec<(usize, usize)> = if o.last {
+        let last = |l: &[f64]| l.len().checked_sub(1);
+        last(&x.times).zip(last(&y.times)).into_iter().collect()
+    } else {
+        (0..x.times.len().min(y.times.len()))
+            .map(|s| (s, s))
+            .collect()
+    };
     let time = o.commands.as_ref().map_or(TIME, |c| c.time);
-    for k in steps.clone() {
-        r.check(x.times[k], y.times[k], &time, || {
+    for &(k, l) in &steps {
+        r.check(x.times[k], y.times[l], &time, || {
             format!("time of step {}", k + 1)
         });
     }
@@ -319,8 +328,8 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
         &y.global_names,
         &mut r,
     ) {
-        for s in steps.clone() {
-            r.check(x.global[i][s], y.global[j][s], &t, || {
+        for &(s, z) in &steps {
+            r.check(x.global[i][s], y.global[j][z], &t, || {
                 format!("global {} step {}", x.global_names[i], s + 1)
             });
         }
@@ -332,8 +341,8 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
         &y.nodal_names,
         &mut r,
     ) {
-        for s in steps.clone() {
-            let (Some(p), Some(q)) = (x.nodal[i].get(s), y.nodal[j].get(s)) else {
+        for &(s, z) in &steps {
+            let (Some(p), Some(q)) = (x.nodal[i].get(s), y.nodal[j].get(z)) else {
                 r.add(format!(
                     "nodal {}: step {} is missing",
                     x.nodal_names[i],
@@ -341,7 +350,7 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                 ));
                 break;
             };
-            for (n, &m) in nodes.iter().enumerate() {
+            for (n, &m) in nodes.iter().enumerate().filter(|x| *x.1 != usize::MAX) {
                 r.check(p[n], q[m], &t, || {
                     format!("nodal {} step {} node {}", x.nodal_names[i], s + 1, n + 1)
                 });
@@ -362,9 +371,9 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
                 .flat_map(|b| (0..x.blocks[b].n_elems()).map(move |e| values(b).map(|l| l[e])))
                 .collect()
         };
-        for s in steps.clone() {
-            let (p, q) = (flat(&a, i, s), flat(&b, j, s));
-            for (e, &m) in elems.iter().enumerate() {
+        for &(s, z) in &steps {
+            let (p, q) = (flat(&a, i, s), flat(&b, j, z));
+            for (e, &m) in elems.iter().enumerate().filter(|x| *x.1 != usize::MAX) {
                 let what = || {
                     format!(
                         "element {} step {} element {}",
@@ -385,8 +394,8 @@ pub fn exodiff(gold: &Path, new: &Path, o: &ExoOptions) -> Result<Report> {
 
 /// Node and element of `b` at the position of every node and element of `a`. Elements are
 /// matched by centroid, nodes inside matched elements, so that coincident nodes of
-/// disconnected meshes stay apart.
-fn maps(a: &Exodus, b: &Exodus) -> Result<(Vec<usize>, Vec<usize>)> {
+/// disconnected meshes stay apart. With `partial`, what has no counterpart gets `usize::MAX`.
+fn maps(a: &Exodus, b: &Exodus, partial: bool) -> Result<(Vec<usize>, Vec<usize>)> {
     let size = (0..3)
         .flat_map(|k| a.coords[k].iter().map(|x| x.abs()))
         .fold(0.0f64, f64::max)
@@ -424,14 +433,23 @@ fn maps(a: &Exodus, b: &Exodus) -> Result<(Vec<usize>, Vec<usize>)> {
     for (i, (c, conn)) in ea.iter().enumerate() {
         let k = cell(c);
         let mut found = None;
+        let mut several = false;
         'search: for d in 0..27 {
             let key = [k[0] + d % 3 - 1, k[1] + d / 3 % 3 - 1, k[2] + d / 9 - 1];
             for &j in grid.get(&key).into_iter().flatten() {
                 if near(c, &eb[j].0) {
+                    several |= found.is_some();
                     found = Some(j);
-                    break 'search;
+                    if !partial {
+                        break 'search;
+                    }
                 }
             }
+        }
+        // as exodiff, which takes none of several elements at one place
+        if partial && (found.is_none() || several) {
+            elems.push(usize::MAX);
+            continue;
         }
         let j = found.ok_or_else(|| missing("element", i))?;
         elems.push(j);
@@ -439,9 +457,18 @@ fn maps(a: &Exodus, b: &Exodus) -> Result<(Vec<usize>, Vec<usize>)> {
             if nodes[n as usize] == usize::MAX {
                 let p = at(a, n);
                 let m = eb[j].1.iter().find(|&&m| near(&p, &at(b, m)));
+                if partial && m.is_none() {
+                    continue;
+                }
                 nodes[n as usize] = *m.ok_or_else(|| missing("node", n as usize))? as usize;
             }
         }
+    }
+    if partial {
+        return match elems.iter().all(|&j| j == usize::MAX) {
+            true => Err(Error::io("the files have no element in common")),
+            false => Ok((nodes, elems)),
+        };
     }
     // nodes without elements
     for (n, m) in nodes

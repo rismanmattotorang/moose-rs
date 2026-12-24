@@ -88,7 +88,7 @@ impl World for View<'_> {
     fn boundaries(&self) -> &[i32] {
         &self.term.boundaries
     }
-    fn flag(&self) -> u8 {
+    fn flag(&self) -> u16 {
         self.flag.0
     }
     fn counts(&self) -> [usize; 4] {
@@ -154,7 +154,7 @@ impl World for View<'_> {
 
 impl Problem {
     /// Prints a warning, or returns it as an error if the user asked for that.
-    pub(crate) fn warn(&self, text: &str) -> Result<()> {
+    pub fn warn(&self, text: &str) -> Result<()> {
         if self.error_on_warning {
             return Err(Error::input(text));
         }

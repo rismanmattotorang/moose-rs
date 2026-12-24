@@ -8,6 +8,7 @@
 //! name is an input error, a known MOOSE feature without implementation is a `NotPorted` error.
 #![forbid(unsafe_code)]
 
+mod adapt;
 mod batch;
 mod chain;
 mod contact;
@@ -23,6 +24,8 @@ mod joining;
 mod matout;
 mod mesh;
 mod metadata;
+mod mortars;
+mod multiapps;
 mod normals;
 mod numbering;
 mod objects;
@@ -30,6 +33,7 @@ mod periodic;
 mod properties;
 mod quadrilateral;
 mod radiation;
+mod refining;
 mod renamed;
 mod reshaping;
 mod run;
@@ -39,7 +43,9 @@ mod splitting;
 mod steppers;
 mod surfaces;
 mod tags;
+mod transfers;
 
+pub use multiapps::{Child, load};
 pub use schema::{ported_classes, schema};
 
 use control::Start;
@@ -83,6 +89,10 @@ pub struct Options {
     pub half_transient: bool,
     /// Seconds between checkpoints.
     pub wall_interval: Option<f64>,
+    /// Parameters of the command line, some of which are for sub-applications.
+    pub overrides: Vec<String>,
+    /// Present if this is a sub-application.
+    pub child: Option<multiapps::Child>,
 }
 
 /// Access to the input tree with the context that parameters need.
@@ -100,6 +110,8 @@ pub(crate) struct Reader<'a> {
     /// Uses of deprecated parameters of the mesh generators.
     pub deprecated: RefCell<Vec<String>>,
     pub tags: mrs_objects::TagNames,
+    /// All levels of the mesh, if it may change.
+    pub forest: RefCell<Option<mrs_mesh::Forest>>,
 }
 
 /// Every ported class of the framework and of the modules.
@@ -126,6 +138,7 @@ impl<'a> Reader<'a> {
             warnings: RefCell::default(),
             deprecated: RefCell::default(),
             tags: Default::default(),
+            forest: RefCell::default(),
         }
     }
 }
@@ -185,14 +198,17 @@ impl<'a> Reader<'a> {
         p.path = path.to_string();
         let known = |n: &str| p.declares(n) || matches!(n, "type" | "active" | "inactive");
         let mut stray = Vec::new();
-        for f in block.fields().filter(|f| !known(f.name())) {
+        // a parameter of the action: the name that MOOSE gives the problem, which nothing uses here
+        let named = path == "Problem" && block.fields().any(|f| f.name() == "name");
+        let unknown = |n: &str| !(known(n) || named && n == "name");
+        for f in block.fields().filter(|f| unknown(f.name())) {
             let e = p.unused(f.name(), &f.loc);
-            if e.kind == ErrorKind::NotPorted {
+            if e.kind == ErrorKind::NotPorted || p.is_private(f.name()) {
                 return Err(e);
             }
             stray.push(e);
         }
-        if stray.is_empty() {
+        if stray.is_empty() && !named {
             return p.read(block, path, self.root.find("GlobalParams"));
         }
         let mut b = block.clone();
@@ -298,7 +314,8 @@ impl<'a> Reader<'a> {
 }
 
 /// Systems whose objects can act on the displaced mesh.
-const MOVED: [Base; 13] = [
+const MOVED: [Base; 15] = [
+    Base::Mortar,
     Base::NodalBc,
     Base::NodalKernel,
     Base::DgKernel,
@@ -306,6 +323,7 @@ const MOVED: [Base; 13] = [
     Base::DiracKernel,
     Base::UserObject,
     Base::Reporter,
+    Base::Positions,
     Base::Kernel,
     Base::IntegratedBc,
     Base::Material,
@@ -322,7 +340,12 @@ pub(crate) struct Item {
 }
 
 /// Top-level blocks handled here.
-const BLOCKS: [&str; 35] = [
+const BLOCKS: [&str; 40] = [
+    "Adaptivity",
+    "Positions",
+    "MeshDivisions",
+    "MultiApps",
+    "Transfers",
     "Convergence",
     "ChainControls",
     "GrayDiffuseRadiation",
@@ -400,7 +423,6 @@ fn sections(root: &Node) -> Result<()> {
                     | "ApplyInputParametersTest"
                     | "MetaNodalNormals"
                     | "TestProblem"
-                    | "Adaptivity"
                     | "Bounds"
                     | "Contact"
                     | "Correctors"
@@ -424,19 +446,15 @@ fn sections(root: &Node) -> Result<()> {
                     | "HybridizedKernels"
                     | "LinearFVBCs"
                     | "LinearFVKernels"
-                    | "MeshDivisions"
                     | "MeshModifiers"
                     | "ModifyMesh"
                     | "Modules"
-                    | "MultiApps"
                     | "NodalKernels"
                     | "ParameterStudy"
                     | "Physics"
                     | "PhysicsSystems"
-                    | "Positions"
                     | "Samplers"
                     | "Times"
-                    | "Transfers"
                     | "DeprecatedBlock"
                     | "MoreAuxVariables"
                     | "BadKernels"
@@ -448,6 +466,7 @@ fn sections(root: &Node) -> Result<()> {
                     | "GrayDiffuseRadiation"
                     | "MortarGapHeatTransfer"
                     | "RayBCs"
+                    | "LotsOfAuxVariables"
                     | "RayKernels"
             );
             let e = if known {
@@ -510,6 +529,90 @@ pub fn mesh_only(root: &Node, file: &Path, options: &Options, to: Option<&str>) 
     ))
 }
 
+/// Choices for the assembly that hold for every mesh.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Numerics {
+    /// Orders for volumes and sides, and whether weights may be negative.
+    quadrature: (Option<usize>, Option<usize>, bool),
+    /// Number of nodes among which searches on a moving mesh are done.
+    patch: Option<usize>,
+}
+
+/// Prepares the assembly on a mesh.
+pub(crate) fn assembler(
+    mesh: &Arc<Mesh>,
+    solution: &[VarSpec],
+    aux: Vec<VarSpec>,
+    ties: &periodic::Ties,
+    env: &Env,
+    physics: &Physics,
+    numerics: Numerics,
+) -> Result<Assembler> {
+    // MOOSE's default quadrature is exact to twice the highest order used, plus one; nodal
+    // auxiliary variables do not count
+    let order = solution
+        .iter()
+        .chain(aux.iter().filter(|v| !v.fe.is_nodal()))
+        .filter(|v| !v.fe.is_scalar())
+        .map(|v| v.fe.default_quadrature_order())
+        .max()
+        .unwrap_or(0);
+    let mut gaps = Vec::new();
+    for g in &env.gaps {
+        let id = |n: &String| {
+            let text = format!("The boundary '{n}' of a gap does not exist in the mesh");
+            mesh.boundary_id(n).ok_or_else(|| Error::input(text))
+        };
+        gaps.push(GapSpec {
+            here: id(&g.here)?,
+            paired: id(&g.paired)?,
+            order: g.order,
+            of: g.of,
+            tolerance: g.tolerance,
+            moved: g.moved,
+            smoothing: g.smoothing,
+            patch: numerics.patch,
+        });
+    }
+    let (qo, qs, negative) = numerics.quadrature;
+    let duals: Vec<bool> = solution.iter().chain(&aux).map(|v| v.dual).collect();
+    Assembler::new(
+        mesh.clone(),
+        DofMap::tied(mesh, solution.to_vec(), ties)?,
+        DofMap::new(mesh, aux)?,
+        qo.unwrap_or(order),
+        qs.unwrap_or(order),
+        negative,
+    )?
+    .with_faces(physics)?
+    .with_gaps(&gaps)?
+    .with_mortar(&physics.interfaces, &duals)
+}
+
+/// Functions and functor materials by name.
+pub(crate) fn functors_of(env: &Env) -> std::collections::BTreeMap<String, mrs_objects::Functor> {
+    let of = |(n, f): (&String, &mrs_objects::FunctionRef)| {
+        (n.clone(), mrs_objects::Functor::Function(f.clone()))
+    };
+    let made = (env.functors.iter()).map(|(n, d)| (n.clone(), d.functor.clone()));
+    env.functions.iter().map(of).chain(made).collect()
+}
+
+/// Numbers and names of the elements and blocks of a mesh.
+pub(crate) fn describe_mesh(env: &mut Env, mesh: &Arc<Mesh>) {
+    let blocks = mesh.subdomain.iter().map(|&b| b as u64).collect();
+    env.ids = (mesh.integers.iter().cloned())
+        .chain([("subdomain_id".to_string(), blocks)])
+        .map(|(n, ids)| (n, Arc::new(ids)))
+        .collect();
+    env.blocks = (mesh.subdomain.iter())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
+        .collect();
+    env.mesh = Some(mesh.clone());
+}
+
 /// Builds the problem described by `root`, which must be merged and expanded. `file` is the
 /// path of the input file, `used` the parameters consumed by `${...}` expressions.
 pub fn build(
@@ -549,7 +652,9 @@ pub fn build(
             Error::not_ported(format!("[{}] objects are not ported yet", b.name())).at(&b.loc),
         );
     }
-    let (mesh, coord) = mesh::build(&r)?;
+    let child = options.child.as_ref();
+    let (mesh, frame) = mesh::for_app(&r, child)?;
+    let coord = frame.coord;
     warn(&r.warnings.take(), options.error_on_warning)?;
     let radiating = match radiation.is_empty() {
         true => None,
@@ -560,12 +665,22 @@ pub fn build(
     r.tags = tags::names(root)?;
     tags::check_kernels(root, &r.tags)?;
     let mesh = Arc::new(mesh);
+    let adaptive = adapt::read(&r)?;
 
     // variables, and the objects written inside their blocks
     let mut inline = Vec::new();
     let (solution, fields) = variables(&r, &mesh, "Variables", &mut inline)?;
     let (mut aux, aux_fields) = variables(&r, &mesh, "AuxVariables", &mut inline)?;
     numbering::show(&r, &mesh, &solution, &mut aux, &mut inline)?;
+    if let Some(a) = &adaptive {
+        for v in adapt::variables(a, &mesh)? {
+            if aux.iter().any(|a| a.name == v.name) {
+                let text = format!("Variable '{}' already exists", v.name);
+                return Err(Error::input(text));
+            }
+            aux.push(v);
+        }
+    }
     if let Some(v) = aux
         .iter()
         .find(|v| solution.iter().any(|s| s.name == v.name))
@@ -616,11 +731,13 @@ pub fn build(
             Base::VectorPostprocessor,
         ],
     )?;
+    let divisions = r.objects("MeshDivisions", &[Base::MeshDivision])?;
+    let mut lists = r.objects("Positions", &[Base::Positions])?;
     // a postprocessor may also be written in [UserObjects]
     postprocessors.extend(users.extract_if(.., |u| u.class.base == Base::Postprocessor));
     users.extend(r.objects("VectorPostprocessors", &[Base::VectorPostprocessor])?);
     users.extend(r.objects("Reporters", &[Base::Reporter])?);
-    let constraints = r.objects("Constraints", &[Base::Constraint])?;
+    let constraints = r.objects("Constraints", &[Base::Constraint, Base::Mortar])?;
     let dampers = r.objects("Dampers", &[Base::Damper])?;
     let mut ics = r.objects("ICs", &[Base::Ic, Base::ScalarIc])?;
     for i in (inline.into_iter()).filter(|i| r.steered || i.p.bool("enable").unwrap_or(true)) {
@@ -632,6 +749,8 @@ pub fn build(
     }
 
     let is_vector = |u: &Item| u.class.base == Base::VectorPostprocessor;
+    lists.append(&mut users);
+    let users = lists;
     let slots = [&postprocessors, &users].map(|v| {
         (v.iter())
             .map(|i| (i.p.name.clone(), is_vector(i)))
@@ -656,8 +775,25 @@ pub fn build(
         ics,
         dampers,
         constraints,
+        divisions,
+        indicators: Vec::new(),
+        markers: Vec::new(),
         active: None,
     };
+    let mut objects = objects;
+    let mut limited: Vec<(String, Vec<String>)> = Vec::new();
+    let mut adaptivity = None;
+    let mut tags = None;
+    if let Some(mut a) = adaptive {
+        tags = Some(adapt::tags(&a)?);
+        limited.extend(adapt::outputs(&a));
+        let forest = r.forest.take();
+        let forest = forest.map_or_else(|| mrs_mesh::Forest::new(&mesh), Ok)?;
+        adaptivity = Some(adapt::schedule(&a, forest, &solution)?);
+        objects.indicators.append(&mut a.indicators);
+        objects.markers.append(&mut a.markers);
+    }
+    let objects = objects;
     if root
         .str("Executioner/residual_and_jacobian_together")
         .as_deref()
@@ -708,19 +844,16 @@ pub fn build(
         dir: r.dir.clone(),
         dim: mesh.dim,
         tags: r.tags.clone(),
+        strict: options.error_on_warning,
         ..Env::default()
     };
-    let blocks = mesh.subdomain.iter().map(|&b| b as u64).collect();
-    env.ids = (mesh.integers.iter().cloned())
-        .chain([("subdomain_id".to_string(), blocks)])
-        .map(|(n, ids)| (n, Arc::new(ids)))
+    let flat = |i: &usize| !env.nodal[0][*i] && env.orders[*i] == 0;
+    let flat: Vec<String> = (0..env.solution.len())
+        .filter(flat)
+        .map(|i| env.solution[i].clone())
         .collect();
-    env.blocks = (mesh.subdomain.iter())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|b| (*b, mesh.block_names.get(b).cloned().unwrap_or_default()))
-        .collect();
-    env.mesh = Some(mesh.clone());
+    transfers::check_targets(&r, &flat)?;
+    describe_mesh(&mut env, &mesh);
     env.displacements = r.displacements()?;
     if let Some(b) = r.root.find("Problem") {
         run::problem_type(b)?;
@@ -733,12 +866,15 @@ pub fn build(
     let outputs = run::outputs(&r, file, options, env.mesh.as_deref())?;
     env.warnings.append(&mut r.warnings.borrow_mut());
     let origin = run::origin(&r, file, options, &outputs)?;
-    let recover = origin.as_ref().is_some_and(|o| o.recover);
+    let going = (options.child.as_ref().and_then(|c| c.going))
+        .or_else(|| origin.as_ref().map(|o| o.recover));
+    let recover = going == Some(true);
+    let base = run::file_base(&r, file, options);
     let given = match recover {
         true => Vec::new(),
         false => initial::from_file(&r, &mesh, &env, [&solution, &aux])?,
     };
-    if origin.is_some() && !given.is_empty() {
+    if going.is_some() && !given.is_empty() {
         return Err(Error::input(
             "Checkpoint recovery and restart and exodus restart are all mutually exclusive.",
         ));
@@ -749,7 +885,7 @@ pub fn build(
         ));
     }
     if !recover {
-        initial::check(&r, &objects.ics, origin.is_some(), &given)?;
+        initial::check(&r, &objects.ics, going.is_some(), &given)?;
     }
     let (everything, print) = run::material_output(&r)?;
     let kinds: Vec<_> = (outputs.iter())
@@ -767,7 +903,7 @@ pub fn build(
     let show_chain = (root.str("Debug/show_chain_control_data"))
         .is_some_and(|v| mrs_hit::to_bool(&v) == Some(true));
     // where a control starts from when it repeats the construction
-    let start = r.steered.then(|| Start {
+    let start = (r.steered || adaptivity.is_some()).then(|| Start {
         env: env.clone(),
         aux: aux.clone(),
         solution: solution.clone(),
@@ -776,6 +912,10 @@ pub fn build(
         everything: everything.clone(),
         controls,
         show_chain,
+        numerics: Numerics::default(),
+        transfers: Vec::new(),
+        wraps: Vec::new(),
+        adaptive: tags,
     });
     let Made {
         mut physics,
@@ -793,6 +933,8 @@ pub fn build(
         facing,
         interface_properties,
         saves,
+        indicators,
+        markers,
     } = objects.make(&set, None, &mut env, &mut aux)?;
     if properties::wanted(&r) {
         let text = properties::report(&objects.materials, &declared, &requests, &mesh);
@@ -802,7 +944,34 @@ pub fn build(
     material_coverage(&physics, &mesh, &run.material_coverage.blocks(&mesh)?)?;
     check_properties(&declared, &requests, &mesh)?;
 
-    let ties = periodic::read(&r, &mesh, &solution, &env)?;
+    let wraps = periodic::read(&r, &mesh, &solution, &env)?;
+    let ties = periodic::ties(&wraps, &mesh, solution.len())?;
+    if let Some(a) = &mut adaptivity {
+        a.forest.wraps.clone_from(&wraps);
+        let what = if normals.is_some() {
+            Some("[NodalNormals]")
+        } else if going.is_some() {
+            Some("a restarted or recovered run")
+        } else if outputs
+            .iter()
+            .any(|o| o.format == mrs_exec::Format::Checkpoint && o.interval != usize::MAX)
+        {
+            Some("checkpoints")
+        } else {
+            None
+        };
+        if !(env.remembered.is_empty()
+            || objects.interface_kernels.is_empty() && objects.dg_kernels.is_empty())
+        {
+            return Err(Error::input(
+                "Stateful neighbor material properties do not work with mesh adaptivity",
+            ));
+        }
+        if let Some(what) = what {
+            let text = format!("a mesh that changes together with {what} is not ported yet");
+            return Err(Error::not_ported(text));
+        }
+    }
     for (on, check) in [On::Nodes, On::Sides].iter().zip(run.boundary_variables) {
         for r in readers.iter().filter(|r| check && r.on == *on) {
             r.check(&mesh, (&solution, &aux))?;
@@ -826,44 +995,20 @@ pub fn build(
         }
     }
 
-    // MOOSE's default quadrature is exact to twice the highest order used, plus one; nodal
-    // auxiliary variables do not count
-    let order = solution
-        .iter()
-        .chain(aux.iter().filter(|v| !v.fe.is_nodal()))
-        .filter(|v| !v.fe.is_scalar())
-        .map(|v| v.fe.default_quadrature_order())
-        .max()
-        .unwrap_or(0);
-    let mut gaps = Vec::new();
-    let patch = r.patch()?;
-    for g in &env.gaps {
-        let id = |n: &String| {
-            let text = format!("The boundary '{n}' of a gap does not exist in the mesh");
-            mesh.boundary_id(n).ok_or_else(|| Error::input(text))
-        };
-        gaps.push(GapSpec {
-            here: id(&g.here)?,
-            paired: id(&g.paired)?,
-            order: g.order,
-            of: g.of,
-            tolerance: g.tolerance,
-            moved: g.moved,
-            smoothing: g.smoothing,
-            patch,
-        });
+    let numerics = Numerics {
+        quadrature: run.quadrature,
+        patch: r.patch()?,
+    };
+    let mut start = start;
+    if let Some(s) = &mut start {
+        s.numerics = numerics;
+        s.wraps = wraps;
+        s.transfers = transfers::switches(&r)?;
     }
-    let (qo, qs, negative) = run.quadrature;
-    let mut asm = Assembler::new(
-        mesh.clone(),
-        DofMap::tied(&mesh, solution.clone(), &ties)?,
-        DofMap::new(&mesh, aux)?,
-        qo.unwrap_or(order),
-        qs.unwrap_or(order),
-        negative,
-    )?
-    .with_faces(&physics)?
-    .with_gaps(&gaps)?;
+    let mut asm = assembler(&mesh, &solution, aux, &ties, &env, &physics, numerics)?;
+    if let Some(text) = asm.mortar_warning() {
+        env.warnings.push(text.into());
+    }
     env.warnings
         .extend(asm.locate_points(&physics.points, None)?);
     objects.drop_disabled(&mut physics, &mut aux_terms, &mut pp_terms)?;
@@ -872,16 +1017,22 @@ pub fn build(
         coverage(&physics, &solution, asm.mesh(), &covered)?;
     }
     let mut problem = Problem::new(asm, physics);
+    problem.frame = frame;
     problem.aux = aux_terms;
+    problem.divisions = env.divisions.clone();
+    problem.functors = functors_of(&env);
     problem.pps = pp_terms;
     problem.pp_order = pp_order;
     problem.ics = ic_terms;
     problem.dampers = dampers;
     problem.ties = tie_terms;
     problem.keep(saves);
+    problem.adaptivity = adaptivity;
+    (problem.indicators, problem.markers) = (indicators, markers);
     problem.options = run.solver;
     problem.criteria = run.criteria.all;
     problem.nonlinear_criterion = run.criteria.nonlinear;
+    problem.fixed = run.criteria.fixed;
     problem.verbose = run.verbose;
     match &run.scaling {
         Some(s) if s.without_matrix => env.warnings.push("Executioner/automatic_scaling: Automatic scaling isn't implemented for the case where you do not have a preconditioning matrix. No scaling will be applied".into()),
@@ -889,19 +1040,38 @@ pub fn build(
         None => {}
     }
     problem.check_aux_state = run.check_aux_state;
+    problem.options.infinite_after = env.infinite_after;
+    problem.verbose_apps = run.verbose_apps;
+    problem.variables = (env.fields.iter())
+        .map(|(n, (_, v))| (n.clone(), v.clone()))
+        .collect();
     problem.error_on_warning = options.error_on_warning;
     problem.outputs = outputs;
     problem.origin = origin;
     problem.failure = env.failure.clone();
+    problem.execution = env.execution.clone();
     problem.given = given.into_iter().map(|g| (g.var, g.values)).collect();
-    if let Some((p, _)) = normals.as_ref().filter(|_| problem.origin.is_none()) {
+    if let Some((p, _)) = normals.as_ref().filter(|_| going.is_none()) {
         let values = normals::values(p, &problem.asm, &mesh, &env.aux)?;
         problem.given.extend(values);
     }
-    problem.remembered = (env.remembered.iter())
-        .map(|&o| {
-            let name = env.props.slots.iter().find(|s| s.1.0 == o);
-            name.map_or_else(|| o.to_string(), |s| s.0.clone())
+    problem.remembered = (env.remembered.iter().zip(&env.ages))
+        .map(|(&o, &states)| {
+            let slot = env.props.slots.iter().find(|s| s.1.0 == o);
+            let name = slot.map_or_else(|| o.to_string(), |s| s.0.clone());
+            let by = objects.materials.iter().zip(&declared);
+            let by = by.filter(|(_, d)| d.0.contains(&name));
+            mrs_exec::Remembered {
+                states,
+                kind: match env.props.kinds.get(&name) {
+                    Some(mrs_objects::Kind::Other) => "int".into(),
+                    _ => "Real".into(),
+                },
+                by: by
+                    .map(|(i, _)| format!("{} \"{}\"", i.class.name, i.p.name))
+                    .collect(),
+                name,
+            }
         })
         .collect();
     // a vector or array variable is shown or hidden with all its components
@@ -923,7 +1093,6 @@ pub fn build(
             || problem.pps.iter().any(|p| p.name == *n)
     };
     // variables that name the outputs they appear in
-    let mut limited: Vec<(String, Vec<String>)> = Vec::new();
     for block in ["Variables", "AuxVariables"] {
         for v in root.find(block).map_or(Ok(vec![]), |b| r.active(b))? {
             if let Some(o) = v.str("outputs") {
@@ -988,7 +1157,9 @@ pub fn build(
             own.any(|p| p.reporter.is_some()),
         ]
     })?;
-    let screens = problem.outputs.iter().filter(|o| o.screen).count();
+    let screens = (problem.outputs.iter())
+        .filter(|o| o.screen && o.format == mrs_exec::Format::Console)
+        .count();
     if screens > 1 {
         env.warnings.push(format!("Multiple ({screens}) Console output objects are writing to the screen, this will likely cause duplicate messages printed."));
     }
@@ -997,7 +1168,18 @@ pub fn build(
             env.warnings.push(format!("The post-processor '{}' has requested to be output by the '{}' output, but post-processor output is disabled for that output object", p.name, o.name));
         }
     }
+    if let Some(c) = child {
+        let (factor, vars, pps) = &c.relaxation;
+        problem.fixed.under_parent = convergence::transform(*factor, vars, pps, &env)?;
+        problem.fixed.check_parent()?;
+    }
     let mut executioner = run.executioner;
+    if let Executioner::Transient(x) = &executioner {
+        problem.step_tolerance = x.tolerance;
+    }
+    if let Some(c) = child {
+        multiapps::settle(&mut problem, c);
+    }
     if let Some(start) = start {
         let controller = control::read(
             objects,
@@ -1008,6 +1190,7 @@ pub fn build(
         )?;
         problem.fields.chain_old.clone_from(&chain);
         problem.fields.chain = chain;
+        problem.idle = controller.idle();
         problem.steer = Some(Box::new(controller));
     }
     if !options.allow_unused {
@@ -1032,6 +1215,16 @@ pub fn build(
     ] {
         warn(list, error)?;
     }
+    // applications may lie at the positions of an object
+    problem.fields.held = std::mem::take(&mut env.started);
+    if let Some(apps) = multiapps::read(&r, options, &base, &problem, going)? {
+        problem.apps = Some(Box::new(apps));
+    } else if problem.frame.changes_shape() && options.child.is_none() {
+        return Err(Error::input(
+            "Coordinate transformation parameters, listed below, are only to be used in the context of application to application field transfers at this time. The mesh is not modified by these parameters within an application.\nYou should likely use a 'TransformGenerator' in the [Mesh] block to achieve the desired mesh modification.\n\n(alpha_rotation, beta_rotation, gamma_rotation, length_unit, scale_factor, up_direction)",
+        ));
+    }
+    warn(&r.warnings.take(), options.error_on_warning)?;
     Ok((problem, executioner))
 }
 
@@ -1443,6 +1636,7 @@ fn variables(
                     "MooseVariableBase",
                     "VectorMooseVariable",
                     "ArrayMooseVariable",
+                    "MooseVariableScalar",
                 ]
                 .contains(&t.as_str())
             {
@@ -1473,7 +1667,10 @@ fn variables(
                 ))
                 .at(p.loc_of(param))
             };
-            let family = p.option("family")?;
+            let family = match b.str("type").as_deref() {
+                Some("MooseVariableScalar") => "SCALAR".to_string(),
+                _ => p.option("family")?,
+            };
             let scalar = family == "SCALAR";
             let order = match p.option("order")?.as_str() {
                 // the number of components
@@ -1539,8 +1736,13 @@ fn variables(
                         "a vector variable cannot have several components",
                     ));
                 }
-                let ends = ["_x", "_y", "_z"][..mesh.dim].iter();
-                (Field::Vector, ends.map(|s| s.to_string()).collect())
+                // a component gives way to a variable that has its name
+                let ends = ["_x", "_y", "_z"][..mesh.dim].iter().map(|s| {
+                    let name = format!("{}{s}", b.name());
+                    let taken = block.sections().any(|o| o.name() == name);
+                    format!("{s}{}", if taken { "'" } else { "" })
+                });
+                (Field::Vector, ends.collect())
             } else if scalar {
                 let n = if order == 1 { 0..0 } else { 0..order };
                 (Field::Scalar, n.map(|i| format!("_{i}")).collect())
@@ -1659,6 +1861,7 @@ fn variables(
                 n.children.extend(node("")?.children);
                 own(inline, &n, &class, s.name())?;
             }
+            let dual = p.declares("use_dual") && p.bool("use_dual")?;
             if ends.is_empty() {
                 if scalar {
                     fields.push((b.name().to_string(), kind, out.len()..out.len() + 1));
@@ -1668,6 +1871,7 @@ fn variables(
                     fe,
                     blocks,
                     vector: false,
+                    dual,
                     scaling: scaling[0],
                 });
                 continue;
@@ -1680,6 +1884,7 @@ fn variables(
                 fe,
                 blocks: blocks.clone(),
                 vector: kind == Field::Vector,
+                dual,
                 scaling: *scaling.get(i).unwrap_or(&scaling[0]),
             }));
             fields.push((b.name().to_string(), kind, first..out.len()));
@@ -1980,7 +2185,8 @@ impl Request {
 
 /// When a block has a material, every block needs one.
 fn material_coverage(ph: &Physics, mesh: &Mesh, checked: &[i32]) -> Result<()> {
-    let has = |b: &i32| ph.materials.iter().any(|m| m.blocks.contains(b));
+    let surfaces = mortars::blocks(ph);
+    let has = |b: &i32| surfaces.contains(b) || ph.materials.iter().any(|m| m.blocks.contains(b));
     let bare: Vec<i32> = checked.iter().copied().filter(|b| !has(b)).collect();
     if ph.materials.iter().all(|m| m.blocks.is_empty()) || bare.is_empty() {
         return Ok(());
@@ -2055,6 +2261,7 @@ fn build_aux(
     env: &mut Env,
     requests: &mut Vec<Request>,
     readers: &mut Vec<Reads>,
+    interfaces: &mut Vec<mrs_assembly::MortarSpec>,
 ) -> Result<Vec<AuxTerm>> {
     let mut terms = Vec::new();
     for (i, comp) in components(items, env)? {
@@ -2062,7 +2269,23 @@ fn build_aux(
         b.comp = comp;
         let var = own_variable(&b, false)?;
         let blocks = object_blocks(&i.p, mesh, &aux[var])?;
-        let bnd = boundaries_on(&i.p, mesh, aux[var].fe.is_nodal())?;
+        let mortar = match i.p.declares("secondary_subdomain") {
+            true => {
+                if !aux[var].fe.is_nodal() {
+                    return Err(i.p.err(
+                        "variable",
+                        "MortarNodalAuxKernel derived classes populate nodal aux variables only.",
+                    ));
+                }
+                let on = mortars::surfaces(&i.p, mesh, None, interfaces)?;
+                Some((on, i.p.bool("incremental")?))
+            }
+            false => None,
+        };
+        let bnd = match mortar {
+            Some((on, _)) => Some(vec![interfaces[on].boundaries[0]]),
+            None => boundaries_on(&i.p, mesh, aux[var].fe.is_nodal())?,
+        };
         if let Some(ids) = bnd.as_ref().filter(|_| !aux[var].fe.is_nodal())
             && i.p.declares("check_boundary_restricted")
             && i.p.bool("check_boundary_restricted")?
@@ -2119,6 +2342,7 @@ fn build_aux(
             on: exec_flags(&i.p)?,
             pps,
             moved: moves(&i.p)?,
+            mortar,
         });
     }
     // a kernel runs after the kernels that compute the auxiliary variables it reads
@@ -2170,12 +2394,17 @@ fn build_postprocessors<'i>(
     let mut spatial = Vec::new();
     // what should run at least as often as another object: both, and the parameter
     let mut also: Vec<(usize, &str)> = Vec::new();
+    env.started.clear();
     for i in items {
         let mut b = Build::new(&i.p, env);
         let Builder::Postprocessor(make) = i.class.build else {
             return Err(wrong(i));
         };
         let obj = make(&mut b)?;
+        b.env.started.push(match &obj {
+            P::User(u) => u.start(),
+            _ => Default::default(),
+        });
         spatial.push(b.gives_spatial);
         also.extend(b.also_on.map(|p| (terms.len(), p)));
         let bnd = boundaries(&i.p, mesh)?;
@@ -2248,11 +2477,19 @@ fn build_postprocessors<'i>(
             },
             before_ics: i.p.bool("force_preic")?,
             vector: i.class.base == Base::VectorPostprocessor,
-            reporter: (i.class.base == Base::Reporter).then_some(i.class.name),
+            reporter: matches!(i.class.base, Base::Reporter | Base::Positions).then_some(i.class.name),
+            spatial: false,
             history: i.p.declares("contains_complete_history")
                 && i.p.bool("contains_complete_history")?,
         });
     }
+    for (k, t) in terms.iter_mut().enumerate() {
+        if let P::User(u) = &mut t.obj {
+            u.settle(&env.started);
+            env.started[k] = u.start();
+        }
+    }
+    (terms.iter_mut().zip(&spatial)).for_each(|(t, &s)| t.spatial = s);
     for (slot, e) in &env.spatial_uses {
         if !spatial[*slot] {
             return Err(e.clone());
@@ -2451,7 +2688,9 @@ fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh, checked: &[i32]) -> Res
     if !vars.iter().any(|v| field(&v)) {
         return Ok(());
     }
+    let surfaces = mortars::blocks(ph);
     let lack: Vec<i32> = (checked.iter().copied())
+        .filter(|b| !surfaces.contains(b))
         .filter(|&b| {
             vars.iter().filter(field).any(|v| v.on_block(b))
                 && !ph.kernels.iter().any(|k| k.ids.contains(&b))
@@ -2472,6 +2711,7 @@ fn coverage(ph: &Physics, vars: &[VarSpec], mesh: &Mesh, checked: &[i32]) -> Res
         .filter(|v| !ph.kernels.iter().any(|k| k.var == *v))
         .filter(|v| !ph.lumped.iter().any(|k| k.1 == *v))
         .filter(|v| !ph.nodes.iter().any(|k| k.var == *v))
+        .filter(|v| !ph.mortars.iter().any(|k| k.multiplier == Some(*v)))
         .map(|v| vars[v].name.as_str())
         .collect();
     lack.sort_unstable();

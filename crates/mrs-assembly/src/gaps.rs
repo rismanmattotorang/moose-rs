@@ -64,6 +64,8 @@ pub struct Moving {
     /// Normals at the nodes with which the last search was done.
     normals: Vec<f64>,
     gaps: Vec<Option<Gap>>,
+    /// The segments between surfaces, or why there are none.
+    pub(crate) mortars: Vec<Option<Result<crate::mortar::Interface>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -172,10 +174,12 @@ impl Assembler {
 
     /// Repeats the searches that depend on the solution, if that has changed.
     pub fn follow(&self, ph: &Physics, st: &State, state: &mut Option<Moving>) {
-        if !self.gaps.iter().any(|g| g.spec.follows()) {
+        let mortars = self.mortars.iter().any(|m| m.moved()) && !ph.interfaces.is_empty();
+        if !mortars && !self.gaps.iter().any(|g| g.spec.follows()) {
             return;
         }
-        let moved = !ph.displacements.is_empty() && self.gaps.iter().any(|g| g.spec.moved);
+        let moved =
+            !ph.displacements.is_empty() && (mortars || self.gaps.iter().any(|g| g.spec.moved));
         let mut normals = Vec::new();
         for g in &self.gaps {
             if let Some(Smoothing::Nodes(v)) = g.spec.smoothing {
@@ -195,6 +199,7 @@ impl Assembler {
             mesh: (*self.mesh).clone(),
             normals: Vec::new(),
             gaps: vec![None; self.gaps.len()],
+            mortars: vec![None; self.mortars.len()],
         });
         let mut same = !first && normals == old.normals;
         if moved {
@@ -208,6 +213,11 @@ impl Assembler {
             return;
         }
         old.normals = normals;
+        for (m, new) in self.mortars.iter().zip(&mut old.mortars) {
+            if m.moved() {
+                *new = Some(self.interface(&old.mesh, m.spec()));
+            }
+        }
         for (g, new) in self.gaps.iter().zip(&mut old.gaps) {
             if !g.spec.follows() {
                 continue;
@@ -348,7 +358,7 @@ impl Assembler {
         out.resize(nq * n, None);
         for i in 0..n {
             let g = self.gap(st, i);
-            for (q, h) in g.sides.get(&at).into_iter().flatten().enumerate() {
+            for (q, h) in g.sides.get(&at).into_iter().flatten().take(nq).enumerate() {
                 out[q * n + i] = h.as_ref().map(|h| self.held(st, g, h));
             }
         }

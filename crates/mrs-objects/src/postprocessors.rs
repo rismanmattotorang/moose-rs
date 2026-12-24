@@ -180,6 +180,8 @@ pub enum General {
     Time,
     NonlinearIterations,
     LinearIterations,
+    /// Fixed-point iterations of the last solve, with a shift.
+    FixedPointIterations(f64),
     AverageElementSize,
     Parsed {
         expr: Expr,
@@ -352,6 +354,20 @@ fn l2_norm(b: &mut Build) -> R {
         Box::new(Value(b.variable()?, SQ)),
         Reduce::Root,
     ))
+}
+/// `ElementL2Difference`
+struct Gap2([Coupled; 2]);
+impl Sampler for Gap2 {
+    fn at(&self, _: &Ctx, q: &Qp<f64>) -> f64 {
+        SQ(q.val(self.0[0]) - q.val(self.0[1]))
+    }
+}
+fn l2_difference(b: &mut Build) -> R {
+    let gap = Gap2([b.variable()?, b.coupled("other_variable")?]);
+    Ok(Postprocessor::Volume(Box::new(gap), Reduce::Root))
+}
+fn p_l2_difference() -> InputParameters {
+    p_var().req("other_variable", Ty::Str, "The variable to compare to")
 }
 fn side_integral(b: &mut Build) -> R {
     Ok(Postprocessor::Side(value(b)?, Reduce::Sum))
@@ -690,6 +706,24 @@ fn nl_its(_: &mut Build) -> R {
 fn l_its(_: &mut Build) -> R {
     Ok(Postprocessor::General(General::LinearIterations))
 }
+fn p_fixed_its() -> InputParameters {
+    none().def("get_index_instead_of_count", Ty::Bool, false, "If true, get the current fixed point iteration index instead of the number of fixed point iterations taken, shifting by -1")
+}
+fn fixed_its(b: &mut Build) -> R {
+    let shift = match b.p.bool("get_index_instead_of_count")? {
+        true => -1.0,
+        false => 0.0,
+    };
+    Ok(Postprocessor::General(General::FixedPointIterations(shift)))
+}
+fn relative_difference(b: &mut Build) -> R {
+    let args = vec![b.pp("value1")?, b.pp("value2")?];
+    formula(
+        "if(abs(b)<=1e-12, abs(a - b), abs((a - b)/b))",
+        &["a", "b"],
+        args,
+    )
+}
 fn elem_size(_: &mut Build) -> R {
     Ok(Postprocessor::General(General::AverageElementSize))
 }
@@ -1020,6 +1054,7 @@ pub(crate) const CLASSES: &[Class] = &[
     p("ElementAverageValue", p_integral, average),
     p("ElementL2Norm", p_integral, l2_norm),
     p("ElementL2Error", p_error, l2_error),
+    p("ElementL2Difference", p_l2_difference, l2_difference),
     p("ElementH1SemiError", p_error, h1_semi_error),
     p("ElementH1Error", p_error, h1_error),
     p("ElementExtremeValue", p_extreme, element_extreme),
@@ -1118,8 +1153,14 @@ pub(crate) const CLASSES: &[Class] = &[
     }),
     p("NumNonlinearIterations", p_its, nl_its),
     p("NumLinearIterations", none, l_its),
+    p("NumFixedPointIterations", p_fixed_its, fixed_its),
     p("AverageElementSize", none, elem_size),
     p("ParsedPostprocessor", p_parsed, parsed),
     p("ScalePostprocessor", p_scale, scale),
     p("DifferencePostprocessor", p_difference, difference),
+    p(
+        "RelativeDifferencePostprocessor",
+        p_difference,
+        relative_difference,
+    ),
 ];

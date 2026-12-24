@@ -628,6 +628,26 @@ fn null(_: &mut Build) -> Obj {
     Ok(Box::new(NullKernel))
 }
 
+fn p_nan() -> InputParameters {
+    none()
+        .req(
+            "count",
+            Ty::Uint,
+            "Will return a Nan during this residual count",
+        )
+        .only(&[("print_count", "false")])
+}
+/// The solver counts, since a term cannot.
+fn nan(b: &mut Build) -> Obj {
+    if b.p.is_set("block") {
+        return Err(b
+            .p
+            .err("block", "a restriction to blocks is not ported yet"));
+    }
+    b.env.infinite_after = Some(b.p.uint("count")?);
+    Ok(Box::new(NullKernel))
+}
+
 const fn k(name: &'static str, p: fn() -> InputParameters, b: fn(&mut Build) -> Obj) -> Class {
     Class::new(name, Base::Kernel, p, Builder::Weak(b))
 }
@@ -678,4 +698,5 @@ pub(crate) const CLASSES: &[Class] = &[
     )
     .timed(),
     k("NullKernel", p_null, null),
+    k("NanAtCountKernel", p_nan, nan),
 ];

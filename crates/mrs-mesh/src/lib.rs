@@ -14,13 +14,17 @@ mod combine;
 mod disc;
 mod elem;
 mod extrude;
+mod forest;
 mod generate;
 mod modify;
+mod mortar;
 mod quads;
 mod refine;
 mod sides;
 mod split;
 mod stitch;
+mod tree;
+mod wrap;
 
 pub use ball::ball;
 pub use closed::ClosedSurface;
@@ -28,16 +32,20 @@ pub use combine::*;
 pub use disc::{Disc, quarter_disc};
 pub use elem::{ElemType, PRISM_NODES};
 pub use extrude::{Extruded, Layers, extrude, section_order, wall};
+pub use forest::{Change, Forest, Mark, Origin};
 pub use generate::{Box3, generate, rectilinear};
 pub use modify::*;
+pub use mortar::{Flat, Mortar, Segment, Segments, Triangulation, mortar};
 pub use quads::{merge, subdivide};
-pub use refine::refine;
+pub use refine::{Child, on_side, refine};
 pub use sides::{SideFilter, outward_normal};
 pub use split::{
     Cut, LineCut, Suffixes, all_tets, blocks_fit, cut, cut_by_line, move_to_line, simplices,
     transition,
 };
 pub use stitch::{Stitch, renumber_boundary, smooth, stitch, stitch_row, stitch_surfaces};
+pub use tree::Tree;
+pub use wrap::{Wrap, Wrapped};
 
 use mrs_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +82,12 @@ pub struct Mesh {
     pub keeps_numbers: bool,
     /// Data that generators attach, by name: its type and its value as text.
     pub data: BTreeMap<String, (String, String)>,
+    /// How often each element was split; empty if none ever was.
+    pub levels: Vec<u8>,
+    /// Sides where levels meet: fine element, its side, coarse element, its side.
+    pub hanging: Vec<[u32; 4]>,
+    /// The same across periodic boundaries.
+    pub wrapped: Vec<Wrapped>,
 }
 
 /// The number of an element that has none.
@@ -148,10 +162,10 @@ impl Mesh {
         let mut c = [0.0; 3];
         for &n in &self.elem(e)[..nv] {
             for k in 0..3 {
-                c[k] += self.nodes[n as usize][k] / nv as f64;
+                c[k] += self.nodes[n as usize][k];
             }
         }
-        c
+        c.map(|c| c / nv as f64)
     }
     /// Average of the vertices of a side.
     pub fn side_centroid(&self, e: usize, side: usize) -> Point {
@@ -336,9 +350,17 @@ impl Mesh {
     }
 
     /// Pairs of element sides that are the same side: element, side, other element, its side.
-    /// The first element has the lower number; the pairs are in the order of the first.
+    /// The first element is the finer one, or else has the lower number; the pairs are in the
+    /// order of the first.
     pub fn internal_sides(&self) -> Vec<[u32; 4]> {
         let mut out = self.side_pairs();
+        if !self.levels.is_empty() {
+            for p in &mut out {
+                if self.levels[p[0] as usize] < self.levels[p[2] as usize] {
+                    *p = [p[2], p[3], p[0], p[1]];
+                }
+            }
+        }
         out.sort_unstable();
         out
     }
@@ -372,6 +394,7 @@ impl Mesh {
             }
         }
         out.extend(self.joined_sides());
+        out.extend(&self.hanging);
         out
     }
 

@@ -5,7 +5,7 @@
 //! Search for the elements that contain a point.
 
 use crate::inverse_map;
-use mrs_mesh::{Mesh, Point};
+use mrs_mesh::{ElemType, Mesh, Point};
 
 /// Nodes of element `e` and the reference coordinates of a point in it, if it is there.
 pub fn locate(mesh: &Mesh, e: usize, at: Point) -> Option<(Vec<Point>, [f64; 3])> {
@@ -22,6 +22,52 @@ pub fn locate_within(mesh: &Mesh, e: usize, at: Point, tol: f64) -> Option<(Vec<
         .map(|&n| mesh.nodes[n as usize])
         .collect();
     inverse_map(mesh.types[e], &c, at, tol).map(|r| (c, r))
+}
+
+/// `Elem::loose_bounding_box`. Its rounding decides to which layer of a user object an element
+/// on a border belongs.
+pub fn loose_box(mesh: &Mesh, e: usize) -> [Point; 2] {
+    let t = mesh.types[e];
+    let at = |i: u8| mesh.nodes[mesh.elem(e)[i as usize] as usize];
+    let around = |all: &mut dyn Iterator<Item = [Point; 2]>| {
+        all.fold([[f64::MAX; 3], [f64::MIN; 3]], |b, c| {
+            [
+                std::array::from_fn(|k| b[0][k].min(c[0][k])),
+                std::array::from_fn(|k| b[1][k].max(c[1][k])),
+            ]
+        })
+    };
+    let flat = |t: ElemType, x: &[Point]| -> [Point; 2] {
+        // the centre: a node, or the mean of the nodes on the border
+        let (mean, middle) = match t {
+            ElemType::Edge3 => (2, Some(2)),
+            ElemType::Quad9 => (8, Some(8)),
+            ElemType::Quad8 => (8, None),
+            ElemType::Tri6 => (6, None),
+            _ => return around(&mut x.iter().map(|&x| [x, x])),
+        };
+        let c: Point = match middle {
+            Some(i) => x[i],
+            None => {
+                std::array::from_fn(|k| x[..mean].iter().map(|x| x[k]).sum::<f64>() / mean as f64)
+            }
+        };
+        let h: Point = std::array::from_fn(|k| {
+            (x[..mean].iter()).fold(0.0, |h: f64, x| h.max((c[k] - x[k]).abs()))
+        });
+        [
+            std::array::from_fn(|k| c[k] - h[k]),
+            std::array::from_fn(|k| c[k] + h[k]),
+        ]
+    };
+    if t.dim() < 3 || t.is_linear() {
+        let x: Vec<Point> = (0..t.n_nodes() as u8).map(at).collect();
+        return flat(t, &x);
+    }
+    around(&mut (0..t.n_sides()).map(|s| {
+        let x: Vec<Point> = t.side_nodes(s).iter().map(|&i| at(i)).collect();
+        flat(t.side_type(s), &x)
+    }))
 }
 
 /// Box around an element, widened for curved elements.
@@ -62,6 +108,18 @@ pub fn hmin(mesh: &Mesh, e: usize) -> f64 {
         }
     }
     h.sqrt()
+}
+
+/// Centre of mass of an element (`Elem::true_centroid`).
+pub fn middle(mesh: &Mesh, e: usize) -> Point {
+    let x: Vec<Point> = (mesh.elem(e).iter())
+        .map(|&n| mesh.nodes[n as usize])
+        .collect();
+    let t = mesh.types[e];
+    let mut g = crate::QpGeom::default();
+    crate::Table::volume(t, if t.is_linear() { 3 } else { 7 }).reinit(&x, &mut g);
+    let all: f64 = g.jxw.iter().sum();
+    std::array::from_fn(|k| g.xyz.iter().zip(&g.jxw).map(|(x, w)| x[k] * w).sum::<f64>() / all)
 }
 
 /// Volume, area or length of an element.

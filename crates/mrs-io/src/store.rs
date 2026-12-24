@@ -87,6 +87,20 @@ impl Store {
     pub fn has(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }
+    /// Puts everything of another store under names that begin with `prefix`.
+    pub fn nest(&mut self, prefix: &str, inner: Store) {
+        let named = inner
+            .0
+            .into_iter()
+            .map(|(k, v)| (format!("{prefix}{k}"), v));
+        self.0.extend(named);
+    }
+    /// What [`Self::nest`] put under `prefix`.
+    pub fn nested(&self, prefix: &str) -> Store {
+        let from = self.0.range(prefix.to_string()..);
+        let own = from.map_while(|(k, v)| Some((k.strip_prefix(prefix)?.to_string(), v.clone())));
+        Store(own.collect())
+    }
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(|k| &**k)
     }

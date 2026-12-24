@@ -9,7 +9,7 @@ hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 | **0 Foundations** | Read every MOOSE input; measure the corpus; plan the port from data | **Done**; two gate items partly open, see below |
 | **1 Native CPU skeleton** | Solve real MOOSE inputs from file to Exodus and pass their specs unchanged | **Done**; gate split, see below |
 | **2 Framework breadth** | Most of the framework tests on one node: PETSc, more variable types, user objects, heat transfer | **In progress** |
-| 3 Coupling and lifecycle | MultiApps, transfers, adaptivity, restart, first panel | Planned |
+| **3 Coupling and lifecycle** | MultiApps, transfers, adaptivity, restart, first panel | **In progress** |
 | 4 Devices | GPU kernels from the same object source | Planned |
 | 5 Domain physics | Solid mechanics, phase field, electromagnetics; biophysics and cosmetics modules | Planned |
 | 6 Lanes | Forms from FEniCSx, coupling with openCFS | Planned |
@@ -27,7 +27,7 @@ hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 | Test runner | Met: Exodiff, CSVDiff, JSONDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
 | Planner on the dependency graph | Met (`cargo xtask plan`): 1,406 of the 14,907 cases with an input use only ported objects; whether they pass depends on the features they use |
 | Parsers fuzzed | Met: input files, expressions, Exodus files, checkpoints and STL files, 30 to 80 s each. Four defects in writing input files back, fixed |
-| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 724 classes, 11,312 parameters, no contradicting default and no missing requirement. 1,594 further parameters stop the run as *not ported*. 806 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
+| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 816 classes, 13,141 parameters, no contradicting default and no missing requirement. 1,649 further parameters stop the run as *not ported*. 886 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
 | Reference build passes ≥ 98 % | **Met** with MUMPS, SuperLU_DIST and ParMETIS built (`scripts/oracle-build.sh`, stage `solvers`): the original MOOSE, run by our runner, passes all 748 tests it runs in `kernels`, `bcs`, `ics`, `functions` and `postprocessors`. It was 716 of 742 without these solvers |
 | Run-to-run spread measured | Partly: over the 118 file comparisons that both programs pass, the median of the largest relative difference to the reference files is 5e-13 for MOOSE on this machine and 2e-12 for moose-rs; the maximum is 7e-8 for both. Every test that moose-rs passes, MOOSE passes too. A spread over compilers and machines is open |
 | Input files written like upstream | 9,997 of 10,106 identical to `hit format` (`cargo xtask corpus compare-hit`); 107 of the others contain the constructs that moose-rs formats differently on purpose, such as comments behind a closing bracket; 2 repeat a top-level block, which upstream merges when it formats |
@@ -65,7 +65,7 @@ row of the *Needs* column can run at the same time, one agent per crate.
 | 2.4 | Mesh generators in planner order: 76 are done (surfaces from STL files, blocks inside a closed surface, triangles joined to quadrilaterals, joining, stitching, cutting and separating meshes, conversion to simplices and between layers of element types, cuts along planes, lines and level sets, extra numbers on elements, mesh diagnostics, extrusion, side and node sets by conditions, curves and splines, areas between curves or sides, discs, balls, rings, smoothing, data attached to a mesh, transformations), as are batches of generators and `--mesh-only`; meshing from outlines and refinement by blocks are open; periodic boundaries are done, and so is the search for closest points on a boundary | `meshgenerators` | — |
 | 2.5 | Materials: stateful properties, derivative materials and output of properties are done, and so are functor materials: generic, parsed and by blocks, with the kernels, boundary and initial conditions, auxiliary kernels and postprocessors that read them; vector functors, functors that are evaluated on faces or at element centres, and functors that differ between blocks at nodes are open | `materials`, `functors` | 2.3 |
 | 2.6 | Solving with PETSc is done for one process, as an optional build ([PETSC.md](PETSC.md)): options, preconditioners, coupling and iteration counts as in MOOSE. Field split is open | Larger problems, iteration-count tests, field split | 2.1 |
-| 2.7 | Discontinuous Galerkin and interface kernels with interface materials are done, on one mesh without adaptivity; point sources, seven control classes with `--show-controls`, the chained controls, the dampers and the constraints between nodes and between touching boundaries are done; so are meshes that move with the solution, with the kernels, boundary conditions, gaps and searches on them; mortar constraints are open | `dgkernels`, `interfacekernels`, `dirackernels`, `dampers`, `controls`, `chaincontrols`, `constraints` | 2.2 |
+| 2.7 | Discontinuous Galerkin and interface kernels with interface materials are done, on one mesh without adaptivity; point sources, seven control classes with `--show-controls`, the chained controls, the dampers and the constraints between nodes and between touching boundaries are done; so are meshes that move with the solution, with the kernels, boundary conditions, gaps and searches on them; mortar constraints are done in Phase 3 | `dgkernels`, `interfacekernels`, `dirackernels`, `dampers`, `controls`, `chaincontrols`, `constraints` | 2.2 |
 | 2.8 | Time integrators and steppers; checkpoints, recovery and restart are done on an unchanged mesh, also from Exodus files, except recovery with controls; the predictor is open. Convergence objects with chosen criteria, also against a reference residual, are done, and so are vector and matrix tags, except solution tags and tags that are not reset | `time_integrators`, `time_steppers`, `restart` | 2.3 |
 | 2.9 | `mrs-mod-heat-transfer`: conduction, storage, convection, radiation and Joule heating are done, and all but five first systems agree with the original module (gate G1b explains the others); interface kernels are done too, as are gaps between fixed meshes with `[ThermalContact]`; radiation between the surfaces of a cavity with `[GrayDiffuseRadiation]`, and shadows, are done; gaps on displaced meshes are done as well; view factors by ray tracing, mortar constraints and the physics syntax are open | Heat transfer module | 2.5, 2.7 |
 
@@ -75,10 +75,31 @@ of the heat transfer specs; schema parity exact for ported classes; assembly ≥
 
 ## Phase 3: coupling and lifecycle
 
-MultiApps and transfers with a declared kind, fixed-point iteration that reports its contraction
-factor, adaptivity and mortar contact through libMesh (`mrs-libmesh-sys`), MPI domains, the control plane and the first web panel. **Gate G3:** ≥ 90 % of the `multiapps`,
+| # | Work package | State |
+|---|---|---|
+| 3.1 | MultiApps: full-solve, transient and centroid applications, sub-cycling, catch-up, resets and moves, fixed-point iteration by Picard, secant and Steffensen steps, which reports its contraction factor | **Done** (new crate `mrs-multiapp`), with recovery of coupled runs; applications at quadrature points and control of applications are open |
+| 3.2 | Transfers with a declared kind: copies, values, vectors and reporters, the general field transfers (shape functions, nearest places, user objects, functors, projection), the older field transfers, conserved integrals, turned and scaled frames; lists of positions (13 classes) and divisions of the mesh (9 classes) | **Done**, except interpolation by radial basis functions |
+| 3.3 | Mesh adaptivity: local refinement and coarsening, hanging nodes, indicators, markers. Written in Rust like the rest of the mesh, so that no binding to libMesh is needed | **Done** for lines, triangles, quadrilaterals, tetrahedra and hexahedra with time integrators, periodic boundaries and `RefineBlockGenerator`; open: lower-dimensional elements and joined boundaries on adapted meshes, `RandomHitMarker`, `LaplacianJumpIndicator` |
+| 3.4 | Mortar constraints and lower-dimensional sides | **Done** in 2D and 3D with dual bases (44 of the 44 mortar tests that run pass; 23 stop as not ported); open: the segment mesh reporter, variable condensation and the mortar classes of the heat transfer module |
+| 3.5 | Recovery and restart of coupled and adapted runs | **Done**; `restart` passes 43 tests, 7 stop as not ported |
+| 3.6 | Several processes (MPI) | **First step done** (new crate `mrs-parallel`, [PARALLEL.md](PARALLEL.md)): processes hold the whole problem and share the assembly loops; output files are identical byte for byte with 1, 2 and 3 processes. The exchange through MPI compiles but was not run with two processes, because Open MPI does not start on the test machine. Distributed meshes, vectors and solves are open |
+| 3.7 | Control plane, terminal panel, web panel | **Partly done** (new crates `mrs-control`, `mrs-tui`, [PANEL.md](PANEL.md)): events of a run, the commands stop and checkpoint, and the terminal panel. The desktop and browser workbench is in `gui/`. Open: registry and queue of runs, gRPC and WebSocket interfaces |
+
+**Gate G3:** ≥ 90 % of the `multiapps`,
 `transfers`, `restart` and `mesh/adapt` specs; results independent of the number of ranks.
 *Pivot:* the terminal panel ships before the web panel.
+
+**G3 measured** (2026-12-24, iMac, Core i3-8100, macOS 15, built-in solver, share of the tests that
+are not skipped): `multiapps` 178 of 194 pass (92 %), `transfers` 324 of 343 (94 %), `restart`
+43 of 50 (86 %), `mesh/adapt` 6 of 7 (86 %); `adaptivity` 14 of 17 and `mortar` 44 of 67 beside
+them. The gate is **met for coupled problems and transfers and not met for restart and mesh
+adaptivity**, where the tests that do not pass stop as *not ported*. Five tests fail in
+`multiapps` and `transfers`: one expects the output of a PETSc option, four differ from their
+references by 1e-5 to 3e-5 in a transfer from user objects. These two directories, `adaptivity`
+and `mortar` are not yet part of `scripts/sweep.sh`. Independence of the number of processes is
+shown for three cases ([PARALLEL.md](PARALLEL.md)); with MPI itself it is open. Mesh adaptivity
+together with `--petsc` stops as *not ported*: 20 upstream tests differed from their references
+with that combination.
 
 ## Phase 4: devices
 

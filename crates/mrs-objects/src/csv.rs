@@ -70,9 +70,14 @@ impl Table {
         if one == list {
             return Err(p.err("prop_file_name", "The names of the property files must be provided with either 'prop_file_name' or 'prop_file_names_csv'. Providing both or none is not supported."));
         }
+        let from = if list {
+            "prop_file_names_csv"
+        } else {
+            "prop_file_name"
+        };
         let mut names = p.strs("prop_file_name");
         if list {
-            let file = dir.join(p.str("prop_file_names_csv")?);
+            let file = p.file("prop_file_names_csv", dir, &p.str("prop_file_names_csv")?);
             let text = std::fs::read_to_string(&file).map_err(|e| {
                 p.err(
                     "prop_file_names_csv",
@@ -128,7 +133,7 @@ impl Table {
             }
         }
         Ok(Self {
-            files: names.iter().map(|n| dir.join(n)).collect(),
+            files: names.iter().map(|n| p.file(from, dir, n)).collect(),
             by,
             rows,
             width: p.uint("nprop")?,

@@ -64,6 +64,16 @@ impl Table {
             x
         };
         let points: Vec<_> = r.points.iter().map(|&p| at(p)).collect();
+        Self::side_at(t, s, points, r.weights)
+    }
+
+    /// Given points of a side, in reference coordinates of the element, with weights that belong
+    /// to the reference element of the side.
+    pub fn side_at(t: ElemType, s: usize, points: Vec<[f64; 3]>, weights: Vec<f64>) -> Self {
+        let st = t.side_type(s).linear();
+        let v: Vec<Point> = (t.side_vertices(s).iter())
+            .map(|&i| t.node_ref(i as usize))
+            .collect();
         // Tangents of the (affine) map from the side's reference element.
         let mut tan = [[0.0; 3]; 2];
         for (i, v) in v.iter().enumerate() {
@@ -78,7 +88,7 @@ impl Table {
             2 => [tan[0][1], -tan[0][0], 0.0],
             _ => cross(tan[0], tan[1]),
         };
-        Self::build(t, points, r.weights, normal)
+        Self::build(t, points, weights, normal)
     }
 
     fn build(elem: ElemType, points: Vec<[f64; 3]>, weights: Vec<f64>, ref_normal: Point) -> Self {

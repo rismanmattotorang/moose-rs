@@ -94,7 +94,8 @@ pub fn refine(m: &Mesh, geometric: impl Fn(ElemType, usize, [f64; 3]) -> f64) ->
 }
 
 /// Affine map from the reference element to a child: `x -> offset + sum_k x_k axes_k`.
-struct Child {
+#[derive(Clone, Debug)]
+pub struct Child {
     offset: [f64; 3],
     axes: [[f64; 3]; 3],
 }
@@ -105,9 +106,44 @@ impl Child {
             axes: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
         }
     }
-    fn map(&self, r: [f64; 3]) -> [f64; 3] {
+    /// The place in the parent of a point of the child.
+    pub fn map(&self, r: [f64; 3]) -> [f64; 3] {
         let a = &self.axes;
         std::array::from_fn(|k| self.offset[k] + a[0][k] * r[0] + a[1][k] * r[1] + a[2][k] * r[2])
+    }
+}
+
+impl Child {
+    /// The place in the child of a point of the parent, in `dim` dimensions; the inverse of
+    /// [`Self::map`]. It lies outside the reference element if the point is not in the child.
+    pub fn inverse(&self, r: [f64; 3], dim: usize) -> [f64; 3] {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                *v = match i < dim && k < dim {
+                    true => self.axes[k][i],
+                    false => f64::from(i == k),
+                };
+            }
+        }
+        let b: [f64; 3] =
+            std::array::from_fn(|k| if k < dim { r[k] - self.offset[k] } else { 0.0 });
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // the rows of the inverse of m, from its columns
+        let c: [[f64; 3]; 3] = std::array::from_fn(|k| [m[0][k], m[1][k], m[2][k]]);
+        let det = dot(c[0], cross(c[1], c[2]));
+        [
+            dot(b, cross(c[1], c[2])) / det,
+            dot(b, cross(c[2], c[0])) / det,
+            dot(b, cross(c[0], c[1])) / det,
+        ]
     }
 }
 
@@ -161,7 +197,7 @@ fn tetrahedra(x: &[Point]) -> Vec<Child> {
         .collect()
 }
 
-fn children(t: ElemType, corners: &[Point]) -> Result<Vec<Child>> {
+pub(crate) fn children(t: ElemType, corners: &[Point]) -> Result<Vec<Child>> {
     match t.linear() {
         ElemType::Edge2 | ElemType::Quad4 | ElemType::Hex8 => {
             let d = t.dim();
@@ -211,7 +247,8 @@ fn children(t: ElemType, corners: &[Point]) -> Result<Vec<Child>> {
 }
 
 /// Whether a reference point lies on a side.
-fn on_side(t: ElemType, s: usize, r: [f64; 3]) -> bool {
+/// Whether a point of the reference element lies on a side.
+pub fn on_side(t: ElemType, s: usize, r: [f64; 3]) -> bool {
     let v: Vec<[f64; 3]> = t
         .side_vertices(s)
         .iter()

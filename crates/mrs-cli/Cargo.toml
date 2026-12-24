@@ -19,11 +19,16 @@ mrs-params.workspace = true
 mrs-exec.workspace = true
 mrs-actions.workspace = true
 mrs-test.workspace = true
+mrs-parallel.workspace = true
+mrs-control.workspace = true
+mrs-tui.workspace = true
 serde_json.workspace = true
 
 [features]
 # The option --petsc, for an installed PETSc; see docs/PETSC.md.
 petsc = ["mrs-actions/petsc"]
+# Runs under mpiexec with several processes, for an installed MPI; see docs/PARALLEL.md.
+mpi = ["mrs-parallel/mpi"]
 
 [[bin]]
 name = "moose-rs"
