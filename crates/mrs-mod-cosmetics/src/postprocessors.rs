@@ -137,7 +137,9 @@ fn lag(b: &mut Build) -> R {
             ))
         };
         if !(f > 0.0) || !f.is_finite() || !q.is_finite() {
-            return Err(refuse("the flux is not positive although an amount has passed"));
+            return Err(refuse(
+                "the flux is not positive although an amount has passed",
+            ));
         }
         let lag = c.t - q / f;
         // a falling flux makes Q/F larger than t; rounding alone is allowed a few ulps

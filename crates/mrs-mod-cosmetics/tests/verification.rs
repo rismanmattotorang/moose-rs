@@ -245,7 +245,7 @@ fn dose(thickness: &str, extra: &str, steps: usize) -> Problem {
 
 /// The input of [`dose`]; `more` adds lines to `[Postprocessors]`.
 fn dose_text(thickness: &str, extra: &str, steps: usize, more: &str) -> String {
-    (format!(
+    format!(
         "
 [GlobalParams]
   film_thickness = {thickness}
@@ -378,7 +378,7 @@ fn dose_text(thickness: &str, extra: &str, steps: usize, more: &str) -> String {
   nl_rel_tol = 1e-13
 []
 "
-    ))
+    )
 }
 
 fn balance(p: &Problem, what: &str) -> f64 {
@@ -587,6 +587,9 @@ fn lag_time_refuses_a_draining_dose() {
     let (mut p, e) = mrs_actions::build(&root, Path::new("test.i"), &Options::default(), &used)
         .unwrap_or_else(|e| panic!("{e}"));
     p.console = false;
-    let error = p.run(&e).expect_err("a draining dose has no lag time").to_string();
+    let error = p
+        .run(&e)
+        .expect_err("a draining dose has no lag time")
+        .to_string();
     assert!(error.contains("PermeationLagTime"), "{error}");
 }
