@@ -43,6 +43,11 @@ impl Film {
     /// would lose more than the solubility allows it to hold back.
     fn flux<T: Scalar>(&self, c: &Ctx, p: &[f64; 3], old: f64, u: T) -> T {
         let h = self.thickness.value(c, p);
+        // a thickness that is not positive has no flux; NaN stops the solve (diverged) where a
+        // finite number of the wrong sign would be taken for a result
+        if !(h > 0.0) {
+            return T::cst(f64::NAN);
+        }
         let unsaturated =
             (T::cst(old / h) - u) * (self.transfer / (1.0 + c.dt * self.transfer / h));
         match self.solubility {

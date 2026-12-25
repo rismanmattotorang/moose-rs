@@ -7,7 +7,7 @@
 use crate::film::{own_slot, runs_every_step};
 use crate::kernels::{RATE, p_sink};
 use crate::{D, K, K_DOC, none};
-use mrs_core::Result;
+use mrs_core::{Error, Result};
 use mrs_objects::{
     Base, Build, Builder, Class, Coupled, Ctx, General, Postprocessor, Prop, Qp, Reduce, Sampler,
 };
@@ -106,6 +106,12 @@ fn cumulative(b: &mut Build) -> R {
 /// amount crosses zero. Once the flux is steady this is the lag time, `L^2 / (6 D)` for a
 /// membrane of thickness `L` that starts empty. It is zero while nothing has passed.
 ///
+/// The lag time exists only for a flux that rises to a steady value. When the flux is falling,
+/// as it does for a finite dose that drains, `Q / F` exceeds `t` and the expression is negative
+/// and meaningless; the same holds for a flux that is zero or negative after something has
+/// passed. In those cases the postprocessor stops the run with an error instead of reporting a
+/// number.
+///
 /// Verification: `lag_time_of_a_membrane`.
 fn p_lag() -> InputParameters {
     none()
@@ -120,10 +126,25 @@ fn lag(b: &mut Build) -> R {
     let (rate, total) = (b.pp("flux")?, b.pp("cumulative")?);
     let f = move |c: &Ctx| {
         let (f, q) = (rate.get(c), total.get(c));
-        Ok(match f != 0.0 && q != 0.0 {
-            true => c.t - q / f,
-            false => 0.0,
-        })
+        if q == 0.0 {
+            return Ok(0.0);
+        }
+        let refuse = |why: &str| {
+            Error::input(format!(
+                "PermeationLagTime: {why} (flux {f:.6e}, cumulative amount {q:.6e}, t = {}). \
+                 A lag time exists only for a flux that rises to a steady value, not for a finite dose that drains.",
+                c.t
+            ))
+        };
+        if !(f > 0.0) || !f.is_finite() || !q.is_finite() {
+            return Err(refuse("the flux is not positive although an amount has passed"));
+        }
+        let lag = c.t - q / f;
+        // a falling flux makes Q/F larger than t; rounding alone is allowed a few ulps
+        if lag < -1e-9 * c.t.abs().max(f64::MIN_POSITIVE) {
+            return Err(refuse("the flux is falling"));
+        }
+        Ok(lag.max(0.0))
     };
     Ok(Postprocessor::General(General::Of(Box::new(f))))
 }

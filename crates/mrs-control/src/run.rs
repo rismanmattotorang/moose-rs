@@ -93,6 +93,8 @@ impl Run {
             |e: std::io::Error| Error::input(format!("cannot start '{}': {e}", program.display()));
         let mut command = std::process::Command::new(program);
         command.args(l.args);
+        // the token of the service is for clients; a solver, and what an input makes it start, has no use for it
+        command.env_remove("MOOSE_RS_TOKEN");
         match l.engine {
             Engine::Native => command.arg("--events").stdin(Stdio::piped()),
             // MOOSE takes no commands, and colours are for a terminal

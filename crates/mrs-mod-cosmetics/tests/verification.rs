@@ -240,7 +240,12 @@ fn lag_time_of_a_membrane() {
 /// A dose in a film on three layers; the dermis clears the active. `film` adds the lines that
 /// make the film dry.
 fn dose(thickness: &str, extra: &str, steps: usize) -> Problem {
-    run(&format!(
+    run(&dose_text(thickness, extra, steps, ""))
+}
+
+/// The input of [`dose`]; `more` adds lines to `[Postprocessors]`.
+fn dose_text(thickness: &str, extra: &str, steps: usize, more: &str) -> String {
+    (format!(
         "
 [GlobalParams]
   film_thickness = {thickness}
@@ -363,6 +368,7 @@ fn dose(thickness: &str, extra: &str, steps: usize) -> Problem {
     variable = u
     point = '0 0 0'
   []
+  {more}
 []
 [Executioner]
   type = Transient
@@ -554,4 +560,33 @@ fn an_estimate_without_an_interval_is_an_input_error() {
     let made = mrs_actions::build(&root, Path::new("test.i"), &Options::default(), &used);
     let message = made.err().expect("outside the domain").to_string();
     assert!(message.contains("outside [-3, 6]"), "{message}");
+}
+
+/// The lag time of a dose that drains has no meaning; the run must stop with an error and not
+/// write a (negative) number.
+#[test]
+fn lag_time_refuses_a_draining_dose() {
+    let text = dose_text(
+        "1e-5",
+        "",
+        240,
+        "[flux_out]
+    type = ClearanceRate
+    variable = u
+    block = 0
+    clearance_rate = 1e-3
+  []
+  [lag]
+    type = PermeationLagTime
+    flux = flux_out
+    cumulative = cleared
+  []",
+    );
+    let mut root = mrs_hit::parse("test.i", &text).expect("input");
+    let used = mrs_hit::expand(&mut root).expect("expansion").used;
+    let (mut p, e) = mrs_actions::build(&root, Path::new("test.i"), &Options::default(), &used)
+        .unwrap_or_else(|e| panic!("{e}"));
+    p.console = false;
+    let error = p.run(&e).expect_err("a draining dose has no lag time").to_string();
+    assert!(error.contains("PermeationLagTime"), "{error}");
 }

@@ -81,6 +81,16 @@ fn decode(text: &str, plus: bool) -> Result<String, Refusal> {
 
 /// Reads one request. `most_body` bounds its body.
 pub fn read(from: &mut impl BufRead, most_body: usize) -> Result<Request, Refusal> {
+    read_checked(from, most_body, |_| Ok(()))
+}
+
+/// Reads one request, calling `check` on its head before any of the body is read, so that a client
+/// that is not let in never makes the service read or hold its body.
+pub fn read_checked(
+    from: &mut impl BufRead,
+    most_body: usize,
+    check: impl FnOnce(&Request) -> Result<(), Refusal>,
+) -> Result<Request, Refusal> {
     let bad = |what: &str| refuse(400, format!("the request is not understood: {what}"));
     let mut head = (&mut *from).take(MOST_HEAD);
     let mut line = String::new();
@@ -142,9 +152,17 @@ pub fn read(from: &mut impl BufRead, most_body: usize) -> Result<Request, Refusa
     if length > most_body {
         return Err(refuse(413, "the body of the request is too large"));
     }
-    request.body = vec![0; length];
-    from.read_exact(&mut request.body)
+    check(&request)?;
+    // grows with what arrives; the claimed length is not trusted to allocate
+    let mut body = Vec::new();
+    (&mut *from)
+        .take(length as u64)
+        .read_to_end(&mut body)
         .map_err(|_| bad("its body ended early"))?;
+    if body.len() != length {
+        return Err(bad("its body ended early"));
+    }
+    request.body = body;
     Ok(request)
 }
 
@@ -200,6 +218,21 @@ mod tests {
 
     fn parse(text: &str) -> Result<Request, Refusal> {
         read(&mut text.as_bytes(), 16)
+    }
+
+    #[test]
+    fn a_refused_head_leaves_the_body_unread() {
+        let text = "POST /runs HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\n12345678";
+        let mut from = text.as_bytes();
+        let refused = read_checked(&mut from, 16, |_| Err(refuse(401, "no"))).expect_err("refused");
+        assert_eq!(refused.status, 401);
+        assert_eq!(from, b"12345678", "the body must still be waiting");
+    }
+
+    #[test]
+    fn a_body_shorter_than_its_length_is_refused() {
+        let r = parse("POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\n123");
+        assert_eq!(r.expect_err("short").status, 400);
     }
 
     #[test]

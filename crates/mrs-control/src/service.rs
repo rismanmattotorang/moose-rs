@@ -26,13 +26,13 @@ use crate::registry::{self, Config, OWN, Registry, Source, Status};
 use crate::run::Engine;
 use mrs_core::{Error, Result};
 use serde_json::{Value, json};
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Header with the token; `Authorization: Bearer` is taken as well.
 pub const TOKEN: &str = "x-moose-rs-token";
@@ -42,6 +42,25 @@ const MOST_BODY: usize = 64 << 20;
 const MOST_OPEN: usize = 64;
 /// A request must arrive in this time.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// The time a whole request may take to arrive; `PATIENCE` alone bounds only each single read.
+const WHOLE_REQUEST: Duration = Duration::from_secs(60);
+
+/// A stream that fails once the time for the whole request has passed.
+struct Until {
+    stream: TcpStream,
+    end: Instant,
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let _ = self.stream.set_read_timeout(Some(left.min(PATIENCE)));
+        self.stream.read(buf)
+    }
+}
 /// A stream without news says so this often, which also finds a reader that has gone.
 const BEAT: Duration = Duration::from_secs(5);
 
@@ -158,11 +177,13 @@ impl Server {
         let Ok(mut out) = stream.try_clone() else {
             return;
         };
-        let request = http::read(&mut BufReader::new(stream), MOST_BODY);
-        let done = request.and_then(|r| {
-            self.guard(&r)?;
-            self.route(&r, &mut out)
-        });
+        let until = Until {
+            stream,
+            end: Instant::now() + WHOLE_REQUEST,
+        };
+        // the name and the token are judged from the head, before a body is read
+        let request = http::read_checked(&mut BufReader::new(until), MOST_BODY, |r| self.guard(r));
+        let done = request.and_then(|r| self.route(&r, &mut out));
         let sent = match done {
             Ok(None) => Ok(()),
             Ok(Some((status, body))) => {

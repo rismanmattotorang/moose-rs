@@ -83,7 +83,7 @@ Every class also takes the parameters common to its system (`variable`, `block`,
 | `PermeationFlux` | Postprocessors | $\int -K D \nabla u\cdot n\,dS$ over its boundary | `variable`, `diffusivity`, `partition_coefficient` |
 | `ClearanceRate` | Postprocessors | $\int K k u\,dV$ | `variable`, `clearance_rate`, `partition_coefficient` |
 | `CumulativePermeation` | Postprocessors | $Q$: adds $\Delta t\,F$ every step | `flux` (a `PermeationFlux` or `ClearanceRate`) |
-| `PermeationLagTime` | Postprocessors | $t - Q/F$; zero while nothing has passed | `flux`, `cumulative` |
+| `PermeationLagTime` | Postprocessors | $t - Q/F$; zero while nothing has passed; stops the run with an error when the flux is not positive or is falling (a draining finite dose has no lag time) | `flux`, `cumulative` |
 
 Notes for use:
 
