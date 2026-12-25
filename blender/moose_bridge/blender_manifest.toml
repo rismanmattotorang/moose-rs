@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "moose_bridge"
+version = "0.1.0"
+name = "MOOSE Bridge"
+tagline = "Tag regions and boundaries, solve with moose-rs, show results"
+maintainer = "Gaussian R&D Team"
+type = "add-on"
+website = "https://github.com/rismanmattotorang/moose-rs"
+tags = ["Mesh", "Physics"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 Gaussian R&D Team"]
+
+[permissions]
+files = "Write run folders; start the mesher and moose-rs there"
