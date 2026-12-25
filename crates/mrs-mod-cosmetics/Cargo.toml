@@ -1,0 +1,24 @@
+[package]
+name = "mrs-mod-cosmetics"
+description = "Transport of actives through layered skin: partitioned diffusion, finite dose, drying film"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mrs-core.workspace = true
+mrs-ad.workspace = true
+mrs-params.workspace = true
+mrs-objects.workspace = true
+
+[dev-dependencies]
+mrs-actions.workspace = true
+mrs-exec.workspace = true
+mrs-hit.workspace = true

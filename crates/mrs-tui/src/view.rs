@@ -9,8 +9,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
-use ratatui::text::Line;
-use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph, Row, Table};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Axis, Block, Chart, Clear, Dataset, GraphType, Paragraph, Row, Table};
+
+/// Below this width the charts and the table are stacked instead of side by side.
+const NARROW: u16 = 100;
 
 /// A number in the way of the solver's console.
 fn number(x: f64) -> String {
@@ -65,17 +68,78 @@ fn chart(f: &mut Frame, area: Rect, title: &str, series: &[(f64, f64)], x: &str,
     f.render_widget(c, area);
 }
 
+/// The last `width` values of a series as a line of block characters, scaled to their own
+/// extent; a series that does not change is drawn at half height.
+pub(crate) fn sparkline(series: &[(f64, f64)], width: usize) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let from = series.len().saturating_sub(width);
+    let values: Vec<f64> = series[from..]
+        .iter()
+        .map(|p| p.1)
+        .filter(|v| v.is_finite())
+        .collect();
+    let (lo, hi) = values
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        });
+    values
+        .iter()
+        .map(|&v| {
+            if hi > lo {
+                LEVELS[(((v - lo) / (hi - lo)) * 7.0).round() as usize]
+            } else {
+                LEVELS[3]
+            }
+        })
+        .collect()
+}
+
+/// How a line of the console is drawn: what failed in red, what is doubtful in yellow, what
+/// converged in green.
+pub(crate) fn console_style(line: &str) -> Style {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("not converge")
+        || lower.contains("diverged")
+        || lower.contains("error")
+        || lower.contains("failed")
+    {
+        Style::default().fg(Color::Red)
+    } else if lower.contains("warning") {
+        Style::default().fg(Color::Yellow)
+    } else if lower.contains("converged") {
+        Style::default().fg(Color::Green)
+    } else {
+        Style::default()
+    }
+}
+
 fn status(p: &Panel) -> Line<'static> {
     let h = &p.history;
-    let state = match h.state {
+    let (label, colour) = match h.state {
+        State::Running => ("RUNNING".to_string(), Color::Green),
+        State::Finished { ok: true } => ("FINISHED".to_string(), Color::Blue),
+        State::Finished { ok: false } => ("NOT CONVERGED".to_string(), Color::Red),
+        State::Exited(Some(c)) => (format!("ENDED, CODE {c}"), Color::Red),
+        State::Exited(None) => ("ENDED BY A SIGNAL".to_string(), Color::Red),
+    };
+    // the plain words stay in the line, so that a screen reader and a test read the same
+    let word = match h.state {
         State::Running => "running".to_string(),
         State::Finished { ok: true } => "finished".to_string(),
         State::Finished { ok: false } => "finished, not converged".to_string(),
         State::Exited(Some(c)) => format!("ended with code {c}"),
         State::Exited(None) => "ended by a signal".to_string(),
     };
+    let badge = Span::styled(
+        format!(" {label} "),
+        Style::default()
+            .fg(Color::Black)
+            .bg(colour)
+            .add_modifier(Modifier::BOLD),
+    );
     let mut text = format!(
-        " {} | {state} | step {} time {} dt {} | failed steps {}",
+        " {} | {word} | step {} time {} dt {} | failed steps {}",
         p.title,
         h.step,
         number(h.time),
@@ -88,7 +152,7 @@ fn status(p: &Panel) -> Line<'static> {
     if h.refused > 0 {
         text += &format!(" | {} records refused", h.refused);
     }
-    Line::from(text)
+    Line::from(vec![badge, Span::raw(text)])
 }
 
 fn help(p: &Panel) -> Line<'static> {
@@ -100,27 +164,112 @@ fn help(p: &Panel) -> Line<'static> {
         } else {
             format!("   [{}]", p.notice)
         };
-        format!(" s stop  c checkpoint  / filter  arrows scroll  q quit{notice}")
+        format!(
+            " s stop  c checkpoint  / filter  arrows scroll  End follow  ? help  q quit{notice}"
+        )
     };
     Line::from(text)
+}
+
+/// The table of postprocessors: value, change since the previous step, and the course so far.
+fn table(f: &mut Frame, area: Rect, p: &Panel, bold: Style) {
+    let h = &p.history;
+    let trend = usize::from(area.width.saturating_sub(44)).clamp(4, 24);
+    let rows = h.names.iter().zip(&h.values).map(|(name, series)| {
+        let last = series.last().map_or(f64::NAN, |q| q.1);
+        let change = match series.len() {
+            0 | 1 => String::new(),
+            n => {
+                let d = last - series[n - 2].1;
+                format!("{}{}", if d >= 0.0 { "+" } else { "" }, number(d))
+            }
+        };
+        let mut cells = vec![name.clone(), number(last), change];
+        if area.width >= 50 {
+            cells.push(sparkline(series, trend));
+        }
+        Row::new(cells)
+    });
+    // the course needs room; without it the table keeps the numbers whole
+    let with_course = area.width >= 50;
+    let mut widths = vec![
+        Constraint::Min(13),
+        Constraint::Length(13),
+        Constraint::Length(13),
+    ];
+    let mut header = vec!["Postprocessor", "Value", "Change"];
+    if with_course {
+        widths.push(Constraint::Min(4));
+        header.push("Course");
+    }
+    let t = Table::new(rows, widths)
+        .header(Row::new(header).style(bold))
+        .block(Block::bordered().title("Postprocessors"));
+    f.render_widget(t, area);
+}
+
+/// The keys, over everything else.
+fn help_overlay(f: &mut Frame) {
+    let lines = [
+        "Keys",
+        "",
+        "  s          stop after the present step, with the final output",
+        "  c          write a checkpoint after the present step",
+        "  /          filter the console; Enter or Esc ends the filter",
+        "  Up, Down   scroll the console by a line",
+        "  PgUp, PgDn scroll by ten lines",
+        "  End        follow the newest line again",
+        "  ?          this help",
+        "  q, Ctrl-C  leave the panel (the run goes on only if it was started elsewhere)",
+        "",
+        "Console colours: red failed or diverged, yellow warning, green converged.",
+        "Any key closes this window.",
+    ];
+    let area = f.area();
+    let width = 78.min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(lines.iter().map(|l| Line::from(*l)).collect::<Vec<_>>())
+            .block(Block::bordered().title("Help")),
+        popup,
+    );
 }
 
 /// Draws the whole panel.
 pub fn draw(f: &mut Frame, p: &Panel) {
     let h = &p.history;
+    let narrow = f.area().width < NARROW;
     let [top, middle, console, bottom] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Percentage(45),
+        Constraint::Percentage(if narrow { 60 } else { 45 }),
         Constraint::Min(4),
         Constraint::Length(1),
     ])
     .areas(f.area());
     let bold = Style::default().add_modifier(Modifier::BOLD);
     f.render_widget(Paragraph::new(status(p)).style(bold), top);
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(middle);
-    let [residuals, steps] =
-        Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(left);
+    // wide: charts left, table right; narrow: everything in one column
+    let (left, right) = if narrow {
+        let [l, r] = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
+            .areas(middle);
+        (l, r)
+    } else {
+        let [l, r] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .areas(middle);
+        (l, r)
+    };
+    let [residuals, steps] = if narrow {
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(left)
+    } else {
+        Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(left)
+    };
     // a residual of zero has no logarithm: it is drawn at the smallest positive number
     let log: Vec<(f64, f64)> = (h.nonlinear.iter())
         .map(|&(k, r)| (k, r.max(f64::MIN_POSITIVE).log10()))
@@ -134,33 +283,29 @@ pub fn draw(f: &mut Frame, p: &Panel) {
         "log10 |R|",
     );
     chart(f, steps, "Step size", &h.steps, "time", "dt");
-    let rows = h
-        .latest()
-        .map(|(n, v)| Row::new(vec![n.to_string(), number(v)]));
-    let table = Table::new(
-        rows,
-        [Constraint::Percentage(55), Constraint::Percentage(45)],
-    )
-    .header(Row::new(vec!["Postprocessor", "Value"]).style(bold))
-    .block(Block::bordered().title("Postprocessors"));
-    f.render_widget(table, right);
+    table(f, right, p, bold);
     let room = usize::from(console.height.saturating_sub(2));
     let lines: Vec<&str> = h.lines(&p.filter).collect();
-    let end = lines
-        .len()
-        .saturating_sub(p.back.min(lines.len().saturating_sub(room)));
+    let back = p.back.min(lines.len().saturating_sub(room));
+    let end = lines.len().saturating_sub(back);
     let shown: Vec<Line> = (lines[end.saturating_sub(room)..end].iter())
-        .map(|l| Line::from(l.to_string()))
+        .map(|l| Line::styled(l.to_string(), console_style(l)))
         .collect();
-    let title = match p.filter.is_empty() {
+    let mut title = match p.filter.is_empty() {
         true => "Console".to_string(),
         false => format!("Console, lines with '{}'", p.filter),
     };
+    if back > 0 {
+        title += &format!(", {back} lines back, End follows");
+    }
     f.render_widget(
         Paragraph::new(shown).block(Block::bordered().title(title)),
         console,
     );
     f.render_widget(Paragraph::new(help(p)), bottom);
+    if p.help {
+        help_overlay(f);
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +431,93 @@ mod tests {
         assert!(screen(&p, 110, 32).contains("| finished |"));
         let stop = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(p.key(stop), Some(Action::Quit));
+    }
+
+    #[test]
+    fn sparklines_follow_the_course_of_a_series() {
+        let rising: Vec<(f64, f64)> = (0..8).map(|i| (f64::from(i), f64::from(i))).collect();
+        assert_eq!(sparkline(&rising, 8), "▁▂▃▄▅▆▇█");
+        // 5, 6, 7 scaled to their own extent: 0, 0.5 and 1 of seven steps, and 3.5 rounds up
+        assert_eq!(sparkline(&rising, 3), "▁▅█");
+        let flat = [(0.0, 5.0), (1.0, 5.0)];
+        assert_eq!(sparkline(&flat, 4), "▄▄");
+        assert_eq!(sparkline(&[], 4), "");
+        // a value that is not a number is left out, not drawn as a spike
+        assert_eq!(
+            sparkline(&[(0.0, 1.0), (1.0, f64::NAN), (2.0, 2.0)], 3),
+            "▁█"
+        );
+    }
+
+    #[test]
+    fn the_table_shows_the_change_and_the_course() {
+        let text = screen(&panel(), 130, 36);
+        for part in ["Change", "Course", "+0.500000", "▁"] {
+            assert!(text.contains(part), "'{part}' is missing in\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_console_marks_what_went_wrong() {
+        let red = Style::default().fg(Color::Red);
+        for l in [
+            "Solve Did NOT Converge!",
+            "Error: no such variable",
+            "Diverged",
+            "step failed",
+        ] {
+            assert_eq!(console_style(l), red, "{l}");
+        }
+        assert_eq!(
+            console_style(" Solve Converged!"),
+            Style::default().fg(Color::Green)
+        );
+        assert_eq!(
+            console_style("Warning: tolerance"),
+            Style::default().fg(Color::Yellow)
+        );
+        assert_eq!(console_style("Time Step 3"), Style::default());
+    }
+
+    #[test]
+    fn a_narrow_terminal_stacks_the_parts_and_a_wide_one_does_not() {
+        for (w, h) in [(80, 40), (99, 40)] {
+            let t = screen(&panel(), w, h);
+            for part in [
+                "Nonlinear residual",
+                "Step size",
+                "Postprocessors",
+                "Console",
+            ] {
+                assert!(t.contains(part), "{w}x{h}: '{part}' is missing in\n{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_window_opens_and_any_key_closes_it() {
+        let mut p = panel();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        assert!(!screen(&p, 110, 32).contains("Console colours"));
+        assert_eq!(p.key(key(KeyCode::Char('?'))), None);
+        assert!(screen(&p, 110, 32).contains("Console colours"));
+        // the key that closes it does nothing else: 's' must not stop the run here
+        assert_eq!(p.key(key(KeyCode::Char('s'))), None);
+        assert!(!screen(&p, 110, 32).contains("Console colours"));
+        // a small screen still draws
+        p.key(key(KeyCode::Char('?')));
+        let _ = screen(&p, 20, 6);
+    }
+
+    #[test]
+    fn scrolling_says_how_far_back_it_is() {
+        let mut p = panel();
+        for i in 0..40 {
+            p.history.apply(Message::Log(format!("line {i}")));
+        }
+        assert!(!screen(&p, 110, 20).contains("lines back"));
+        p.back = 2;
+        assert!(screen(&p, 110, 20).contains("2 lines back, End follows"));
     }
 
     #[test]

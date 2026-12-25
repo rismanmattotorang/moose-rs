@@ -10,6 +10,7 @@
 //! the control plane, which the solver follows at the end of its present step.
 //!
 //! Not here yet: a list of several runs, and changes of controllable parameters.
+//! The mouse is not used: every function is on a key, and `?` lists them.
 #![forbid(unsafe_code)]
 
 mod view;
@@ -47,6 +48,8 @@ pub struct Panel {
     pub back: usize,
     /// Last thing the panel did, for the status line.
     pub notice: String,
+    /// The window with the keys is open.
+    pub help: bool,
 }
 
 impl Panel {
@@ -57,6 +60,11 @@ impl Panel {
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
             return Some(Action::Quit);
+        }
+        if self.help {
+            // any key closes the window and does nothing else
+            self.help = false;
+            return None;
         }
         if self.typing {
             match k.code {
@@ -76,6 +84,7 @@ impl Panel {
             KeyCode::Char('s') if running => return Some(Action::Send(Command::Stop)),
             KeyCode::Char('c') if running => return Some(Action::Send(Command::Checkpoint)),
             KeyCode::Char('/') => self.typing = true,
+            KeyCode::Char('?') => self.help = true,
             KeyCode::Up => self.back += 1,
             KeyCode::Down => self.back = self.back.saturating_sub(1),
             KeyCode::PageUp => self.back += 10,

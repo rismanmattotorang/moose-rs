@@ -15,3 +15,22 @@
 # results of examples
 /examples/*.e
 /examples/*.csv
+# Blender integration: environments and build products
+/blender/.venv
+/blender/dist
+/blender/moose_bridge/lib
+/blender/.pytest_cache
+/blender/**/__pycache__
+# Python client: caches and build products
+/python/**/__pycache__
+/python/.pytest_cache
+/python/*.egg-info
+/python/build
+/python/dist
+# what a service keeps of its runs (docs/SERVICE.md)
+.moose-rs/
+
+# sample pipelines: environment and generated reports
+/pipelines/.venv
+/pipelines/**/__pycache__
+/pipelines/report*

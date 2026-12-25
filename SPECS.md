@@ -327,8 +327,10 @@ moose-rs/
 │  ├─ mrs-lsp             language server (tower-lsp-server)
 │  ├─ mrs-test            TestHarness-compatible runner, 15 tester types
 │  ├─ mrs-py              PyO3 bindings
+│  ├─ mrs-sdk             for developers: blocking client of the service; registration of own classes (release 0.1)
 │  ├─ mrs-cli             `moose-rs -i input.i` (MOOSE-compatible flags), `form`, `serve`, `test`, `tui`
 │  └─ mrs-tui             Ratatui terminal panel
+├─ python/             package `moose_rs`: client of the service in plain Python (release 0.1; `mrs-py` binds in process later)
 ├─ gui/                workspace of the workbench for desktop and browser (GPUI): mrs-gui-core, mrs-gui-server, mrs-gui
 ├─ tests/              { upstream-specs (read-only mirror), golden, unit, fuzz, bench }
 ├─ xtask/              oracle builds, corpus index, bundle planner, parity tracker, A/B reports
@@ -959,6 +961,8 @@ One service owns: the **run registry** (content-addressed inputs, state, provena
 | `/runs/{id}/fields` | reduced geometry and arrays (binary), time index |
 | `/models` | list back ends and models; `predict_property` |
 
+**State in release 0.1 (decision D22, `docs/SERVICE.md`).** `moose-rs serve` offers `/schema`, `/runs` (create, list, get, cancel, checkpoint), `/runs/{id}/events` as server-sent events and `/runs/{id}/files` as bytes, over HTTP/1.1 on the loopback address, written on the standard library; controls, fields, models, fork, recover and budgets are open. A run may name the upstream engine (decision D21).
+
 gRPC (`tonic`) is the canonical definition; HTTP (`axum`) and MCP tools (`rmcp`) are generated from it. Field payloads are binary with a fixed header (array name, components, element type, byte order, length); tabular streams are Arrow record batches. Access is capability-scoped; every mutating call is written to the audit log.
 
 ### 19.2 Web and desktop workbench (`gui/`)
@@ -1147,6 +1151,8 @@ Every architecture decision rests on a proved statement of the technical report 
 | D17 | Perfusion as a reaction kernel; scaled concentration for layered diffusion | Props 12, 13 | — | C6-a, C6-b |
 | D18 | Derivatives across gaps act through differences: the matrix holds the exact derivatives of each side, and Newton–Krylov adds the action of the far side as a difference of the gap terms alone, preconditioned by that matrix. The closest points are found once, since meshes do not move yet | Prop. 2 applied to a part of the residual; differences of the whole residual lose the digits of stiff bodies | DR2 | T6 (flux balance), series resistance |
 | D19 | One workbench in Rust and GPUI for desktop and browser, with the functions of Peacock, replaces React, Tauri, Nivo and vtk.js | One source for both front ends; docs/gui/SPECS.md, section 2 | — | docs/gui/ROADMAP.md |
+| D21 | An **upstream engine**: a run may be solved by an unmodified MOOSE executable that the user built, started as a child process on the same input. Its console (time steps, residual norms, end of a solve, table of postprocessors) is translated into the events of a native run, and its result files are left in the folder of the run. The engine is named by the caller with the executable (`moose-rs run --engine upstream --upstream-exe`, or the field `engine` of a run of a service that was started with that executable); nothing chooses it silently, and the structured error of an unported object names it as an option. MOOSE and libMesh are not linked into the solver | The boundary between Rust and C++ is a process: no memory is shared, and a fault of one side cannot corrupt the other. Linking MOOSE would bring its build of hours to every user (section 5.2). Invariant 12 holds: an unported object is still an error, not a substitution | — | `crates/mrs-sdk/tests/service.rs` (`simple_diffusion.i` by `moose_test-opt`), `docs/SERVICE.md` |
+| D22 | The first service (`moose-rs serve`) speaks HTTP/1.1 on the loopback address with server-sent events for the stream of a run, written on the standard library with threads; the content address of an input is a SHA-256 written in `mrs-control`. The token is read from the random device of the system and handed over in a file that only the user can read. The Python package is a client of this service in plain Python | One run has two pipes and a stream has one reader: threads suffice (as D20), and the solver's workspace stays free of an asynchronous runtime and of new dependencies. Alternatives: `axum` 0.8 with `tokio` (selected in section 20.2 for the generated interfaces and kept for them; WebSocket would add `tokio-tungstenite`), PyO3 (selected for `mrs-py`, which binds in process and needs a build per Python version) | — | `crates/mrs-control` (unit tests), `crates/mrs-sdk/tests/service.rs`, `python/tests` |
 | H1–H6 | CPU throughput, device throughput, cost of the libMesh shim, corpus runs unchanged, chemical language models, one GPUI code base | **Hypotheses** (§11.1) | — | gates G1–G7 |
 
 ## Appendix E — Review of v1.0 against the implementation (v1.0 → v1.1)

@@ -3,6 +3,7 @@
 
 //! A solver as a child process.
 
+use crate::upstream::Translator;
 use crate::wire::{self, Command, RECORD};
 use mrs_core::{Error, Result};
 use mrs_exec::Event;
@@ -32,18 +33,75 @@ pub struct Run {
     audit: Option<PathBuf>,
     ended: bool,
     readers: Vec<std::thread::JoinHandle<()>>,
+    engine: Engine,
+}
+
+/// Which program solves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// `moose-rs`, which reports events and takes commands.
+    #[default]
+    Native,
+    /// An unmodified MOOSE executable, whose console is translated (decision D21).
+    Upstream,
+}
+
+impl Engine {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Upstream => "upstream",
+        }
+    }
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Native, Self::Upstream]
+            .into_iter()
+            .find(|e| e.word() == word)
+    }
+}
+
+/// How a solver is started.
+#[derive(Clone, Debug)]
+pub struct Launch<'a> {
+    pub program: &'a Path,
+    /// For the native engine `--events` is added.
+    pub args: &'a [OsString],
+    /// The working directory, if not that of this process.
+    pub folder: Option<&'a Path>,
+    pub engine: Engine,
+    /// Commands sent later are appended to this file.
+    pub audit: Option<PathBuf>,
 }
 
 impl Run {
     /// Starts `program` with `args` and `--events`. Commands sent later are appended to the
     /// file `audit`, if one is given.
     pub fn start(program: &Path, args: &[OsString], audit: Option<PathBuf>) -> Result<Self> {
+        Self::launch(Launch {
+            program,
+            args,
+            folder: None,
+            engine: Engine::Native,
+            audit,
+        })
+    }
+
+    /// Starts a solver as [`Launch`] says.
+    pub fn launch(l: Launch) -> Result<Self> {
+        let program = l.program;
         let failed =
             |e: std::io::Error| Error::input(format!("cannot start '{}': {e}", program.display()));
-        let mut child = std::process::Command::new(program)
-            .args(args)
-            .arg("--events")
-            .stdin(Stdio::piped())
+        let mut command = std::process::Command::new(program);
+        command.args(l.args);
+        match l.engine {
+            Engine::Native => command.arg("--events").stdin(Stdio::piped()),
+            // MOOSE takes no commands, and colours are for a terminal
+            Engine::Upstream => command.args(["--color", "off"]).stdin(Stdio::null()),
+        };
+        if let Some(folder) = l.folder {
+            command.current_dir(folder);
+        }
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -62,18 +120,34 @@ impl Run {
                 }
             }));
         }
+        let engine = l.engine;
         if let Some(out) = out {
             readers.push(std::thread::spawn(move || {
                 let mut out = BufReader::new(out);
                 let mut bytes = Vec::new();
+                let mut console = Translator::default();
+                let mut tell = |line: &str| match engine {
+                    Engine::Native => tx.send(read_line(line)).is_ok(),
+                    Engine::Upstream => {
+                        let events = console.line(line);
+                        tx.send(Message::Log(line.to_string())).is_ok()
+                            && events
+                                .into_iter()
+                                .all(|e| tx.send(Message::Event(e)).is_ok())
+                    }
+                };
                 // the console may hold bytes that are not text
                 while out.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
                     let line = String::from_utf8_lossy(&bytes);
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    if tx.send(read_line(line)).is_err() {
-                        break;
+                    if !tell(line.trim_end_matches(['\n', '\r'])) {
+                        return;
                     }
                     bytes.clear();
+                }
+                if engine == Engine::Upstream {
+                    for e in console.end() {
+                        let _ = tx.send(Message::Event(e));
+                    }
                 }
             }));
         }
@@ -81,9 +155,10 @@ impl Run {
             stdin: child.stdin.take(),
             child,
             messages,
-            audit,
+            audit: l.audit,
             ended: false,
             readers,
+            engine,
         })
     }
 
@@ -105,6 +180,11 @@ impl Run {
             out.extend(self.messages.try_iter());
             self.stdin = None;
             if !std::mem::replace(&mut self.ended, true) {
+                if self.engine == Engine::Upstream {
+                    // MOOSE does not say that it finished; its exit code does
+                    let ok = status.success();
+                    out.push(Message::Event(Event::Finished { ok }));
+                }
                 out.push(Message::Exited(status.code()));
             }
         }
@@ -114,6 +194,11 @@ impl Run {
     /// Asks the solver for something at the end of its present step.
     pub fn send(&mut self, c: Command) -> Result<()> {
         let failed = |e: std::io::Error| Error::input(format!("cannot reach the solver: {e}"));
+        if self.engine == Engine::Upstream && !self.ended {
+            return Err(Error::input(
+                "the upstream engine takes no commands; a run of it can only be ended",
+            ));
+        }
         let Some(stdin) = &mut self.stdin else {
             return Err(Error::input("the solver has ended"));
         };

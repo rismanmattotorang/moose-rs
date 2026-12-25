@@ -38,11 +38,20 @@ target/release/moose-rs tui -i input.i [the options of a run]
 
 The panel starts the solver as a child and shows the nonlinear residual history, the step sizes,
 the latest postprocessor values, the console with a filter, and the contraction factor of a coupled
-iteration. Keys: `s` stop after this step, `c` checkpoint, `/` filter, arrows scroll, `q` quit.
+iteration. The status line carries a coloured badge for the state; the table of postprocessors shows
+each value, its change since the previous step and its course as a line of block characters; console
+lines are red when they report a failure, yellow for a warning, green for convergence; below 100
+columns the charts and the table are stacked. Keys: `s` stop after this step, `c` checkpoint, `/`
+filter, arrows and Page keys scroll (the title of the console says how far back it is, `End`
+follows the newest line again), `?` lists the keys, `q` quit.
 Commands are recorded in `input.audit.log`.
+
+## Several runs
+
+The registry and queue of runs, the service `moose-rs serve` over HTTP, the upstream engine and
+the clients in Rust and Python are described in [SERVICE.md](SERVICE.md).
 
 ## Not there yet
 
-The registry and queue of runs, the schema and field resources, the network interfaces (gRPC,
-WebSocket), the web and desktop panel, a list of several runs in the terminal panel and changes of
-controllable parameters from a panel (`SPECS.md` §19).
+The field resources, the interfaces in gRPC and WebSocket, a list of several runs in the terminal
+panel and changes of controllable parameters from a panel (`SPECS.md` §19).

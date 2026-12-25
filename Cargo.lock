@@ -668,6 +668,8 @@ dependencies = [
  "mrs-hit",
  "mrs-io",
  "mrs-mesh",
+ "mrs-mod-biophysics",
+ "mrs-mod-cosmetics",
  "mrs-mod-heat-transfer",
  "mrs-multiapp",
  "mrs-objects",
@@ -800,6 +802,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "mrs-mod-biophysics"
+version = "0.1.0"
+dependencies = [
+ "mrs-actions",
+ "mrs-ad",
+ "mrs-core",
+ "mrs-exec",
+ "mrs-hit",
+ "mrs-objects",
+ "mrs-params",
+]
+
+[[package]]
+name = "mrs-mod-cosmetics"
+version = "0.1.0"
+dependencies = [
+ "mrs-actions",
+ "mrs-ad",
+ "mrs-core",
+ "mrs-exec",
+ "mrs-hit",
+ "mrs-objects",
+ "mrs-params",
+]
+
+[[package]]
 name = "mrs-mod-heat-transfer"
 version = "0.1.0"
 dependencies = [
@@ -861,6 +889,20 @@ dependencies = [
 [[package]]
 name = "mrs-petsc-sys"
 version = "0.1.0"
+
+[[package]]
+name = "mrs-sdk"
+version = "0.1.0"
+dependencies = [
+ "mrs-actions",
+ "mrs-ad",
+ "mrs-control",
+ "mrs-core",
+ "mrs-exec",
+ "mrs-objects",
+ "mrs-params",
+ "serde_json",
+]
 
 [[package]]
 name = "mrs-test"

@@ -114,10 +114,50 @@ pub(crate) struct Reader<'a> {
     pub forest: RefCell<Option<mrs_mesh::Forest>>,
 }
 
-/// Every ported class of the framework and of the modules.
+/// Classes that an application added by [`register`].
+static EXTENSIONS: std::sync::RwLock<Vec<&'static mrs_objects::Class>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Adds classes of an application to those of the framework and its modules, before an input
+/// is built (`mrs-sdk`, `extend`). A name that exists already is an error: a class is never
+/// replaced by another one.
+pub fn register(classes: &'static [mrs_objects::Class]) -> Result<()> {
+    let mut known = EXTENSIONS.write().unwrap_or_else(|e| e.into_inner());
+    for (i, c) in classes.iter().enumerate() {
+        let taken = |o: &mrs_objects::Class| o.name == c.name;
+        if registry_of(&known).any(taken) || classes[..i].iter().any(taken) {
+            return Err(Error::input(format!(
+                "a class named '{}' is registered already",
+                c.name
+            )));
+        }
+    }
+    known.extend(classes);
+    Ok(())
+}
+
+fn registry_of<'a>(
+    added: &'a [&'static mrs_objects::Class],
+) -> impl Iterator<Item = &'static mrs_objects::Class> + 'a {
+    let modules = [
+        mrs_mod_heat_transfer::CLASSES,
+        mrs_mod_biophysics::CLASSES,
+        mrs_mod_cosmetics::CLASSES,
+    ];
+    let modules = modules.into_iter().flatten().copied().flatten();
+    (mrs_objects::registry().chain(modules)).chain(added.iter().copied())
+}
+
+/// Every ported class of the framework and of the modules, and those that were added.
 pub(crate) fn registry() -> impl Iterator<Item = &'static mrs_objects::Class> {
-    let modules = mrs_mod_heat_transfer::CLASSES.iter().copied().flatten();
-    mrs_objects::registry().chain(modules)
+    let added = EXTENSIONS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let modules = [
+        mrs_mod_heat_transfer::CLASSES,
+        mrs_mod_biophysics::CLASSES,
+        mrs_mod_cosmetics::CLASSES,
+    ];
+    let modules = modules.into_iter().flatten().copied().flatten();
+    (mrs_objects::registry().chain(modules)).chain(added)
 }
 pub(crate) fn find_class(name: &str) -> Option<&'static mrs_objects::Class> {
     registry().find(|c| c.name == name)

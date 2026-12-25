@@ -18,6 +18,9 @@ usage:
   moose-rs -i FILE... [Block/param=value ...] [options]   solve a problem
   moose-rs test --spec PATH... [options]                  run MOOSE test specs unchanged
   moose-rs tui -i FILE... [options]                       solve under the terminal panel
+  moose-rs serve [FOLDER] [options]                       registry and queue of runs over HTTP (docs/SERVICE.md)
+  moose-rs run --engine upstream --upstream-exe EXE -i FILE...
+                                                          the same input by an unmodified MOOSE executable
   moose-rs --json                                         print classes and their parameters
   mpiexec -n N moose-rs -i FILE...                        the same run by N processes (docs/PARALLEL.md)
 
@@ -43,8 +46,24 @@ options of `test`:
   -v                       list every test, not only the failures";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `run` names the engine; without it, or with `native`, the engine is this program
+    let mut upstream = None;
+    if args.first().is_some_and(|a| a == "run") {
+        args.remove(0);
+        match mrs_control::upstream::take_engine(&mut args) {
+            Ok(exe) => upstream = exe,
+            Err(e) => {
+                eprintln!("\n*** ERROR ***\n{e}\n");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let result = match args.first().map(String::as_str) {
+        _ if upstream.is_some() => {
+            let exe = upstream.unwrap_or_default();
+            mrs_control::upstream::command(&exe, &args)
+        }
         None | Some("-h" | "--help") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -62,6 +81,9 @@ fn main() -> ExitCode {
         }
         Some("test") => test(&args[1..]),
         Some("tui") => panel(&args[1..]),
+        Some("serve") => std::env::current_exe()
+            .map_err(Error::from)
+            .and_then(|program| mrs_control::service::command(&args[1..], &program)),
         _ => {
             let processes = match mrs_parallel::start() {
                 Ok(p) => p,
@@ -105,6 +127,10 @@ fn main() -> ExitCode {
                 "*** ERROR ***"
             };
             eprintln!("\n{title}\n{e}\n");
+            if e.kind == ErrorKind::NotPorted {
+                // the other engine is named, never chosen (decision D21)
+                eprintln!("{}\n", mrs_control::upstream::HINT);
+            }
             ExitCode::FAILURE
         }
     }
