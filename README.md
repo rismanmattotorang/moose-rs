@@ -12,7 +12,7 @@
 <a href="#run-it-in-two-minutes"><b>Get started</b></a> &nbsp;·&nbsp;
 <a href="#what-we-can-prove-today"><b>Evidence</b></a> &nbsp;·&nbsp;
 <a href="#how-it-works"><b>Technology</b></a> &nbsp;·&nbsp;
-<a href="#where-it-is-going"><b>Roadmap</b></a> &nbsp;·&nbsp;
+<a href="#from-molecule-to-report"><b>Pipelines</b></a> &nbsp;·&nbsp;
 <a href="site/paper/moose-rs.pdf"><b>Technical paper</b></a> &nbsp;·&nbsp;
 <a href="#build-with-us"><b>Work with us</b></a>
 </p>
@@ -31,7 +31,7 @@ Heat, stress, flow, diffusion and electromagnetics decide whether a battery, an 
 
 <table>
 <tr>
-<td width="25%" align="center" valign="top"><h3>2,728</h3>MOOSE tests passing unchanged</td>
+<td width="25%" align="center" valign="top"><h3>3,287</h3>MOOSE tests passing unchanged</td>
 <td width="25%" align="center" valign="top"><h3>363 / 373</h3>first linear systems equal to MOOSE within 1e-12</td>
 <td width="25%" align="center" valign="top"><h3>2.4–9.7×</h3>faster assembly on one diffusion benchmark, one thread</td>
 <td width="25%" align="center" valign="top"><h3>1 binary</h3>no MPI, PETSc or C++ libraries required</td>
@@ -39,6 +39,8 @@ Heat, stress, flow, diffusion and electromagnetics decide whether a battery, an 
 </table>
 
 <p align="center"><sub>Scope and commands for every number: <a href="#what-we-can-prove-today">What we can prove today</a>.</sub></p>
+
+<p align="center"><a href="site/video/moose-rs-intro.mp4"><img src="site/video/poster.jpg" alt="Introduction video, 75 seconds, English narration" width="70%"></a><br><sub>▶ 75-second introduction with narration (<a href="site/video/moose-rs-intro.mp4">mp4</a>)</sub></p>
 
 ## Why teams choose it
 
@@ -59,6 +61,17 @@ Heat, stress, flow, diffusion and electromagnetics decide whether a battery, an 
 
 <p align="center"><sub>Solved by moose-rs: a heat source circles a plate whose conductivity falls with temperature.
 80 × 80 elements, 100 implicit time steps. Input: <a href="examples/moving_source.i">examples/moving_source.i</a></sub></p>
+
+## One platform, from the equation to the report
+
+<table>
+<tr>
+<td width="25%" valign="top"><h3>Solve</h3>MOOSE input files, 840 registered classes, heat transfer, diffusion, coupled applications, adaptivity, mortar constraints.</td>
+<td width="25%" valign="top"><h3>Watch</h3>A workbench for desktop and browser, a terminal panel, a service with a Rust client and a Python package.</td>
+<td width="25%" valign="top"><h3>Model</h3>Tissue heating and skin transport, with intervals and provenance in place of single numbers.</td>
+<td width="25%" valign="top"><h3>Report</h3>Pipelines from a molecule or a tissue to an HTML report, and a Blender bridge to prepare the geometry.</td>
+</tr>
+</table>
 
 ## Run it in two minutes
 
@@ -92,6 +105,27 @@ An input is a plain text file:
 []
 ```
 
+## Drive it from anywhere
+
+```bash
+moose-rs serve --dir runs          # loopback service: token, run queue, event stream, audit log
+```
+
+```python
+import moose_rs                    # pure Python, no dependencies
+
+with moose_rs.Service.start(".") as service:
+    run = service.run("examples/heat_block.i")
+    for event in run.events():     # steps, residuals, postprocessor values as they happen
+        if event["kind"] == "step":
+            print(event["step"], event["time"])
+    print(run.csv("heat_block_out.csv")["T_max"][-1])
+```
+
+The same interface is available from Rust (`mrs-sdk`) and as plain HTTP with server-sent events. A run can also name
+`--engine upstream` to hand a problem that is not ported yet to an unmodified MOOSE build, in the same place and with the
+same events; the choice is always explicit. [Service guide](docs/SERVICE.md) · [terminal panel](docs/PANEL.md)
+
 ## A workbench for desktop and browser
 
 <img src="gui/assets/logo.svg" alt="Logo of the workbench: a moose of finite elements" width="112" align="right">
@@ -106,32 +140,63 @@ while you type, runs it, and draws fields, curves and studies. One Rust code bas
 cd gui && cargo run --release -p mrs-gui -- ../examples/heat_block.i
 ```
 
-[Guide](docs/gui/GUIDE.md) · [specification](docs/gui/SPECS.md) · [state and plan](docs/gui/ROADMAP.md)
+[Guide](docs/gui/GUIDE.md) · [specification](docs/gui/SPECS.md)
+
+## From molecule to report
+
+Two sample pipelines run the whole path with the real solver: a description of the problem goes in, an HTML report comes out.
+[Pipelines guide](pipelines/README.md)
+
+| | Skin permeation of a cosmetic active | Laser heating of liver tissue |
+|---|---|---|
+| Input | A molecule as SMILES (caffeine by default) | Power density, 3, 5 and 8 W/cm² |
+| Model | RDKit descriptors → Potts–Guy permeability **interval** → layered diffusion with partition jumps | Pennes bioheat equation with perfusion, Beer–Lambert source, Arrhenius damage, CEM43 dose |
+| Result | 78.7 % of the dose absorbed in 24 h, range **28.1–99.5 %** across the interval; mass balance closes to 2e-5 | Peak 53.5, 72.5 and 100.7 °C; damaged area 0, 26.5 and 76 mm² |
+| Report | [Open the sample](site/reports/skin-permeation-caffeine.html) | [Open the sample](site/reports/tissue-heating-liver.html) |
+
+<p align="center"><img src="docs/assets/pipeline-skin-0.png" width="49%" alt="Dose across the skin layers as time passes"> <img src="docs/assets/pipeline-heat-0.png" width="49%" alt="Temperature field around the laser spot"></p>
+
+The models are textbook models with literature parameters. They are **not validated against measurements**, and the 100 °C
+case is flagged in its report because CEM43 has no meaning above the boiling point. moose-rs is not a medical device.
+
+## Prepare cases in Blender
+
+A Blender 4.5 extension marks surfaces as regions, assigns materials and boundary conditions, meshes with Gmsh, runs moose-rs
+and brings the temperature back as a coloured object. Its 62 library tests and 38 checks in a headless Blender pass; the
+interface temperature of a two-material bar is exact to nine digits. [Guide](blender/README.md) · [specification](BlenderAI.md)
+
+![A steel and ceramic bar, solved, shown in Blender](docs/assets/blender-heat.png)
+
+## What it does not do yet
+
+Solid mechanics (0 of 439 classes), phase field (0 of 271), Navier–Stokes (0 of 408) and porous flow (0 of 188) are not ported, and a
+run that asks for them stops with a message that names the object. 814 of the 4,213 classes of a registered MOOSE application
+are ported (19 %). The full list per module is generated: [docs/MODULES.md](docs/MODULES.md).
 
 ## What we can prove today
 
-Measured on 22 to 24 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
+Measured on 22 to 25 December 2026 on one desktop machine (Intel Core i3-8100, 4 cores, macOS) with the code
 of this repository at that date. Each line names the command that repeats it.
 
 | Claim | Evidence |
 |---|---|
 | Reads the MOOSE input language | 10,102 of the 10,106 inputs in the MOOSE repository parse and round-trip; the other 4 are invalid on purpose. `cargo xtask corpus roundtrip` |
-| Passes MOOSE's own tests | **2,728 tests pass unchanged** in forty-five framework directories and the heat transfer module, 37 fail for listed reasons, 1,477 stop with "not ported" and 596 are skipped. `scripts/sweep.sh`, [full table](docs/PARITY.md) |
+| Passes MOOSE's own tests | **3,287 tests pass unchanged** in fifty framework and module directories, 43 fail for listed reasons, 1,533 stop with "not ported" and 684 are skipped (measured 25 December). `scripts/sweep.sh`, [full table](docs/PARITY.md) |
 | Builds the same equations | 363 of 373 first linear systems agree with MOOSE entry by entry to 1e-12 of the size of their summands; the other 10 are [explained](docs/ROADMAP.md). `cargo xtask parity system` |
 | Agrees with the original program | In five directories (kernels, boundary and initial conditions, functions, postprocessors), MOOSE built on the same machine passes every test that moose-rs passes. Over 118 file comparisons among them, the largest relative difference to the reference files is 7e-8 for both programs |
 | Is fast | A residual with its Jacobian takes 2.4 to 9.7 times less processor time than in MOOSE on six element types, one thread. `cargo xtask bench`, [method and limits](docs/BENCHMARK.md) |
-| Knows MOOSE's parameters | 816 ported classes, 13,141 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
+| Knows MOOSE's parameters | 816 ported classes (840 with the 24 new domain classes), 13,141 parameters compared with MOOSE: no contradicting default. `cargo xtask parity schema` |
 | Converges as theory predicts | Eleven element types reach their theoretical order in both norms. `cargo test --release -p mrs-actions` |
 | Has exact Jacobians | Checked against differences of the residual, and by MOOSE's Jacobian tests |
 | Does not depend on the thread count | Bitwise equal results on 1, 2, 3 and 7 threads |
 | Does not depend on the number of processes | Three cases give the same output files, byte for byte, with 1, 2 and 3 processes that share the assembly. The exchange through MPI itself is not yet run, see [limits](docs/PARALLEL.md) |
-| Can be watched and stopped | A run reports steps, residuals and postprocessor values as events and takes `stop` and `checkpoint`; `moose-rs tui -i FILE` shows them in the terminal. [Protocol](docs/PANEL.md) |
+| Can be watched and stopped | A run reports steps, residuals and postprocessor values as events and takes `stop` and `checkpoint`; `moose-rs tui -i FILE` shows them in the terminal, and `moose-rs serve` offers them to other programs. [Protocol](docs/PANEL.md) |
 | Goes on after an interruption | A run stopped half way and recovered from its checkpoint ends with the same bits as one without a break, for three time integrators. `cargo test --release -p mrs-actions recovered` |
 | Survives bad input | The parsers for inputs, expressions, Exodus files, checkpoints and STL files are fuzzed. `unsafe` code exists in one file, the assembly scatter, and in the optional PETSc interface |
 
 **What we do not claim.** The speed comparison covers one equation on small meshes with one thread of one
 machine. moose-rs runs on one machine, on CPUs, and covers a small
-part of MOOSE: the gates of Phases 2 and 3 are not met yet ([roadmap](docs/ROADMAP.md)). It is research software, not a medical device or a certified engineering tool.
+part of MOOSE: the acceptance gates of the specification for restart, adaptivity and parallel runs are not met yet ([status](docs/ROADMAP.md)). It is research software, not a medical device or a certified engineering tool.
 
 ### Speed
 
@@ -162,7 +227,7 @@ adaptivity; mortar constraints. `moose-rs --json` prints every ported class with
 </picture>
 
 * **One formula per physics.** A kernel is a few lines of arithmetic at a point. The same source gives the residual and
-  the exact Jacobian; GPU kernels from that source are planned for Phase 4.
+  the exact Jacobian; GPU kernels from that source are the next engineering step.
 * **No locks in the hot loop.** Elements are coloured so that neighbours are never assembled together.
 * **Small crates.** 22 crates, each depending only on its own or a lower layer. All but the assembly and the PETSc
   interface forbid `unsafe` code.
@@ -174,19 +239,18 @@ The design and its reasons are in [SPECS.md](SPECS.md) and the [technical paper]
   <img alt="Porting loop: plan, port, review, judge, then the next unit" src="docs/assets/porting-loop-light.svg" width="100%">
 </picture>
 
-## Where it is going
+## Research directions
 
-| Phase | What you get | State |
-|:---:|---|---|
-| **0–1** | Input language, test runner, CPU solver | ✅ Done |
-| **2** | Most framework features on one machine, PETSc solvers, heat transfer module | 🟢 In progress |
-| **3** | Coupled multi-app simulations, adaptivity, terminal panel, several processes, web panel | 🟢 In progress |
-| **4** | GPUs from the same source | ⚪ Planned |
-| **5** | Solid mechanics, phase field, electromagnetics; tissue heating and skin transport models | ⚪ Planned |
-| **6–7** | FEniCSx forms, openCFS coupling, learned materials with error bars, agent server | ⚪ Planned |
-| **8** | Flow, porous media, statistics: version 1.0 | ⚪ Planned |
+What the first release opens up, for healthcare and for cosmetic science. None of it exists yet.
 
-Each phase ends at a gate that passes on measured evidence only. Gates and open items: [docs/ROADMAP.md](docs/ROADMAP.md).
+| Healthcare | Cosmetic science |
+|---|---|
+| Patient-specific thermal therapy with perfusion that changes with damage | Stratum corneum as bricks and mortar; hair follicles and sweat ducts as shunts |
+| Validation of ablation models against phantom and ex-vivo data | Film drying with moving surfaces; emulsions and rheology by phase field |
+| Cryotherapy and hyperthermia planning with intervals on every parameter | Learned permeabilities accepted only with an interval and a residual certificate |
+| Focused ultrasound and radio-frequency coupling through openCFS | Batch safety assessment: exposure distributions, not single values |
+
+Details and open questions: [technical paper](site/paper/moose-rs.pdf), section VIII-B onward.
 
 ## Build with us
 

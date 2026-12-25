@@ -27,7 +27,7 @@ hypotheses (H1–H6) and tolerance classes (T0–T8) are those of `SPECS.md`.
 | Test runner | Met: Exodiff, CSVDiff, JSONDiff, RunException, RunApp, PetscJacobianTester and CheckFiles run unchanged specs |
 | Planner on the dependency graph | Met (`cargo xtask plan`): 1,406 of the 14,907 cases with an input use only ported objects; whether they pass depends on the features they use |
 | Parsers fuzzed | Met: input files, expressions, Exodus files, checkpoints and STL files, 30 to 80 s each. Four defects in writing input files back, fixed |
-| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 816 classes, 13,141 parameters, no contradicting default and no missing requirement. 1,649 further parameters stop the run as *not ported*. 886 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
+| Schema parity with MOOSE | **Met for the ported classes** (`cargo xtask parity schema`): 816 classes, 13,141 parameters (measured 2026-12-24; the 24 domain classes added on 2026-12-25 have no upstream counterpart), no contradicting default and no missing requirement. 1,649 further parameters stop the run as *not ported*. 886 notes remain, mostly tag defaults that the code applies without declaring them and old names that MOOSE renamed |
 | Reference build passes ≥ 98 % | **Met** with MUMPS, SuperLU_DIST and ParMETIS built (`scripts/oracle-build.sh`, stage `solvers`): the original MOOSE, run by our runner, passes all 748 tests it runs in `kernels`, `bcs`, `ics`, `functions` and `postprocessors`. It was 716 of 742 without these solvers |
 | Run-to-run spread measured | Partly: over the 118 file comparisons that both programs pass, the median of the largest relative difference to the reference files is 5e-13 for MOOSE on this machine and 2e-12 for moose-rs; the maximum is 7e-8 for both. Every test that moose-rs passes, MOOSE passes too. A spread over compilers and machines is open |
 | Input files written like upstream | 9,997 of 10,106 identical to `hit format` (`cargo xtask corpus compare-hit`); 107 of the others contain the constructs that moose-rs formats differently on purpose, such as comments behind a closing bracket; 2 repeat a top-level block, which upstream merges when it formats |
@@ -73,9 +73,9 @@ row of the *Needs* column can run at the same time, one agent per crate.
 of the heat transfer specs; schema parity exact for ported classes; assembly ≥ 1.2× and whole runs
 ≥ 0.95× MOOSE on one node (H1). *Pivot:* hand-written Jacobians for the ten hottest kernels.
 
-**G2 measured** (from the tables of [PARITY.md](PARITY.md) as committed on 2026-12-24, built-in
+**G2 measured** (from the tables of [PARITY.md](PARITY.md) as regenerated on 2026-12-25, built-in
 solver, share of the tests that are not skipped): over all directories of `scripts/sweep.sh`,
-2,728 of 4,242 pass (64 %), 37 fail for listed reasons and 1,477 stop as *not ported*; in the heat
+3,287 of 4,863 pass (68 %), 43 fail for listed reasons and 1,533 stop as *not ported*; in the heat
 transfer module 163 of 265 pass (62 %). The gate is **not met** in either. Schema parity is exact
 for the ported classes (G0). H1 is measured for assembly on one diffusion equation only
 ([BENCHMARK.md](BENCHMARK.md)); whole runs are not measured against the 0.95 of the gate.

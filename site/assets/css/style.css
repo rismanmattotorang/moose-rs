@@ -349,3 +349,13 @@ details.table .scroll { padding: 0 8px 8px; }
 /* ---- 404 ---- */
 .lost { min-height: 78vh; display: grid; place-content: center; justify-items: center; text-align: center; gap: 20px; padding: 40px 20px; }
 .lost p { color: var(--text-2); }
+
+/* pipelines and research */
+figure.card { margin: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+figure.card img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; display: block; border-bottom: 1px solid var(--line); background: #fff; }
+figure.card figcaption { padding: 22px 24px 24px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+figure.card figcaption h3 { margin: 0; font-size: 1.22rem; }
+figure.card figcaption p { margin: 0; color: var(--text-2); }
+ul.plain { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+ul.plain li { position: relative; padding-left: 20px; color: var(--text-2); }
+ul.plain li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

@@ -8,6 +8,7 @@ MPI, optional libraries, or a test that did not pass.
 | Directory of `test/tests`, or module | Passed | Failed | Not ported | Skipped | Total |
 |---|---:|---:|---:|---:|---:|
 | actions | 11 | 0 | 11 | 0 | 22 |
+| adaptivity | 14 | 0 | 3 | 10 | 27 |
 | auxkernels | 85 | 0 | 72 | 12 | 169 |
 | auxscalarkernels | 5 | 0 | 1 | 0 | 6 |
 | bcs | 88 | 1 | 19 | 10 | 118 |
@@ -33,8 +34,10 @@ MPI, optional libraries, or a test that did not pass.
 | meshgenerators | 605 | 0 | 198 | 78 | 881 |
 | misc | 150 | 3 | 111 | 66 | 330 |
 | modules/heat_transfer | 163 | 2 | 100 | 46 | 311 |
+| mortar | 44 | 0 | 23 | 52 | 119 |
+| multiapps | 178 | 1 | 15 | 11 | 205 |
 | nodalkernels | 17 | 0 | 13 | 1 | 31 |
-| outputs | 152 | 1 | 92 | 49 | 294 |
+| outputs | 151 | 2 | 92 | 49 | 294 |
 | parser | 31 | 0 | 8 | 3 | 42 |
 | postprocessors | 121 | 14 | 96 | 10 | 241 |
 | preconditioners | 7 | 0 | 22 | 9 | 38 |
@@ -48,12 +51,13 @@ MPI, optional libraries, or a test that did not pass.
 | tag | 19 | 0 | 11 | 1 | 31 |
 | time_integrators | 79 | 1 | 15 | 5 | 100 |
 | time_steppers | 48 | 2 | 17 | 5 | 72 |
+| transfers | 324 | 4 | 15 | 15 | 358 |
 | usability | 5 | 0 | 0 | 2 | 7 |
 | userobjects | 76 | 1 | 125 | 19 | 221 |
 | utils | 6 | 1 | 16 | 19 | 42 |
 | variables | 19 | 0 | 47 | 3 | 69 |
 | vectorpostprocessors | 80 | 0 | 21 | 13 | 114 |
-| **Total** | **2728** | **37** | **1477** | **596** | **4838** |
+| **Total** | **3287** | **43** | **1533** | **684** | **5547** |
 
 ## Known failures
 
@@ -72,7 +76,9 @@ MPI, optional libraries, or a test that did not pass.
 * `misc/check_error.steady_no_converge`: expects the solver to fail on a badly scaled system; the direct solver used here solves it
 * `modules/heat_transfer/gap_heat_transfer_radiation.cylinder`: the reference stops at a residual of 4e-4; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
 * `modules/heat_transfer/gap_heat_transfer_radiation.sphere`: the reference stops its iteration early; with nl_rel_tol=1e-15 and l_tol=1e-8 it gives the fluxes computed here
+* `multiapps/petsc_options.test`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `outputs/checkpoint.block/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
+* `outputs/checkpoint.default/wall_time_interval_recover`: the first run writes a checkpoint after 0.02 s; here the whole run takes less
 * `postprocessors/num_iterations.time_integrators/a_stable_dirk4`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/actually_explicit_euler_lump_preconditioned`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `postprocessors/num_iterations.time_integrators/bdf2`: compares iteration counts of PETSc's GMRES; the direct solver used here needs one
@@ -92,5 +98,9 @@ MPI, optional libraries, or a test that did not pass.
 * `time_integrators/scalar.group/scalar`: the reference stops its iteration earlier; the error of Crank-Nicolson after the second step is 1.6700e-10 as computed here
 * `time_steppers/iteration_adaptive.shrink_init_dt`: the step sizes follow the iteration counts of PETSc's GMRES; the direct solver used here needs one
 * `time_steppers/postprocessor_dt.test`: the specification gives '1-e8' as a tolerance, which is not a number
+* `transfers/general_field/user_object/duplicated_user_object_tests.transfer/from_sub`: three values near 1e-10 beside a solution of 1 carry the error of the reference's linear solver; the reference itself gives the values obtained here with a tight solver tolerance
+* `transfers/multiapp_conservative_transfer.userobject_transfer`: three values near 1e-10 beside a solution of 1 carry the error of the reference's linear solver; the reference itself gives the values obtained here with a tight solver tolerance
+* `transfers/multiapp_userobject_transfer.transfer/from_sub`: three values near 1e-10 beside a solution of 1 carry the error of the reference's linear solver; the reference itself gives the values obtained here with a tight solver tolerance
+* `transfers/multiapp_userobject_transfer.transfer/from_sub_nearest_sub_app`: three values near 1e-10 beside a solution of 1 carry the error of the reference's linear solver; the reference itself gives the values obtained here with a tight solver tolerance
 * `userobjects/toggle_mesh_adaptivity.toggle_mesh_adaptivity/toggle_mesh_adaptivity_gaussian_ic_stop_time`: the reference writes the initial values of both sides of a periodic boundary before they are tied; here both sides share their unknowns
 * `utils/mffd.mffd_test`: expects a line that the viewer of PETSc prints
